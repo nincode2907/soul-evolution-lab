@@ -2,7 +2,7 @@
 
 Trạm điều hành vòng tiến hóa của SoulCore: xem bằng chứng, đề xuất cải tiến, đo trước và sau, duyệt.
 
-Trạng thái: mới khởi tạo, chưa có mã. Bản thiết kế sẽ nằm trong `docs/`.
+Trạng thái: mới khởi tạo, chưa có mã. Bản thiết kế chờ sếp duyệt: [docs/design.md](docs/design.md).
 
 Nguyên tắc:
 
