@@ -621,3 +621,20 @@ Không có gì trong `~/.soul-lab/` được commit. `data/`, `*.sqlite`, `secre
 - Không dự đoán hạn mức chính xác (chỉ ước lượng và nói rõ là ước lượng).
 - Không plugin `review` ở Chặng 0–3 (chỉ gọi tên); không bất kỳ dự án nào ngoài SoulCore trước Chặng 4.
 - Không khởi động/dừng/dựng lại container của dự án nào; không cài gói hộ dự án.
+
+## Quyết định của chủ sở hữu ngày 20/11/2026 (thay các mục tương ứng ở trên)
+
+Dự án đang tạm gác; các dòng dưới đây ghi lại câu trả lời cho L1–L9 để khi mở lại không phải hỏi lại.
+
+| Mã | Quyết định |
+|---|---|
+| L1 | Viết bằng **Swift** (ứng dụng Mac gốc), không dùng Node và trang web. Phần lõi nên là một Swift package có test (giống `SoulCoreKit` trong soul-core), giao diện SwiftUI mỏng |
+| L2 | Đồng ý: dữ liệu của lab ở `~/.soul-lab/` |
+| L3, L4 | **Bỏ job đêm.** Soul tự phân tích xen kẽ trong ngày cùng lúc với chat, tới trần ngày của nó thì ngưng. Lab chỉ hiển thị kết quả |
+| L5 | Dùng model mặc định theo đề xuất; chủ sở hữu chỉnh sau |
+| L6 | Trần là trần ngày của Soul (hiện 400 triệu token cho việc nền); lab có màn hình chỉnh trần này |
+| L7 | Chưa chốt: cần giải thích lại (lab đọc dữ liệu của Soul qua tài khoản chỉ đọc) |
+| L8 | Đồng ý: lab không ghi thẳng vào soul-core |
+| L9 | Chưa cần |
+
+Hệ quả cần sửa trong bản thiết kế khi mở lại: mục kiến trúc (§4) và bố cục thư mục chặng 0–1 viết lại cho Swift; mục job đêm (§5) thay bằng «Soul tự chạy trong ngày», và trang buổi sáng đọc kết quả của ngày hôm trước.
