@@ -624,17 +624,24 @@ Không có gì trong `~/.soul-lab/` được commit. `data/`, `*.sqlite`, `secre
 
 ## Quyết định của chủ sở hữu ngày 20/11/2026 (thay các mục tương ứng ở trên)
 
-Dự án đang tạm gác; các dòng dưới đây ghi lại câu trả lời cho L1–L9 để khi mở lại không phải hỏi lại.
+Phần thân tài liệu ở trên còn viết cho Node và có job đêm của lab. Bảng này là bản đã chốt; khi hai chỗ khác nhau thì theo bảng này. Việc đầu tiên khi bắt đầu code là viết lại phần thân theo bảng. Mã quyết định tương ứng nằm trong `docs/evolution/decisions.md` của soul-core (Q15–Q27).
 
-| Mã | Quyết định |
+| Mã | Quyết định đã chốt |
 |---|---|
-| L1 | Viết bằng **Swift** (ứng dụng Mac gốc), không dùng Node và trang web. Phần lõi nên là một Swift package có test (giống `SoulCoreKit` trong soul-core), giao diện SwiftUI mỏng |
-| L2 | Đồng ý: dữ liệu của lab ở `~/.soul-lab/` |
-| L3, L4 | **Bỏ job đêm.** Soul tự phân tích xen kẽ trong ngày cùng lúc với chat, tới trần ngày của nó thì ngưng. Lab chỉ hiển thị kết quả |
-| L5 | Dùng model mặc định theo đề xuất; chủ sở hữu chỉnh sau |
-| L6 | Trần là trần ngày của Soul (hiện 400 triệu token cho việc nền); lab có màn hình chỉnh trần này |
-| L7 | Chưa chốt: cần giải thích lại (lab đọc dữ liệu của Soul qua tài khoản chỉ đọc) |
-| L8 | Đồng ý: lab không ghi thẳng vào soul-core |
-| L9 | Chưa cần |
+| L1 | Viết bằng **Swift** (ứng dụng Mac gốc), không dùng Node và trang web. Lõi là một Swift package có test (giống `SoulCoreKit` trong soul-core), giao diện SwiftUI mỏng. Chủ sở hữu tự nhìn từng màn hình vì agent không thấy được giao diện |
+| L2 | Dữ liệu của lab ở `~/.soul-lab/`, ngoài cả hai repo; nhãn bài thi chuyển vào đó |
+| L3, L4 | **Lab không có job đêm.** Soul vẫn tự phân tích ban đêm bằng lệnh và model của chính nó; lab chỉ đọc và hiển thị kết quả |
+| L5 | Model mặc định cho từng vai theo đề xuất ở mục tương ứng; chủ sở hữu chỉnh sau trong lab |
+| L6 | Trần là trần ngày của Soul: 400 triệu token và 4.000 lượt gọi, tính trên mọi lượt gọi model kể cả trò chuyện; chạm trần thì việc nền ngưng. Lab có đồng hồ đo như tab «Ngân sách ngày» của HUD và có màn hình chỉnh trần |
+| L7 | **Đồng ý:** lab đọc DB của Soul qua tài khoản chỉ đọc, không đọc bảng ký ức và cột ngữ cảnh của lượt chat. Chủ sở hữu chạy đoạn SQL tạo tài khoản một lần |
+| L8 | Lab không ghi thẳng vào soul-core; xuất thành việc cải tiến để chủ sở hữu bấm gộp |
+| L9 | Dự án thứ hai chưa cần. Lab về sau quản lý nhiều dự án, nên mọi bảng có mã dự án từ đầu |
 
-Hệ quả cần sửa trong bản thiết kế khi mở lại: mục kiến trúc (§4) và bố cục thư mục chặng 0–1 viết lại cho Swift; mục job đêm (§5) thay bằng «Soul tự chạy trong ngày», và trang buổi sáng đọc kết quả của ngày hôm trước.
+Gemini chạy qua lệnh `agy` của Antigravity; Claude chạy qua lệnh `claude`.
+
+### Thứ tự làm đã thống nhất
+
+1. Viết lại phần thân tài liệu này cho Swift: kiến trúc, bố cục thư mục, bỏ mục job đêm.
+2. Lát đầu, không cần DB và không gọi model: thanh dự án và đăng ký dự án; đọc `docs/evolution/state.md`, `decisions.md`, `levels.md`, `config/soul.php` và trạng thái git (nhánh, worktree) của soul-core.
+3. Lát hai, sau khi có tài khoản chỉ đọc: lượt hỏng, hiệu năng, token và đồng hồ ngân sách.
+4. Lát ba: nút đề xuất cải tiến gọi `claude` hoặc `agy`, rồi vòng thực hiện, đo, gộp.
