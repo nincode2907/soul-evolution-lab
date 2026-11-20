@@ -3,6 +3,7 @@ import SoulLabKit
 import SwiftUI
 
 struct RegisterProjectSheet: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
     @Environment(\.dismiss) var dismiss
 
@@ -21,10 +22,10 @@ struct RegisterProjectSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Đăng ký dự án mới")
                     .font(.system(size: 20, weight: .bold))
-                    .foregroundColor(LiquidPalette.textPrimary)
+                    .foregroundColor(LiquidPalette.textPrimary(scheme))
                 Text("Mọi bảng dữ liệu tách biệt theo `project_id`. Ngữ cảnh và file quy tắc không bao giờ chia sẻ giữa các dự án.")
                     .font(.system(size: 12.5))
-                    .foregroundColor(LiquidPalette.textSecondary)
+                    .foregroundColor(LiquidPalette.textSecondary(scheme))
 
                 VStack(alignment: .leading, spacing: 10) {
                     TextField("Tên hiển thị:", text: $name).textFieldStyle(.roundedBorder)

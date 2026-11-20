@@ -2,6 +2,7 @@ import SoulLabKit
 import SwiftUI
 
 struct PlanRoomSheet: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
     @Environment(\.dismiss) var dismiss
 
@@ -26,7 +27,7 @@ struct PlanRoomSheet: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         LiquidPill(text: "Phòng kế hoạch · ITEM-\(item.id)", dotColor: LiquidPalette.accentBlue, tint: LiquidPalette.accentBlue, filled: true)
-                        Text(item.title).font(.system(size: 20, weight: .bold)).foregroundColor(LiquidPalette.textPrimary)
+                        Text(item.title).font(.system(size: 20, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
                     }
                     Spacer()
                     Picker("Chế độ", selection: $mode) {
@@ -37,9 +38,9 @@ struct PlanRoomSheet: View {
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("CHỌN MODEL THEO VAI (L5)").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted)
+                    Text("MODEL THEO VAI (MẶC ĐỊNH TỪ CÀI ĐẶT)").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                     HStack {
-                        Text("Đề xuất / Tổng hợp:").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary).frame(width: 140, alignment: .leading)
+                        Text("Đề xuất / Tổng hợp:").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).frame(width: 140, alignment: .leading)
                         Picker("", selection: $proposerProvider) {
                             ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
                         }
@@ -49,7 +50,7 @@ struct PlanRoomSheet: View {
 
                     if mode == .threeRound {
                         HStack {
-                            Text("Phản biện (vòng 2):").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary).frame(width: 140, alignment: .leading)
+                            Text("Phản biện (vòng 2):").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).frame(width: 140, alignment: .leading)
                             Picker("", selection: $criticProvider) {
                                 ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
                             }
@@ -59,7 +60,7 @@ struct PlanRoomSheet: View {
                     }
 
                     HStack {
-                        Text("Trần token mục (k):").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary).frame(width: 140, alignment: .leading)
+                        Text("Trần token mục (k):").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).frame(width: 140, alignment: .leading)
                         TextField("500", text: $tokenCapK).frame(width: 80).textFieldStyle(.roundedBorder)
                         Spacer()
                         if let proj = store.selectedProject, proj.dataPolicy == .askFirst {
@@ -78,7 +79,7 @@ struct PlanRoomSheet: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("GÓI DỮ LIỆU GỬI ĐI (BẮT BUỘC XEM TRƯỚC)").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted)
+                        Text("GÓI DỮ LIỆU GỬI ĐI (BẮT BUỘC XEM TRƯỚC)").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                         Spacer()
                         Button("Dựng & Xem gói gửi đi") { buildPreview() }
                             .buttonStyle(LiquidGlassButtonStyle())
@@ -94,7 +95,7 @@ struct PlanRoomSheet: View {
                         ScrollView {
                             Text(packetContent)
                                 .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundColor(LiquidPalette.textPrimary)
+                                .foregroundColor(LiquidPalette.textPrimary(scheme))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
                         }
@@ -104,7 +105,8 @@ struct PlanRoomSheet: View {
 
                         Toggle("Tôi đã xem đúng từng byte gói gửi đi và đồng ý gửi tới \(proposerProvider.rawValue) (\(proposerModel))", isOn: $ownerAcknowledged)
                             .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(LiquidPalette.textPrimary)
+                            .foregroundColor(LiquidPalette.textPrimary(scheme))
+                            .pointerCursor()
                     }
                 }
                 .padding(14)
@@ -125,6 +127,13 @@ struct PlanRoomSheet: View {
             .padding(24)
         }
         .frame(width: 780)
+        .onAppear {
+            mode = store.defaultPlanMode
+            proposerProvider = store.defaultProposerProvider
+            proposerModel = store.defaultProposerModel
+            criticProvider = store.defaultCriticProvider
+            criticModel = store.defaultCriticModel
+        }
     }
 
     @ViewBuilder

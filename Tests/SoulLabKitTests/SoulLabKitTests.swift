@@ -187,4 +187,22 @@ struct SoulLabKitTests {
         #expect(SoulMySQLClient.percentile([100, 200, 300, 400, 500], 0.50) == 300)
         #expect(SoulMySQLClient.percentile([100, 200, 300, 400, 500], 0.95) == 400)
     }
+
+    @Test("Parse recent lead-log entries in reverse chronological order")
+    func parseLeadLog() {
+        let md = """
+        ## 19/11/2026 — Vòng 6 tự chẩn đoán
+        - Điểm 9/18 ổn định.
+        - Báo nhầm 0%.
+
+        ## 20/11/2026 — Bộ nền 19/20 trên main
+        - Đạt 19/20 (95%).
+        - Bật xuất PDF/DOCX.
+        """
+        let entries = SoulEvolutionParser.parseLeadLogMarkdown(md, limit: 5)
+        #expect(entries.count == 2)
+        #expect(entries[0].date == "20/11/2026")
+        #expect(entries[0].title == "Bộ nền 19/20 trên main")
+        #expect(entries[0].bullets.count == 2)
+    }
 }

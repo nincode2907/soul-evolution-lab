@@ -13,14 +13,13 @@ struct SoulEvolutionLabApp: App {
         WindowGroup("Soul Evolution Lab") {
             ContentView()
                 .environmentObject(store)
-                .preferredColorScheme(.dark)
-                .frame(minWidth: 1120, minHeight: 740)
+                .preferredColorScheme(store.isDarkMode ? .dark : .light)
+                .frame(minWidth: 1140, minHeight: 760)
                 .onAppear {
                     NSApplication.shared.activate(ignoringOtherApps: true)
                     if let window = NSApplication.shared.windows.first {
                         window.titlebarAppearsTransparent = true
                         window.isMovableByWindowBackground = true
-                        window.backgroundColor = NSColor(red: 0.031, green: 0.047, blue: 0.122, alpha: 1.0)
                     }
                     store.refreshAll()
                 }

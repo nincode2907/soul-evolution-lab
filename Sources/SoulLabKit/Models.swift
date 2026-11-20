@@ -316,6 +316,13 @@ public struct LevelInfo: Equatable, Sendable, Identifiable {
     public let usage: String
     public let status: String
     public var id: Int { level }
+
+    public init(level: Int, name: String, usage: String, status: String) {
+        self.level = level
+        self.name = name
+        self.usage = usage
+        self.status = status
+    }
 }
 
 public struct GateInfo: Equatable, Sendable, Identifiable {
@@ -354,6 +361,13 @@ public struct DecisionEntry: Equatable, Sendable, Identifiable {
     public let text: String
     public let isPrinciple: Bool
     public var id: String { code }
+}
+
+public struct LeadLogEntry: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let date: String
+    public let title: String
+    public let bullets: [String]
 }
 
 public struct WorktreeInfo: Equatable, Sendable, Identifiable {

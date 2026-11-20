@@ -3,12 +3,10 @@ import SoulLabKit
 import SwiftUI
 
 enum SidebarDestination: Hashable {
-    case inbox
-    case overview
-    case items
-    case evidence
-    case budget
-    case decisions
+    case overview       // Lộ trình 7 cấp + tiến trình + hiện trạng
+    case soulJourney    // Những gì Soul làm, tiến bộ, hiệu năng, ngân sách, quyết định
+    case improvement    // Gom: Hộp duyệt + Bằng chứng (Xét dữ liệu) → Phân tích/Đề xuất → Code → Review → Code lại
+    case settings       // Icon bánh răng góc phải trên: cài đặt model theo vai, ngân sách, DB chỉ đọc
 }
 
 @MainActor
@@ -18,12 +16,15 @@ final class LabStore: ObservableObject {
     let engine: ImprovementEngine
 
     @Published var destination: SidebarDestination = .overview
+    @Published var isDarkMode: Bool = true
+
     @Published var projects: [Project] = []
     @Published var selectedProjectId: String = "soulcore"
     @Published var allItems: [ImprovementItem] = []
 
     @Published var evolution: EvolutionStateSnapshot?
     @Published var decisions: [DecisionEntry] = []
+    @Published var leadLogEntries: [LeadLogEntry] = []
     @Published var gitStatus: GitStatusSnapshot?
     @Published var dbBundle: SoulDBBundle?
     @Published var memoryReviews: [Int64: MemoryReview] = [:]
@@ -33,6 +34,15 @@ final class LabStore: ObservableObject {
     @Published var agyProbe: CLIProbeResult?
     @Published var claudeModels: [ModelOption] = []
     @Published var agyModels: [ModelOption] = []
+
+    // Persisted role model defaults (editable in Settings)
+    @Published var defaultPlanMode: PlanMode = .threeRound
+    @Published var defaultProposerProvider: WorkerProvider = .claude
+    @Published var defaultProposerModel: String = "sonnet"
+    @Published var defaultCriticProvider: WorkerProvider = .agy
+    @Published var defaultCriticModel: String = "gemini-4-neon-high"
+    @Published var defaultWorkerProvider: WorkerProvider = .claude
+    @Published var defaultWorkerModel: String = "sonnet"
 
     @Published var isStopped: Bool = false
     @Published var isBusy: Bool = false
@@ -52,12 +62,37 @@ final class LabStore: ObservableObject {
         self.db = database
         self.engine = ImprovementEngine(paths: paths, db: database)
 
+        if let dark = database.getSetting(key: "ui_dark_mode") {
+            self.isDarkMode = dark != "false"
+        }
         if let savedTok = database.getSetting(key: "daily_token_cap").flatMap(Int.init) {
             self.tokenCap = savedTok
         }
         if let savedCalls = database.getSetting(key: "daily_call_cap").flatMap(Int.init) {
             self.callCap = savedCalls
         }
+        if let pm = database.getSetting(key: "default_plan_mode").flatMap(PlanMode.init(rawValue:)) {
+            self.defaultPlanMode = pm
+        }
+        if let pp = database.getSetting(key: "default_proposer_provider").flatMap(WorkerProvider.init(rawValue:)) {
+            self.defaultProposerProvider = pp
+        }
+        if let pm = database.getSetting(key: "default_proposer_model"), !pm.isEmpty {
+            self.defaultProposerModel = pm
+        }
+        if let cp = database.getSetting(key: "default_critic_provider").flatMap(WorkerProvider.init(rawValue:)) {
+            self.defaultCriticProvider = cp
+        }
+        if let cm = database.getSetting(key: "default_critic_model"), !cm.isEmpty {
+            self.defaultCriticModel = cm
+        }
+        if let wp = database.getSetting(key: "default_worker_provider").flatMap(WorkerProvider.init(rawValue:)) {
+            self.defaultWorkerProvider = wp
+        }
+        if let wm = database.getSetting(key: "default_worker_model"), !wm.isEmpty {
+            self.defaultWorkerModel = wm
+        }
+
         self.isStopped = paths.isStopped
         self.projects = (try? database.listProjects()) ?? []
         if let first = projects.first {
@@ -76,6 +111,26 @@ final class LabStore: ObservableObject {
 
     var inboxItems: [ImprovementItem] {
         allItems.filter { $0.state.needsOwnerAttention }
+    }
+
+    func toggleDarkMode() {
+        isDarkMode.toggle()
+        try? db.setSetting(key: "ui_dark_mode", value: isDarkMode ? "true" : "false")
+    }
+
+    func saveModelSettings() {
+        do {
+            try db.setSetting(key: "default_plan_mode", value: defaultPlanMode.rawValue)
+            try db.setSetting(key: "default_proposer_provider", value: defaultProposerProvider.rawValue)
+            try db.setSetting(key: "default_proposer_model", value: defaultProposerModel)
+            try db.setSetting(key: "default_critic_provider", value: defaultCriticProvider.rawValue)
+            try db.setSetting(key: "default_critic_model", value: defaultCriticModel)
+            try db.setSetting(key: "default_worker_provider", value: defaultWorkerProvider.rawValue)
+            try db.setSetting(key: "default_worker_model", value: defaultWorkerModel)
+            bannerSuccess = "Đã lưu cấu hình model mặc định cho từng vai."
+        } catch {
+            bannerError = error.localizedDescription
+        }
     }
 
     func projectLight(for project: Project) -> ProjectLight {
@@ -105,6 +160,7 @@ final class LabStore: ObservableObject {
             let git = GitInspector.inspect(repoPath: repoPath)
             let evo = hasEvo ? SoulEvolutionParser.loadSnapshot(repoPath: repoPath) : nil
             let decs = hasEvo ? SoulEvolutionParser.loadDecisions(repoPath: repoPath, defaultBranch: branch) : []
+            let logs = hasEvo ? SoulEvolutionParser.loadLeadLog(repoPath: repoPath, limit: 12) : []
             let bundle = hasEvo ? SoulMySQLClient.loadBundle(paths: pathsCopy, tokenCap: tCap, callCap: cCap) : nil
             let cProbe = WorkerAdapter.probe(.claude)
             let aProbe = WorkerAdapter.probe(.agy)
@@ -115,6 +171,7 @@ final class LabStore: ObservableObject {
                 self.gitStatus = git
                 self.evolution = evo
                 self.decisions = decs
+                self.leadLogEntries = logs
                 self.dbBundle = bundle
                 self.claudeProbe = cProbe
                 self.agyProbe = aProbe
@@ -221,23 +278,16 @@ final class LabStore: ObservableObject {
     ) {
         guard let project = selectedProject else { return }
         isBusy = true
-        busyMessage = "Đang chạy lập kế hoạch cho #\(item.id) (\(mode.label))..."
+        busyMessage = "Đang lập kế hoạch cho #\(item.id) (\(mode.label))..."
         bannerError = nil
 
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
                 let plan = try engineRef.runPlanning(
-                    project: project,
-                    item: item,
-                    packet: packet,
-                    packetContent: packetContent,
-                    mode: mode,
-                    proposerProvider: proposerProvider,
-                    proposerModel: proposerModel,
-                    criticProvider: criticProvider,
-                    criticModel: criticModel,
-                    tokenCap: tokenCap
+                    project: project, item: item, packet: packet, packetContent: packetContent,
+                    mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel,
+                    criticProvider: criticProvider, criticModel: criticModel, tokenCap: tokenCap
                 )
                 await MainActor.run {
                     self.isBusy = false
@@ -275,13 +325,7 @@ final class LabStore: ObservableObject {
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let card = try engineRef.executeAndMeasure(
-                    project: project,
-                    item: item,
-                    plan: plan,
-                    workerProvider: provider,
-                    workerModel: model
-                )
+                let card = try engineRef.executeAndMeasure(project: project, item: item, plan: plan, workerProvider: provider, workerModel: model)
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
@@ -299,11 +343,38 @@ final class LabStore: ObservableObject {
         }
     }
 
+    func reworkItemAsync(item: ImprovementItem, plan: PlanRecord, feedback: String, provider: WorkerProvider, model: String) {
+        guard let project = selectedProject else { return }
+        isBusy = true
+        busyMessage = "Đang code lại mục #\(item.id) theo góp ý review..."
+        bannerError = nil
+
+        let engineRef = engine
+        Task.detached(priority: .userInitiated) {
+            do {
+                let card = try engineRef.reworkAndMeasure(project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model)
+                await MainActor.run {
+                    self.isBusy = false
+                    self.busyMessage = ""
+                    self.bannerSuccess = "Đã code lại & đo kiểm #\(item.id) (verdict: \(card.verdict))."
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run {
+                    self.isBusy = false
+                    self.busyMessage = ""
+                    self.bannerError = error.localizedDescription
+                    self.refreshAll()
+                }
+            }
+        }
+    }
+
     func mergeItem(item: ImprovementItem, card: ResultCard) {
         guard let project = selectedProject else { return }
         do {
             let commit = try engine.mergeItem(project: project, item: item, card: card)
-            bannerSuccess = "Đã Merge mục #\(item.id) vào \(project.defaultBranch) (\(commit)). Nếu cần, hãy tự chạy `docker compose restart worker`."
+            bannerSuccess = "Đã Merge mục #\(item.id) vào \(project.defaultBranch) (\(commit))."
             refreshAll()
         } catch {
             bannerError = error.localizedDescription

@@ -2,6 +2,7 @@ import SoulLabKit
 import SwiftUI
 
 struct ContentView: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
     @State private var showRegisterProject = false
     @State private var projectFilter = ""
@@ -17,12 +18,11 @@ struct ContentView: View {
             LiquidCanvasBackground()
 
             HStack(spacing: 16) {
-                // Floating Liquid Glass Sidebar (matches docs/UI.png)
                 sidebarPanel
                     .frame(width: 248)
 
-                // Floating Liquid Glass Main Content Panel
                 VStack(spacing: 0) {
+                    topRightUtilityBar
                     statusBanners
                     detailView
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -35,8 +35,75 @@ struct ContentView: View {
         .sheet(isPresented: $showRegisterProject) {
             RegisterProjectSheet()
                 .environmentObject(store)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(store.isDarkMode ? .dark : .light)
         }
+    }
+
+    // Top-right bar inside main glass panel: Dark Mode toggle, Settings icon, Refresh, STOP
+    private var topRightUtilityBar: some View {
+        HStack(spacing: 10) {
+            if let proj = store.selectedProject {
+                LiquidPill(text: proj.id.uppercased(), dotColor: LiquidPalette.accentBlue)
+                if let evo = store.evolution, proj.hasEvolutionPlugin {
+                    LiquidPill(
+                        text: "Cấp \(evo.level)/7 · \(evo.progress)%",
+                        dotColor: LiquidPalette.accentEmerald,
+                        tint: LiquidPalette.accentEmerald,
+                        filled: true
+                    )
+                }
+            }
+            Spacer()
+
+            // Dark / Light Mode toggle
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    store.toggleDarkMode()
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: store.isDarkMode ? "moon.stars.fill" : "sun.max.fill")
+                    Text(store.isDarkMode ? "Dark" : "Light")
+                }
+            }
+            .buttonStyle(LiquidGlassButtonStyle())
+            .help("Chuyển đổi giao diện Dark / Light Mode")
+
+            // Settings tab icon
+            Button {
+                store.destination = .settings
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 13))
+            }
+            .buttonStyle(LiquidGlassButtonStyle(prominent: store.destination == .settings))
+            .help("Cài đặt (Model theo vai, Ngân sách, DB chỉ đọc)")
+
+            // Refresh
+            Button {
+                store.refreshAll()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12.5))
+            }
+            .buttonStyle(LiquidGlassButtonStyle())
+            .help("Làm mới dữ liệu")
+
+            // Global Emergency STOP
+            Button {
+                store.toggleStop()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: store.isStopped ? "play.fill" : "stop.fill")
+                    Text(store.isStopped ? "Gỡ STOP" : "STOP")
+                }
+            }
+            .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: store.isStopped ? LiquidPalette.accentAmber : LiquidPalette.accentCoral))
+            .help("Kích hoạt ~/.soul-lab/STOP và dừng mọi tiến trình con (Q14)")
+        }
+        .padding(.horizontal, 22)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
     }
 
     private var sidebarPanel: some View {
@@ -60,26 +127,20 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Soul Lab")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundColor(LiquidPalette.textPrimary)
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
                     Text("SoulCore · Claude · agy")
                         .font(.system(size: 10.5))
-                        .foregroundColor(LiquidPalette.textMuted)
+                        .foregroundColor(LiquidPalette.textMuted(scheme))
                 }
                 Spacer()
             }
             .padding(.top, 4)
 
-            // Primary Navigation
+            // Consolidated 3 Core Tabs
             VStack(spacing: 4) {
-                navRow(.overview, title: "Tổng quan", icon: "sparkles")
-                navRow(.inbox, title: "Hộp duyệt chung", icon: "tray.full", badge: store.inboxItems.count)
-                navRow(.items, title: "Mục cải tiến", icon: "list.bullet.rectangle", badge: store.selectedProjectItems.count, badgeMuted: true)
-
-                if store.selectedProject?.hasEvolutionPlugin == true {
-                    navRow(.evidence, title: "Bằng chứng", icon: "doc.text.magnifyingglass")
-                    navRow(.budget, title: "Ngân sách & Hiệu năng", icon: "chart.bar.xaxis")
-                    navRow(.decisions, title: "Quyết định", icon: "checkmark.shield")
-                }
+                navRow(.overview, title: "Tổng quan & Lộ trình", icon: "map")
+                navRow(.soulJourney, title: "Hành trình Soul", icon: "chart.line.uptrend.xyaxis")
+                navRow(.improvement, title: "Cải tiến & Duyệt", icon: "wand.and.stars", badge: store.inboxItems.count)
             }
 
             Divider().overlay(Color.white.opacity(0.08))
@@ -89,7 +150,7 @@ struct ContentView: View {
                 Text("DỰ ÁN")
                     .font(.system(size: 10.5, weight: .semibold))
                     .tracking(1.0)
-                    .foregroundColor(LiquidPalette.textMuted)
+                    .foregroundColor(LiquidPalette.textMuted(scheme))
                 Spacer()
                 Button {
                     showRegisterProject = true
@@ -97,10 +158,11 @@ struct ContentView: View {
                     Image(systemName: "plus")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(LiquidPalette.accentBlue)
-                        .padding(4)
-                        .background(Circle().fill(Color.white.opacity(0.07)))
+                        .padding(5)
+                        .background(Circle().fill(Color.white.opacity(scheme == .dark ? 0.08 : 0.6)))
                 }
                 .buttonStyle(.plain)
+                .pointerCursor()
                 .help("Đăng ký dự án mới")
             }
 
@@ -121,10 +183,10 @@ struct ContentView: View {
                                         .foregroundColor(LiquidPalette.accentBlue)
                                     Text(project.name)
                                         .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundColor(LiquidPalette.textPrimary)
+                                        .foregroundColor(LiquidPalette.textPrimary(scheme))
                                     Text("\(openCount) đang mở · ưu tiên \(project.priority)")
                                         .font(.system(size: 11))
-                                        .foregroundColor(LiquidPalette.textMuted)
+                                        .foregroundColor(LiquidPalette.textMuted(scheme))
                                 }
                                 Spacer()
                                 lightDot(store.projectLight(for: project))
@@ -135,61 +197,38 @@ struct ContentView: View {
                             .liquidGlassCard(cornerRadius: 13, highlighted: selected)
                         }
                         .buttonStyle(.plain)
+                        .pointerCursor()
                     }
                 }
             }
 
             Spacer(minLength: 4)
 
-            // Bottom Global Controls: Budget Pill + Refresh + Emergency STOP
-            VStack(spacing: 8) {
-                if let budget = store.dbBundle?.budget {
-                    let pct = Int((budget.tokenFraction * 100).rounded())
+            // Bottom Daily Budget mini-meter
+            if let budget = store.dbBundle?.budget {
+                let pct = Int((budget.tokenFraction * 100).rounded())
+                VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Ngân sách ngày")
                             .font(.system(size: 10.5))
-                            .foregroundColor(LiquidPalette.textMuted)
+                            .foregroundColor(LiquidPalette.textMuted(scheme))
                         Spacer()
                         Text("\(formatTokens(budget.totalTokens)) (\(pct)%)")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundColor(pct > 80 ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .liquidGlassCard(cornerRadius: 10)
+                    ProgressView(value: budget.tokenFraction)
+                        .tint(pct > 80 ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald)
                 }
-
-                HStack(spacing: 8) {
-                    Button {
-                        store.refreshAll()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.clockwise")
-                            Text("Làm mới")
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(LiquidGlassButtonStyle())
-
-                    Button {
-                        store.toggleStop()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: store.isStopped ? "play.fill" : "stop.fill")
-                            Text(store.isStopped ? "Gỡ STOP" : "STOP")
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: store.isStopped ? LiquidPalette.accentAmber : LiquidPalette.accentCoral))
-                    .help("Kích hoạt ~/.soul-lab/STOP và dừng mọi tiến trình con (Q14)")
-                }
+                .padding(10)
+                .liquidGlassCard(cornerRadius: 11)
             }
         }
         .padding(16)
         .liquidGlassPanel(cornerRadius: 22, opacity: 0.56)
     }
 
-    private func navRow(_ dest: SidebarDestination, title: String, icon: String, badge: Int = 0, badgeMuted: Bool = false) -> some View {
+    private func navRow(_ dest: SidebarDestination, title: String, icon: String, badge: Int = 0) -> some View {
         let active = store.destination == dest
         return Button {
             store.destination = dest
@@ -197,33 +236,34 @@ struct ContentView: View {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 13))
-                    .foregroundColor(active ? LiquidPalette.accentBlue : LiquidPalette.textSecondary)
+                    .foregroundColor(active ? LiquidPalette.accentBlue : LiquidPalette.textSecondary(scheme))
                     .frame(width: 18)
                 Text(title)
                     .font(.system(size: 13.5, weight: active ? .semibold : .regular))
-                    .foregroundColor(active ? LiquidPalette.textPrimary : LiquidPalette.textSecondary)
+                    .foregroundColor(active ? LiquidPalette.textPrimary(scheme) : LiquidPalette.textSecondary(scheme))
                 Spacer()
                 if badge > 0 {
                     Text("\(badge)")
                         .font(.system(size: 11, weight: .bold, design: .rounded))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(badgeMuted ? Color.white.opacity(0.10) : LiquidPalette.accentCoral.opacity(0.85)))
+                        .background(Capsule().fill(LiquidPalette.accentCoral))
                         .foregroundColor(.white)
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(active ? Color.white.opacity(0.10) : Color.clear)
+                    .fill(active ? (scheme == .dark ? Color.white.opacity(0.11) : Color.white.opacity(0.8)) : Color.clear)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .stroke(active ? Color.white.opacity(0.16) : Color.clear, lineWidth: 1)
+                    .stroke(active ? LiquidPalette.accentBlue.opacity(0.35) : Color.clear, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
+        .pointerCursor()
     }
 
     @ViewBuilder
@@ -231,52 +271,48 @@ struct ContentView: View {
         if store.isBusy {
             HStack(spacing: 8) {
                 ProgressView().scaleEffect(0.65)
-                Text(store.busyMessage).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary)
+                Text(store.busyMessage).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
                 Spacer()
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 9)
-            .background(LiquidPalette.accentBlue.opacity(0.18))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 8)
+            .background(LiquidPalette.accentBlue.opacity(0.16))
         }
         if let err = store.bannerError {
             HStack {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundColor(LiquidPalette.accentCoral)
-                Text(err).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary).textSelection(.enabled)
+                Text(err).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                 Spacer()
                 Button("Đóng") { store.bannerError = nil }.buttonStyle(LiquidGlassButtonStyle())
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 9)
-            .background(LiquidPalette.accentCoral.opacity(0.18))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 8)
+            .background(LiquidPalette.accentCoral.opacity(0.16))
         }
         if let ok = store.bannerSuccess {
             HStack {
                 Image(systemName: "checkmark.circle.fill").foregroundColor(LiquidPalette.accentEmerald)
-                Text(ok).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary).textSelection(.enabled)
+                Text(ok).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                 Spacer()
                 Button("Đóng") { store.bannerSuccess = nil }.buttonStyle(LiquidGlassButtonStyle())
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 9)
-            .background(LiquidPalette.accentEmerald.opacity(0.16))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 8)
+            .background(LiquidPalette.accentEmerald.opacity(0.15))
         }
     }
 
     @ViewBuilder
     private var detailView: some View {
         switch store.destination {
-        case .inbox:
-            InboxView()
         case .overview:
             OverviewView()
-        case .items:
-            ItemsView()
-        case .evidence:
-            EvidenceView()
-        case .budget:
-            BudgetPerformanceView()
-        case .decisions:
-            DecisionsView()
+        case .soulJourney:
+            SoulJourneyView()
+        case .improvement:
+            ImprovementHubView()
+        case .settings:
+            SettingsView()
         }
     }
 

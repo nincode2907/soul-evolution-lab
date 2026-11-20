@@ -2,141 +2,57 @@ import SoulLabKit
 import SwiftUI
 
 struct OverviewView: View {
+    @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
+    @State private var selectedLevelDetail: Int = 3
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 18) {
-                headerBar
+            VStack(alignment: .leading, spacing: 20) {
+                headerSection
 
-                // Status Strip (matching UI.png pill bar)
-                statusStrip
-
-                // 4 KPI / Level 3 Gate Cards Row
-                if let evo = store.evolution, !evo.level3Gates.isEmpty {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                        ForEach(evo.level3Gates) { gate in
-                            LiquidKPICard(
-                                label: gate.name,
-                                value: "\(gate.score)/\(gate.maxScore)",
-                                subtitle: gate.threshold,
-                                valueColor: gate.score >= 20 ? LiquidPalette.accentEmerald : (gate.score >= 12 ? LiquidPalette.accentAmber : LiquidPalette.accentCoral)
-                            )
-                        }
-                    }
+                if let evo = store.evolution {
+                    roadmapSection(evo)
+                    level3GatesSection(evo)
+                    waitingAndNextSection(evo)
                 }
 
-                // Next Steps Table as Glass Rows
-                if let evo = store.evolution, !evo.nextSteps.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("VIỆC KẾ TIẾP (STATE.MD)")
-                                .font(.system(size: 11, weight: .semibold))
-                                .tracking(0.8)
-                                .foregroundColor(LiquidPalette.textMuted)
-                            Spacer()
-                            Text("Cập nhật: \(evo.updatedAt)")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(LiquidPalette.textMuted)
-                        }
-
-                        ForEach(evo.nextSteps) { step in
-                            HStack(alignment: .top, spacing: 14) {
-                                Text("STEP-\(step.index)")
-                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
-                                    .foregroundColor(LiquidPalette.accentBlue)
-                                    .frame(width: 64, alignment: .leading)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(step.task)
-                                        .font(.system(size: 13.5, weight: .semibold))
-                                        .foregroundColor(LiquidPalette.textPrimary)
-                                    Text(step.status)
-                                        .font(.system(size: 12))
-                                        .foregroundColor(LiquidPalette.textSecondary)
-                                        .lineLimit(2)
-                                    Text("Bước kế: \(step.nextAction)")
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(LiquidPalette.textMuted)
-                                        .lineLimit(2)
-                                }
-                                Spacer()
-                            }
-                            .padding(14)
-                            .liquidGlassCard(cornerRadius: 14)
-                        }
-                    }
-                }
-
-                // Git & Worktrees Card
                 if let git = store.gitStatus {
                     gitCard(git)
                 }
-
-                // CLI Probes + Where we are
-                if let evo = store.evolution {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("HIỆN TRẠNG & CLI")
-                            .font(.system(size: 11, weight: .semibold))
-                            .tracking(0.8)
-                            .foregroundColor(LiquidPalette.textMuted)
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(evo.whereWeAre, id: \.self) { line in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Circle().fill(LiquidPalette.accentBlue).frame(width: 5, height: 5).padding(.top, 6)
-                                    Text(line).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary).textSelection(.enabled)
-                                }
-                            }
-                            Divider().overlay(Color.white.opacity(0.08))
-                            HStack(spacing: 14) {
-                                LiquidPill(
-                                    text: "claude: \(store.claudeProbe?.installed == true ? (store.claudeProbe?.version ?? "OK") : "thiếu")",
-                                    dotColor: store.claudeProbe?.installed == true ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral
-                                )
-                                LiquidPill(
-                                    text: "agy: \(store.agyProbe?.installed == true ? (store.agyProbe?.version ?? "OK") : "thiếu")",
-                                    dotColor: store.agyProbe?.installed == true ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral
-                                )
-                                Spacer()
-                                Text("~/.soul-lab")
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(LiquidPalette.textMuted)
-                            }
-                        }
-                        .padding(14)
-                        .liquidGlassCard(cornerRadius: 15)
-                    }
-                }
             }
-            .padding(24)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 24)
+        }
+        .onAppear {
+            if let lvl = store.evolution?.level, lvl > 0 {
+                selectedLevelDetail = lvl
+            }
         }
     }
 
-    private var headerBar: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    LiquidPill(text: "Dự án", tint: LiquidPalette.textSecondary)
-                    if let evo = store.evolution {
-                        LiquidPill(text: "Cấp \(evo.level) / 7 · \(evo.progress)%", dotColor: LiquidPalette.accentEmerald, tint: LiquidPalette.accentEmerald, filled: true)
-                    }
-                }
+    private var headerSection: some View {
+        HStack(alignment: .bottom) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(store.selectedProject?.name ?? "SoulCore")
                     .font(.system(size: 30, weight: .bold))
-                    .foregroundColor(LiquidPalette.textPrimary)
+                    .foregroundColor(LiquidPalette.textPrimary(scheme))
+                if let evo = store.evolution {
+                    Text("Lộ trình tiến hóa 7 cấp · Cập nhật \(evo.updatedAt.isEmpty ? "—" : evo.updatedAt)")
+                        .font(.system(size: 13))
+                        .foregroundColor(LiquidPalette.textSecondary(scheme))
+                }
             }
             Spacer()
             if let p = store.selectedProject {
                 HStack(spacing: 8) {
-                    Text(p.id.uppercased())
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                        .foregroundColor(LiquidPalette.textMuted)
-                        .padding(.trailing, 6)
                     Button {
                         GitInspector.openInVSCode(path: p.repoPath)
                     } label: {
                         Label("VS Code", systemImage: "chevron.left.forwardslash.chevron.right")
                     }
                     .buttonStyle(LiquidGlassButtonStyle())
+
                     Button {
                         GitInspector.openInTerminal(path: p.repoPath)
                     } label: {
@@ -148,26 +64,201 @@ struct OverviewView: View {
         }
     }
 
-    private var statusStrip: some View {
-        let items = store.selectedProjectItems
-        let waiting = items.filter { $0.state.needsOwnerAttention }.count
-        let active = items.filter { $0.state.isActive }.count
-        let merged = items.filter { $0.state == .merged }.count
-        let open = items.filter { !$0.state.isTerminal }.count
+    // Visual 7-Level Roadmap showing exact progress
+    private func roadmapSection(_ evo: EvolutionStateSnapshot) -> some View {
+        let levels = evo.levels.isEmpty ? fallbackLevels : evo.levels
+        let overallPct = Int(((Double(max(0, evo.level - 1)) + Double(evo.progress) / 100.0) / 7.0) * 100.0)
 
-        return HStack(spacing: 12) {
-            LiquidPill(text: "Đang mở  \(open)", tint: LiquidPalette.accentBlue, filled: true)
-            LiquidPill(text: "Chờ sếp duyệt  \(waiting)", dotColor: LiquidPalette.accentCoral)
-            LiquidPill(text: "Đang chạy  \(active)", dotColor: LiquidPalette.accentBlue)
-            LiquidPill(text: "Đã gộp  \(merged)", dotColor: LiquidPalette.accentEmerald)
-            if let git = store.gitStatus {
-                LiquidPill(text: "↑ \(git.aheadCount) chưa push", dotColor: LiquidPalette.accentAmber)
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("LỘ TRÌNH 7 CẤP CỦA SOUL")
+                        .font(.system(size: 11, weight: .semibold))
+                        .tracking(0.8)
+                        .foregroundColor(LiquidPalette.textMuted(scheme))
+                    Text("Đang ở Cấp \(evo.level) / 7 (\(evo.progress)% của cấp hiện tại · tổng lộ trình ~\(overallPct)%)")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
+                }
+                Spacer()
+                Text("levels.md #\(String(evo.levelsHash.prefix(8)))")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(LiquidPalette.textMuted(scheme))
             }
-            Spacer()
+
+            // 7-step horizontal glass roadmap
+            HStack(spacing: 8) {
+                ForEach(levels) { lvl in
+                    let isPassed = lvl.level < evo.level
+                    let isCurrent = lvl.level == evo.level
+                    let isSelected = lvl.level == selectedLevelDetail
+
+                    Button {
+                        selectedLevelDetail = lvl.level
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                ZStack {
+                                    Circle()
+                                        .fill(isPassed ? LiquidPalette.accentEmerald : (isCurrent ? LiquidPalette.accentBlue : Color.gray.opacity(0.25)))
+                                        .frame(width: 22, height: 22)
+                                    if isPassed {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(.white)
+                                    } else {
+                                        Text("\(lvl.level)")
+                                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                                            .foregroundColor(isCurrent ? .white : LiquidPalette.textSecondary(scheme))
+                                    }
+                                }
+                                Spacer()
+                                if isCurrent {
+                                    Text("\(evo.progress)%")
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .foregroundColor(LiquidPalette.accentBlue)
+                                }
+                            }
+                            Text(lvl.name)
+                                .font(.system(size: 12, weight: isCurrent ? .bold : .semibold))
+                                .foregroundColor(LiquidPalette.textPrimary(scheme))
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if isCurrent {
+                                ProgressView(value: Double(evo.progress), total: 100.0)
+                                    .tint(LiquidPalette.accentBlue)
+                            } else {
+                                Text(isPassed ? "Đã qua" : "Sắp tới")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(isPassed ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+                        .liquidGlassCard(cornerRadius: 13, highlighted: isSelected || isCurrent)
+                    }
+                    .buttonStyle(.plain)
+                    .pointerCursor()
+                }
+            }
+
+            if let picked = levels.first(where: { $0.level == selectedLevelDetail }) {
+                HStack(spacing: 10) {
+                    LiquidPill(text: "Cấp \(picked.level): \(picked.name)", dotColor: picked.level <= evo.level ? LiquidPalette.accentEmerald : LiquidPalette.accentBlue)
+                    Text(picked.usage)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LiquidPalette.textSecondary(scheme))
+                    Spacer()
+                    Text(picked.status.replacingOccurrences(of: "**", with: ""))
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .liquidGlassCard(cornerRadius: 11)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .liquidGlassCard(cornerRadius: 14)
+        .padding(16)
+        .liquidGlassCard(cornerRadius: 16)
+    }
+
+    private func level3GatesSection(_ evo: EvolutionStateSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("4 CỬA CẦN QUA CỦA CẤP \(evo.level)")
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.8)
+                .foregroundColor(LiquidPalette.textMuted(scheme))
+
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+                ForEach(evo.level3Gates) { gate in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(gate.name.uppercased())
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .tracking(0.6)
+                                .foregroundColor(LiquidPalette.textSecondary(scheme))
+                            Spacer()
+                            Text("\(gate.score)/\(gate.maxScore)")
+                                .font(.system(size: 14, weight: .bold, design: .rounded))
+                                .foregroundColor(gateColor(gate.score))
+                        }
+                        ProgressView(value: Double(gate.score), total: Double(max(1, gate.maxScore)))
+                            .tint(gateColor(gate.score))
+                        Text("Ngưỡng: \(gate.threshold)")
+                            .font(.system(size: 11))
+                            .foregroundColor(LiquidPalette.textMuted(scheme))
+                            .lineLimit(2)
+                        Text(gate.current)
+                            .font(.system(size: 11.5))
+                            .foregroundColor(LiquidPalette.textSecondary(scheme))
+                            .lineLimit(3)
+                    }
+                    .padding(13)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .liquidGlassCard(cornerRadius: 14)
+                }
+            }
+        }
+    }
+
+    private func waitingAndNextSection(_ evo: EvolutionStateSnapshot) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            // Next Steps
+            VStack(alignment: .leading, spacing: 10) {
+                Text("VIỆC KẾ TIẾP (STATE.MD)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundColor(LiquidPalette.textMuted(scheme))
+                VStack(spacing: 8) {
+                    ForEach(evo.nextSteps.prefix(5)) { step in
+                        HStack(alignment: .top, spacing: 10) {
+                            Text("#\(step.index)")
+                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                .foregroundColor(LiquidPalette.accentBlue)
+                                .frame(width: 24, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(step.task)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(LiquidPalette.textPrimary(scheme))
+                                Text(step.nextAction)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(LiquidPalette.textSecondary(scheme))
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                        }
+                        .padding(11)
+                        .liquidGlassCard(cornerRadius: 12)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+
+            // Waiting for owner
+            VStack(alignment: .leading, spacing: 10) {
+                Text("CHỜ SẾP QUYẾT")
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundColor(LiquidPalette.textMuted(scheme))
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(evo.waitingOwner, id: \.self) { line in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "questionmark.circle.fill")
+                                .font(.system(size: 13))
+                                .foregroundColor(LiquidPalette.accentAmber)
+                            Text(line)
+                                .font(.system(size: 12.5))
+                                .foregroundColor(LiquidPalette.textPrimary(scheme))
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .liquidGlassCard(cornerRadius: 14)
+            }
+            .frame(width: 320)
+        }
     }
 
     private func gitCard(_ git: GitStatusSnapshot) -> some View {
@@ -175,18 +266,19 @@ struct OverviewView: View {
             Text("GIT & WORKTREES")
                 .font(.system(size: 11, weight: .semibold))
                 .tracking(0.8)
-                .foregroundColor(LiquidPalette.textMuted)
-
+                .foregroundColor(LiquidPalette.textMuted(scheme))
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     LiquidPill(text: "nhánh \(git.branch)", dotColor: LiquidPalette.accentBlue)
                     LiquidPill(text: "HEAD \(git.headCommit)")
+                    if git.aheadCount > 0 {
+                        LiquidPill(text: "↑ \(git.aheadCount) chưa push", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber)
+                    }
                     if !git.dirtyFiles.isEmpty {
-                        LiquidPill(text: "\(git.dirtyFiles.count) file chưa commit", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber)
+                        LiquidPill(text: "\(git.dirtyFiles.count) file chưa commit", dotColor: LiquidPalette.accentCoral, tint: LiquidPalette.accentCoral)
                     }
                     Spacer()
                 }
-
                 if !git.worktrees.isEmpty {
                     Divider().overlay(Color.white.opacity(0.08))
                     ForEach(git.worktrees) { wt in
@@ -194,22 +286,38 @@ struct OverviewView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(wt.branch) (\(wt.head))")
                                     .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundColor(LiquidPalette.textPrimary)
+                                    .foregroundColor(LiquidPalette.textPrimary(scheme))
                                 Text(wt.path)
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(LiquidPalette.textMuted)
+                                    .foregroundColor(LiquidPalette.textMuted(scheme))
                             }
                             Spacer()
-                            Button("VS Code") { GitInspector.openInVSCode(path: wt.path) }
-                                .buttonStyle(LiquidGlassButtonStyle())
-                            Button("Terminal") { GitInspector.openInTerminal(path: wt.path) }
-                                .buttonStyle(LiquidGlassButtonStyle())
+                            Button("VS Code") { GitInspector.openInVSCode(path: wt.path) }.buttonStyle(LiquidGlassButtonStyle())
+                            Button("Terminal") { GitInspector.openInTerminal(path: wt.path) }.buttonStyle(LiquidGlassButtonStyle())
                         }
                     }
                 }
             }
             .padding(14)
-            .liquidGlassCard(cornerRadius: 15)
+            .liquidGlassCard(cornerRadius: 14)
         }
+    }
+
+    private func gateColor(_ score: Int) -> Color {
+        if score >= 20 { return LiquidPalette.accentEmerald }
+        if score >= 12 { return LiquidPalette.accentAmber }
+        return LiquidPalette.accentCoral
+    }
+
+    private var fallbackLevels: [LevelInfo] {
+        [
+            LevelInfo(level: 1, name: "Chatbot phản xạ", usage: "Hỏi, Soul trả lời", status: "Đã qua"),
+            LevelInfo(level: 2, name: "Trợ lý tri thức", usage: "Biết sếp là ai, trả lời theo ký ức", status: "Đã qua"),
+            LevelInfo(level: 3, name: "Trợ lý thực thi", usage: "Ra lệnh từng việc, làm bằng công cụ thật", status: "Đang ở đây"),
+            LevelInfo(level: 4, name: "Đặc vụ theo mục tiêu", usage: "Giao mục tiêu, tự chia bước, tự sửa lỗi", status: "Có nền"),
+            LevelInfo(level: 5, name: "Giám sát chủ động", usage: "Chạy nền, lên tiếng đúng lúc", status: "Mới có mầm"),
+            LevelInfo(level: 6, name: "Tổng chỉ huy", usage: "Điều phối đội tác tử con trong sandbox", status: "Chưa có"),
+            LevelInfo(level: 7, name: "Lõi tự tiến hóa", usage: "Tự viết công cụ, tự cải thiện có đối chứng", status: "Chưa có"),
+        ]
     }
 }

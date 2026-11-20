@@ -164,6 +164,52 @@ public enum SoulEvolutionParser {
         return parseDecisionsMarkdown(md)
     }
 
+    /// Parses recent dated sections (`## DD/MM/YYYY — ...`) from `docs/evolution/lead-log.md`.
+    public static func parseLeadLogMarkdown(_ text: String, limit: Int = 12) -> [LeadLogEntry] {
+        var entries: [LeadLogEntry] = []
+        var currentDate = ""
+        var currentTitle = ""
+        var currentBullets: [String] = []
+
+        func flush() {
+            guard !currentTitle.isEmpty else { return }
+            entries.append(LeadLogEntry(
+                id: "\(entries.count)-\(currentDate)-\(currentTitle.prefix(20))",
+                date: currentDate,
+                title: currentTitle,
+                bullets: Array(currentBullets.prefix(4))
+            ))
+            currentDate = ""
+            currentTitle = ""
+            currentBullets = []
+        }
+
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("## ") {
+                flush()
+                let header = String(line.dropFirst(3))
+                if let sep = header.range(of: " — ") {
+                    currentDate = String(header[..<sep.lowerBound]).trimmingCharacters(in: .whitespaces)
+                    currentTitle = String(header[sep.upperBound...]).trimmingCharacters(in: .whitespaces)
+                } else {
+                    currentDate = ""
+                    currentTitle = header
+                }
+            } else if !currentTitle.isEmpty && line.hasPrefix("- ") {
+                currentBullets.append(String(line.dropFirst(2)))
+            }
+        }
+        flush()
+        return Array(entries.suffix(limit).reversed())
+    }
+
+    public static func loadLeadLog(repoPath: String, limit: Int = 12) -> [LeadLogEntry] {
+        let url = URL(fileURLWithPath: repoPath).appendingPathComponent("docs/evolution/lead-log.md")
+        guard let md = try? String(contentsOf: url, encoding: .utf8) else { return [] }
+        return parseLeadLogMarkdown(md, limit: limit)
+    }
+
     private static func splitMarkdownRow(_ line: String) -> [String] {
         guard line.hasPrefix("|") && line.hasSuffix("|") else { return [] }
         let inner = line.dropFirst().dropLast()

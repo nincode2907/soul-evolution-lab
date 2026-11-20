@@ -1,0 +1,196 @@
+import AppKit
+import SoulLabKit
+import SwiftUI
+
+/// Settings tab opened from the top-right gear icon:
+/// - Default model per role (Propose/Synthesise, Critique, Worker)
+/// - Daily budget cap settings
+/// - CLI probes (`claude`, `agy`) & Read-only MySQL (`soullab_ro`) setup
+struct SettingsView: View {
+    @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject var store: LabStore
+    @State private var tokenCapMillions: String = "400"
+    @State private var callCapText: String = "4000"
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Cài đặt Lab")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
+                    Text("Chọn model mặc định cho từng vai, chỉnh trần ngân sách ngày và kiểm tra kết nối CLI / DB chỉ đọc.")
+                        .font(.system(size: 13))
+                        .foregroundColor(LiquidPalette.textSecondary(scheme))
+                }
+
+                // 1. Model per role
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("MODEL MẶC ĐỊNH THEO VAI (L5)")
+                        .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+
+                    HStack {
+                        Text("Chế độ lập kế hoạch:").font(.system(size: 13)).foregroundColor(LiquidPalette.textSecondary(scheme)).frame(width: 170, alignment: .leading)
+                        Picker("", selection: $store.defaultPlanMode) {
+                            ForEach(PlanMode.allCases) { m in Text(m.label).tag(m) }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 280)
+                        Spacer()
+                    }
+
+                    rolePickerRow(
+                        title: "Đề xuất & Tổng hợp:",
+                        provider: $store.defaultProposerProvider,
+                        model: $store.defaultProposerModel
+                    )
+
+                    rolePickerRow(
+                        title: "Phản biện (vòng 2):",
+                        provider: $store.defaultCriticProvider,
+                        model: $store.defaultCriticModel
+                    )
+
+                    rolePickerRow(
+                        title: "Worker Code (worktree):",
+                        provider: $store.defaultWorkerProvider,
+                        model: $store.defaultWorkerModel
+                    )
+
+                    HStack {
+                        Button("Lưu cấu hình model") {
+                            store.saveModelSettings()
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+
+                        Button("Quét lại danh sách model `agy`") {
+                            store.refreshAll()
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                        Spacer()
+                    }
+                }
+                .padding(16)
+                .liquidGlassCard(cornerRadius: 15)
+
+                // 2. Daily Budget Cap
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("TRẦN NGÂN SÁCH NGÀY TRONG LAB (Q27 / L6)")
+                        .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                    HStack(spacing: 16) {
+                        HStack {
+                            Text("Trần token (triệu):").font(.system(size: 13)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                            TextField("400", text: $tokenCapMillions).frame(width: 80).textFieldStyle(.roundedBorder)
+                        }
+                        HStack {
+                            Text("Trần lượt gọi:").font(.system(size: 13)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                            TextField("4000", text: $callCapText).frame(width: 80).textFieldStyle(.roundedBorder)
+                        }
+                        Button("Lưu trần ngày") {
+                            let m = max(1, Int(tokenCapMillions) ?? 400)
+                            let c = max(10, Int(callCapText) ?? 4000)
+                            store.updateBudgetCaps(tokens: m * 1_000_000, calls: c)
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                        Spacer()
+                    }
+                }
+                .padding(16)
+                .liquidGlassCard(cornerRadius: 15)
+
+                // 3. CLI & Read-Only MySQL Status
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("CÔNG CỤ CLI & KẾT NỐI MYSQL CHỈ ĐỌC (L7)")
+                        .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+
+                    HStack(spacing: 12) {
+                        LiquidPill(
+                            text: "claude: \(store.claudeProbe?.installed == true ? (store.claudeProbe?.version ?? "Sẵn sàng") : "Chưa thấy")",
+                            dotColor: store.claudeProbe?.installed == true ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral
+                        )
+                        LiquidPill(
+                            text: "agy: \(store.agyProbe?.installed == true ? (store.agyProbe?.version ?? "Sẵn sàng") : "Chưa thấy")",
+                            dotColor: store.agyProbe?.installed == true ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral
+                        )
+                        LiquidPill(
+                            text: "MySQL chỉ đọc: \(store.dbBundle?.connected == true ? "Đã kết nối" : "Chưa kết nối")",
+                            dotColor: store.dbBundle?.connected == true ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber
+                        )
+                        Spacer()
+                    }
+
+                    Divider().overlay(Color.white.opacity(0.08))
+
+                    Text("Đường dẫn cấu hình MySQL chỉ đọc: `\(store.paths.mysqlConfigURL.path)` (`chmod 600`)")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(LiquidPalette.textSecondary(scheme))
+                        .textSelection(.enabled)
+
+                    HStack(spacing: 10) {
+                        Button("Sao chép SQL tạo `soullab_ro`") {
+                            let sql = """
+                            CREATE USER IF NOT EXISTS 'soullab_ro'@'%' IDENTIFIED BY '<MAT_KHAU_NG_NHIEN>' WITH MAX_USER_CONNECTIONS 3;
+                            GRANT SELECT (id, conversation_id, request_id, input, output, status, provider, model, error, elapsed_ms, created_at, finished_at, path, timings, model_started_at) ON soulcore.conversation_turns TO 'soullab_ro'@'%';
+                            GRANT SELECT ON soulcore.model_usage TO 'soullab_ro'@'%';
+                            GRANT SELECT ON soulcore.tool_calls TO 'soullab_ro'@'%';
+                            GRANT SELECT ON soulcore.research_calls TO 'soullab_ro'@'%';
+                            GRANT SELECT ON soulcore.memory_candidates TO 'soullab_ro'@'%';
+                            GRANT SELECT ON soulcore.evolution_entries TO 'soullab_ro'@'%';
+                            FLUSH PRIVILEGES;
+                            """
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(sql, forType: .string)
+                            store.bannerSuccess = "Đã sao chép SQL tạo tài khoản `soullab_ro`."
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle())
+
+                        Button("Kiểm tra lại kết nối") {
+                            store.refreshAll()
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                        Spacer()
+                    }
+                }
+                .padding(16)
+                .liquidGlassCard(cornerRadius: 15)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 24)
+        }
+        .onAppear {
+            tokenCapMillions = String(store.tokenCap / 1_000_000)
+            callCapText = String(store.callCap)
+        }
+    }
+
+    private func rolePickerRow(title: String, provider: Binding<WorkerProvider>, model: Binding<String>) -> some View {
+        let options = provider.wrappedValue == .claude ? store.claudeModels : store.agyModels
+        return HStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundColor(LiquidPalette.textSecondary(scheme))
+                .frame(width: 170, alignment: .leading)
+
+            Picker("", selection: provider) {
+                ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
+            }
+            .frame(width: 190)
+
+            if options.isEmpty {
+                TextField("Model ID", text: model).textFieldStyle(.roundedBorder).frame(width: 240)
+            } else {
+                Picker("", selection: model) {
+                    ForEach(options) { opt in Text(opt.label).tag(opt.id) }
+                }
+                .frame(width: 260)
+                .onChange(of: provider.wrappedValue) { _ in
+                    let newOpts = provider.wrappedValue == .claude ? store.claudeModels : store.agyModels
+                    if let first = newOpts.first, !newOpts.contains(where: { $0.id == model.wrappedValue }) {
+                        model.wrappedValue = first.id
+                    }
+                }
+            }
+            Spacer()
+        }
+    }
+}

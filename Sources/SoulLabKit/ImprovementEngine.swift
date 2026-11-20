@@ -228,6 +228,83 @@ public final class ImprovementEngine: @unchecked Sendable {
         try db.transitionItem(id: item.id, to: .discarded, actor: "owner", note: "Chủ sở hữu bấm Discard")
     }
 
+    /// Step 5c: Owner requests rework with review feedback (Review -> Code lại in the same worktree).
+    public func reworkAndMeasure(
+        project: Project,
+        item: ImprovementItem,
+        plan: PlanRecord,
+        feedback: String,
+        workerProvider: WorkerProvider,
+        workerModel: String
+    ) throws -> ResultCard {
+        guard item.state == .resultReady else {
+            throw LabDBError.invalidTransition("Chỉ có thể yêu cầu Code lại từ trạng thái result_ready.")
+        }
+        guard let wtPath = item.worktreePath, let branchName = item.branch, let baseCommit = item.baseCommit else {
+            throw LabDBError.invalidTransition("Mục chưa có worktree để code lại.")
+        }
+        try db.transitionItem(id: item.id, to: .working, actor: "owner", note: "Code lại theo góp ý: \(String(feedback.prefix(120)))")
+
+        let evidence = try db.listEvidence(itemId: item.id)
+        let prevDiff = (try? GitInspector.diffSummary(worktreePath: wtPath, baseRef: baseCommit).stat) ?? ""
+        let reworkPacket = try BriefBuilder.buildAndWritePacket(
+            paths: paths,
+            project: project,
+            item: item,
+            role: .implement,
+            evidence: evidence,
+            previousPlanText: plan.cardText,
+            extraInstruction: "Đây là vòng CODE LẠI sau khi chủ sở hữu review.\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)`."
+        )
+
+        let runRes = try WorkerAdapter.run(
+            paths: paths, db: db, project: project, item: item,
+            role: .implement, provider: workerProvider, model: workerModel,
+            brief: reworkPacket.content, cwd: wtPath
+        )
+        guard runRes.ok else {
+            try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: "Worker code lại lỗi (exit \(runRes.exitCode))")
+            throw WorkerError.executionFailed("Worker code lại thất bại (xem log: \(runRes.logPath))")
+        }
+
+        try db.transitionItem(id: item.id, to: .measuring, actor: "engine", note: "Đang đo kiểm lại sau khi code lại")
+        let diff = try GitInspector.diffSummary(worktreePath: wtPath, baseRef: baseCommit)
+        let patchURL = paths.artifactsDir.appendingPathComponent("item-\(item.id).patch")
+        try diff.patch.write(to: patchURL, atomically: true, encoding: .utf8)
+
+        let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles)
+        var reasons: [String] = []
+        if !violations.isEmpty {
+            reasons.append("Chạm đường dẫn cấm: \(violations.joined(separator: ", "))")
+        }
+        if diff.changedFiles.isEmpty {
+            reasons.append("Diff rỗng.")
+        }
+
+        var verifyLines: [String] = []
+        var allVerifyPassed = true
+        for (name, cmd) in project.verifyCommands.sorted(by: { $0.key < $1.key }) {
+            let out = try? ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", cmd], cwd: wtPath, timeoutSeconds: 600)
+            let ok = (out?.exitCode ?? 1) == 0
+            if !ok { allVerifyPassed = false }
+            verifyLines.append("\(name): \(ok ? "ĐẠT" : "TRƯỢT (exit \(out?.exitCode ?? -1))")")
+        }
+        if !allVerifyPassed { reasons.append("Có lệnh kiểm trượt.") }
+
+        let verdict = reasons.isEmpty ? "offer" : "not_offered"
+        let card = try db.saveResultCard(
+            projectId: project.id,
+            itemId: item.id,
+            diffStat: diff.stat.isEmpty ? "(không có thay đổi)" : diff.stat,
+            patchPath: patchURL.path,
+            verifySummary: verifyLines.isEmpty ? "Chưa cấu hình lệnh kiểm." : verifyLines.joined(separator: "\n"),
+            verdict: verdict,
+            reasons: reasons.joined(separator: "; ")
+        )
+        try db.transitionItem(id: item.id, to: .resultReady, actor: "engine", note: "Kết quả sau code lại sẵn sàng (verdict: \(verdict))")
+        return card
+    }
+
     /// Emergency global STOP (Q14, §7.5).
     public func emergencyStopAll() throws {
         try paths.setStopFlag(true)
