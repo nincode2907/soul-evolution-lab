@@ -1,8 +1,14 @@
 .env
 .env.*
-node_modules/
-vendor/
+.build/
+.swiftpm/
+dist/
 data/
+secrets/
+packets/
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
 *.log
 .DS_Store
+*.xcodeproj

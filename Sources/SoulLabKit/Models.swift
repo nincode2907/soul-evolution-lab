@@ -1,0 +1,504 @@
+import Foundation
+
+// MARK: - Projects
+
+public enum DataPolicy: String, Codable, CaseIterable, Sendable, Identifiable {
+    case askFirst = "ask_first"
+    case allowAll = "allow_all"
+    case allowClaudeOnly = "allow_claude"
+    case allowAgyOnly = "allow_agy"
+    case denyAll = "deny_all"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .askFirst: return "Hỏi trước lần đầu (mặc định)"
+        case .allowAll: return "Cho phép Claude & agy"
+        case .allowClaudeOnly: return "Chỉ Claude"
+        case .allowAgyOnly: return "Chỉ agy (Gemini)"
+        case .denyAll: return "Cấm gửi mã ra model (deny_all)"
+        }
+    }
+}
+
+public struct Project: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public var name: String
+    public var repoPath: String
+    public var defaultBranch: String
+    public var rulesFiles: [String]
+    public var verifyCommands: [String: String]
+    public var priority: Int
+    public var plugins: [String]
+    public var dataPolicy: DataPolicy
+    public var enabled: Bool
+    public let createdAt: String
+
+    public var hasEvolutionPlugin: Bool {
+        plugins.contains("evolution")
+    }
+
+    public init(
+        id: String,
+        name: String,
+        repoPath: String,
+        defaultBranch: String = "main",
+        rulesFiles: [String] = [],
+        verifyCommands: [String: String] = [:],
+        priority: Int = 1,
+        plugins: [String] = [],
+        dataPolicy: DataPolicy = .askFirst,
+        enabled: Bool = true,
+        createdAt: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.id = id
+        self.name = name
+        self.repoPath = repoPath
+        self.defaultBranch = defaultBranch
+        self.rulesFiles = rulesFiles
+        self.verifyCommands = verifyCommands
+        self.priority = priority
+        self.plugins = plugins
+        self.dataPolicy = dataPolicy
+        self.enabled = enabled
+        self.createdAt = createdAt
+    }
+}
+
+public enum ProjectLight: String, Sendable {
+    case waitingOwner
+    case failed
+    case running
+    case idle
+}
+
+// MARK: - Improvement Items & State Machine
+
+public enum ItemKind: String, Codable, CaseIterable, Sendable, Identifiable {
+    case fix
+    case capability
+    case data
+    case eval
+    case doc
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .fix: return "Sửa lỗi"
+        case .capability: return "Năng lực"
+        case .data: return "Dữ liệu"
+        case .eval: return "Đánh giá"
+        case .doc: return "Tài liệu"
+        }
+    }
+}
+
+public enum ItemState: String, Codable, CaseIterable, Sendable, Identifiable {
+    case draft
+    case planning
+    case planReady = "plan_ready"
+    case planApproved = "plan_approved"
+    case working
+    case measuring
+    case resultReady = "result_ready"
+    case merged
+    case discarded
+    case pausedLimit = "paused_limit"
+    case cancelled
+    case failed
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .draft: return "Nháp"
+        case .planning: return "Đang lập kế hoạch"
+        case .planReady: return "Chờ sếp duyệt KH"
+        case .planApproved: return "Đã duyệt KH"
+        case .working: return "Đang làm"
+        case .measuring: return "Đang đo"
+        case .resultReady: return "Chờ sếp duyệt KQ"
+        case .merged: return "Đã gộp"
+        case .discarded: return "Đã bỏ"
+        case .pausedLimit: return "Tạm dừng (hạn mức)"
+        case .cancelled: return "Đã dừng"
+        case .failed: return "Lỗi"
+        }
+    }
+
+    public var needsOwnerAttention: Bool {
+        self == .planReady || self == .resultReady
+    }
+
+    public var isActive: Bool {
+        self == .planning || self == .working || self == .measuring
+    }
+
+    public var isTerminal: Bool {
+        self == .merged || self == .discarded || self == .cancelled
+    }
+}
+
+public struct ImprovementItem: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public var slug: String
+    public var title: String
+    public var summary: String
+    public var kind: ItemKind
+    public var state: ItemState
+    public var baseCommit: String?
+    public var branch: String?
+    public var worktreePath: String?
+    public var currentPlanId: Int64?
+    public let createdAt: String
+    public var updatedAt: String
+    public var closedAt: String?
+
+    public init(
+        id: Int64,
+        projectId: String,
+        slug: String,
+        title: String,
+        summary: String,
+        kind: ItemKind,
+        state: ItemState,
+        baseCommit: String? = nil,
+        branch: String? = nil,
+        worktreePath: String? = nil,
+        currentPlanId: Int64? = nil,
+        createdAt: String,
+        updatedAt: String,
+        closedAt: String? = nil
+    ) {
+        self.id = id
+        self.projectId = projectId
+        self.slug = slug
+        self.title = title
+        self.summary = summary
+        self.kind = kind
+        self.state = state
+        self.baseCommit = baseCommit
+        self.branch = branch
+        self.worktreePath = worktreePath
+        self.currentPlanId = currentPlanId
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.closedAt = closedAt
+    }
+}
+
+public struct ItemEvent: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public let itemId: Int64
+    public let at: String
+    public let fromState: String
+    public let toState: String
+    public let actor: String
+    public let note: String
+    public let payloadHash: String?
+}
+
+public struct EvidenceRef: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public let itemId: Int64
+    public let ref: String
+    public let type: String
+    public let snapshotText: String
+    public let addedAt: String
+}
+
+public enum PlanMode: String, Codable, CaseIterable, Sendable, Identifiable {
+    case single
+    case threeRound = "protocol"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .single: return "Một model"
+        case .threeRound: return "Giao thức 3 vòng"
+        }
+    }
+}
+
+public struct PlanRecord: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public let itemId: Int64
+    public let version: Int
+    public let mode: PlanMode
+    public var status: String
+    public var cardText: String
+    public let cardHash: String
+    public var approvedAt: String?
+    public var tokenCap: Int
+    public let createdAt: String
+}
+
+public struct PacketRecord: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public let itemId: Int64
+    public let kind: String
+    public let provider: String
+    public let model: String
+    public let path: String
+    public let sha256: String
+    public let bytes: Int
+    public let hasOwnerText: Bool
+    public var previewAckAt: String?
+    public var sentAt: String?
+    public let createdAt: String
+}
+
+public struct JobRecord: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public let itemId: Int64
+    public let kind: String
+    public var state: String
+    public let provider: String
+    public let model: String
+    public let effort: String?
+    public let cwd: String
+    public let logPath: String
+    public let startedAt: String
+    public var endedAt: String?
+    public var exitCode: Int?
+    public var tokensIn: Int
+    public var tokensOut: Int
+    public var durationMs: Int
+}
+
+public struct ResultCard: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public let itemId: Int64
+    public let diffStat: String
+    public let patchPath: String
+    public let verifySummary: String
+    public let verdict: String // "offer" | "not_offered"
+    public let reasons: String
+    public var decision: String? // "merge" | "discard"
+    public var decidedAt: String?
+    public var mergeCommit: String?
+    public let createdAt: String
+}
+
+public struct MemoryReview: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public let candidateId: Int64
+    public let verdict: String // "dung" | "oan"
+    public let note: String
+    public let reviewedAt: String
+}
+
+public struct PolicyEvent: Codable, Identifiable, Equatable, Sendable {
+    public let id: Int64
+    public let projectId: String
+    public let provider: String
+    public let model: String
+    public let decision: String // "allow" | "deny"
+    public let at: String
+}
+
+// MARK: - SoulCore Parsed Docs & Git (Slice 1)
+
+public struct LevelInfo: Equatable, Sendable, Identifiable {
+    public let level: Int
+    public let name: String
+    public let usage: String
+    public let status: String
+    public var id: Int { level }
+}
+
+public struct GateInfo: Equatable, Sendable, Identifiable {
+    public let name: String
+    public let threshold: String
+    public let current: String
+    public let score: Int
+    public let maxScore: Int
+    public var id: String { name }
+}
+
+public struct NextStepRow: Equatable, Sendable, Identifiable {
+    public let index: String
+    public let task: String
+    public let status: String
+    public let nextAction: String
+    public var id: String { "\(index)-\(task)" }
+}
+
+public struct EvolutionStateSnapshot: Equatable, Sendable {
+    public let level: Int
+    public let progress: Int
+    public let updatedAt: String
+    public let whereWeAre: [String]
+    public let nextSteps: [NextStepRow]
+    public let waitingOwner: [String]
+    public let rawStateMarkdown: String
+    public let levels: [LevelInfo]
+    public let level3Gates: [GateInfo]
+    public let levelsHash: String
+}
+
+public struct DecisionEntry: Equatable, Sendable, Identifiable {
+    public let code: String
+    public let dateOrSource: String
+    public let text: String
+    public let isPrinciple: Bool
+    public var id: String { code }
+}
+
+public struct WorktreeInfo: Equatable, Sendable, Identifiable {
+    public let path: String
+    public let head: String
+    public let branch: String
+    public let isMain: Bool
+    public var id: String { path }
+}
+
+public struct GitCommitSummary: Equatable, Sendable, Identifiable {
+    public let hash: String
+    public let subject: String
+    public let relativeDate: String
+    public var id: String { hash }
+}
+
+public struct GitStatusSnapshot: Equatable, Sendable {
+    public let branch: String
+    public let headCommit: String
+    public let aheadCount: Int
+    public let behindCount: Int
+    public let dirtyFiles: [String]
+    public let worktrees: [WorktreeInfo]
+    public let recentCommits: [GitCommitSummary]
+    public let error: String?
+}
+
+// MARK: - Read-only MySQL Snapshots (Slice 2)
+
+public struct PurposeUsage: Equatable, Sendable, Identifiable {
+    public let purpose: String
+    public let model: String
+    public let calls: Int
+    public let totalTokens: Int
+    public var id: String { "\(purpose)-\(model)" }
+}
+
+public struct DailyBudgetSnapshot: Equatable, Sendable {
+    public let day: String
+    public let totalTokens: Int
+    public let totalCalls: Int
+    public let tokenCap: Int
+    public let callCap: Int
+    public let byPurpose: [PurposeUsage]
+
+    public var tokenFraction: Double {
+        guard tokenCap > 0 else { return 0 }
+        return min(1.0, Double(totalTokens) / Double(tokenCap))
+    }
+
+    public var callFraction: Double {
+        guard callCap > 0 else { return 0 }
+        return min(1.0, Double(totalCalls) / Double(callCap))
+    }
+}
+
+public struct ReliabilitySnapshot: Equatable, Sendable {
+    public let days: Int
+    public let completedTurns: Int
+    public let failedTurns: Int
+    public let successRate: Double
+    public let p50Ms: Int
+    public let p95Ms: Int
+    public let toolErrors24h: Int
+    public let researchErrors24h: Int
+}
+
+public struct FailedTurnEvidence: Equatable, Sendable, Identifiable {
+    public let id: Int64
+    public let createdAt: String
+    public let status: String
+    public let error: String
+    public let model: String
+    public let elapsedMs: Int
+    public let input: String
+    public let output: String
+}
+
+public struct MemoryCandidateRow: Equatable, Sendable, Identifiable {
+    public let id: Int64
+    public let topic: String
+    public let status: String
+    public let rejectionReason: String
+    public let createdAt: String
+}
+
+public struct DiagnosisSnapshot: Equatable, Sendable {
+    public let id: Int64
+    public let round: String
+    public let createdAt: String
+    public let summary: String
+    public let status: String
+}
+
+public struct SoulDBBundle: Equatable, Sendable {
+    public let configured: Bool
+    public let connected: Bool
+    public let errorMessage: String?
+    public let budget: DailyBudgetSnapshot?
+    public let reliability: ReliabilitySnapshot?
+    public let failedTurns: [FailedTurnEvidence]
+    public let rejectedMemories: [MemoryCandidateRow]
+    public let latestDiagnosis: DiagnosisSnapshot?
+}
+
+// MARK: - Worker CLI (Slice 3)
+
+public enum WorkerProvider: String, Codable, CaseIterable, Sendable, Identifiable {
+    case claude
+    case agy
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .claude: return "Claude (gói Max)"
+        case .agy: return "agy / Gemini (gói Pro)"
+        }
+    }
+}
+
+public enum WorkerRole: String, Codable, CaseIterable, Sendable {
+    case diagnose
+    case propose
+    case critique
+    case synthesise
+    case implement
+    case review
+
+    public var isReadOnly: Bool {
+        self != .implement
+    }
+}
+
+public struct ModelOption: Equatable, Sendable, Identifiable {
+    public let provider: WorkerProvider
+    public let id: String
+    public let label: String
+    public let supportsEffortFlag: Bool
+}
+
+public struct CLIProbeResult: Equatable, Sendable {
+    public let provider: WorkerProvider
+    public let installed: Bool
+    public let path: String
+    public let version: String?
+}
