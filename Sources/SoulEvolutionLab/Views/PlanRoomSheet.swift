@@ -11,8 +11,10 @@ struct PlanRoomSheet: View {
     @State private var mode: PlanMode = .threeRound
     @State private var proposerProvider: WorkerProvider = .claude
     @State private var proposerModel: String = "sonnet"
+    @State private var proposerEffort: WorkerEffort = .medium
     @State private var criticProvider: WorkerProvider = .agy
     @State private var criticModel: String = "gemini-4-neon-high"
+    @State private var criticEffort: WorkerEffort = .high
     @State private var tokenCapK: String = "500"
 
     @State private var preparedPacket: PacketRecord?
@@ -44,8 +46,16 @@ struct PlanRoomSheet: View {
                         Picker("", selection: $proposerProvider) {
                             ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
                         }
-                        .frame(width: 180)
+                        .labelsHidden()
+                        .frame(width: 105)
                         modelPicker(provider: proposerProvider, selection: $proposerModel)
+                        if proposerProvider == .claude {
+                            Picker("", selection: $proposerEffort) {
+                                ForEach(WorkerEffort.allCases) { e in Text("Effort: \(e.label)").tag(e) }
+                            }
+                            .labelsHidden()
+                            .frame(width: 125)
+                        }
                     }
 
                     if mode == .threeRound {
@@ -54,8 +64,16 @@ struct PlanRoomSheet: View {
                             Picker("", selection: $criticProvider) {
                                 ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
                             }
-                            .frame(width: 180)
+                            .labelsHidden()
+                            .frame(width: 105)
                             modelPicker(provider: criticProvider, selection: $criticModel)
+                            if criticProvider == .claude {
+                                Picker("", selection: $criticEffort) {
+                                    ForEach(WorkerEffort.allCases) { e in Text("Effort: \(e.label)").tag(e) }
+                                }
+                                .labelsHidden()
+                                .frame(width: 125)
+                            }
                         }
                     }
 
@@ -131,8 +149,10 @@ struct PlanRoomSheet: View {
             mode = store.defaultPlanMode
             proposerProvider = store.defaultProposerProvider
             proposerModel = store.defaultProposerModel
+            proposerEffort = store.defaultProposerEffort
             criticProvider = store.defaultCriticProvider
             criticModel = store.defaultCriticModel
+            criticEffort = store.defaultCriticEffort
         }
     }
 
@@ -179,8 +199,10 @@ struct PlanRoomSheet: View {
                 mode: mode,
                 proposerProvider: proposerProvider,
                 proposerModel: proposerModel,
+                proposerEffort: proposerEffort,
                 criticProvider: criticProvider,
                 criticModel: criticModel,
+                criticEffort: criticEffort,
                 tokenCap: cap
             )
             dismiss()

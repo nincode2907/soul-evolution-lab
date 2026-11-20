@@ -309,3 +309,24 @@ struct LiquidKPICard: View {
         .liquidGlassCard(cornerRadius: 15)
     }
 }
+
+/// Renders inline Markdown (`**bold**`, `` `code` ``, `*italic*`) cleanly without showing raw markdown symbols.
+struct MarkdownText: View {
+    let raw: String
+
+    init(_ raw: String) {
+        self.raw = raw
+    }
+
+    var body: some View {
+        if let attr = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            Text(attr)
+        } else {
+            Text(raw)
+        }
+    }
+}
+

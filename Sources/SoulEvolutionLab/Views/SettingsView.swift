@@ -3,9 +3,9 @@ import SoulLabKit
 import SwiftUI
 
 /// Settings tab opened from the top-right gear icon:
-/// - Default model per role (Propose/Synthesise, Critique, Worker)
-/// - Daily budget cap settings
-/// - CLI probes (`claude`, `agy`) & Read-only MySQL (`soullab_ro`) setup
+/// - Default AI Model (Provider: Claude / Gemini -> Model -> Effort)
+/// - Per-role Model & Effort (Propose/Synthesise, Critique, Worker Code)
+/// - Daily budget cap settings & CLI / Read-only MySQL setup
 struct SettingsView: View {
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
@@ -19,18 +19,49 @@ struct SettingsView: View {
                     Text("Cài đặt Lab")
                         .font(.system(size: 30, weight: .bold))
                         .foregroundColor(LiquidPalette.textPrimary(scheme))
-                    Text("Chọn model mặc định cho từng vai, chỉnh trần ngân sách ngày và kiểm tra kết nối CLI / DB chỉ đọc.")
+                    Text("Chọn AI Model mặc định, phân model & effort cho từng vai, chỉnh trần ngân sách ngày và kết nối DB chỉ đọc.")
                         .font(.system(size: 13))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                 }
 
-                // 1. Model per role
+                // 1. Default AI Model (general / command dispatcher)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("AI MODEL MẶC ĐỊNH (QUẢN LÝ & GIAO LỆNH)")
+                        .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+
+                    rolePickerRow(
+                        title: "AI mặc định:",
+                        provider: $store.defaultAIProvider,
+                        model: $store.defaultAIModel,
+                        effort: $store.defaultAIEffort
+                    )
+
+                    HStack(spacing: 10) {
+                        Button("Lưu AI mặc định") {
+                            store.saveModelSettings()
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+
+                        Button("Áp dụng cho vai Đề xuất & Code") {
+                            store.applyDefaultAIToAllRoles()
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                        Spacer()
+                    }
+                }
+                .padding(16)
+                .liquidGlassCard(cornerRadius: 15)
+
+                // 2. Per-role Model & Effort
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("MODEL MẶC ĐỊNH THEO VAI (L5)")
+                    Text("MODEL & EFFORT THEO TỪNG VAI")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
 
                     HStack {
-                        Text("Chế độ lập kế hoạch:").font(.system(size: 13)).foregroundColor(LiquidPalette.textSecondary(scheme)).frame(width: 170, alignment: .leading)
+                        Text("Chế độ lập kế hoạch:")
+                            .font(.system(size: 13))
+                            .foregroundColor(LiquidPalette.textSecondary(scheme))
+                            .frame(width: 165, alignment: .leading)
                         Picker("", selection: $store.defaultPlanMode) {
                             ForEach(PlanMode.allCases) { m in Text(m.label).tag(m) }
                         }
@@ -42,28 +73,31 @@ struct SettingsView: View {
                     rolePickerRow(
                         title: "Đề xuất & Tổng hợp:",
                         provider: $store.defaultProposerProvider,
-                        model: $store.defaultProposerModel
+                        model: $store.defaultProposerModel,
+                        effort: $store.defaultProposerEffort
                     )
 
                     rolePickerRow(
                         title: "Phản biện (vòng 2):",
                         provider: $store.defaultCriticProvider,
-                        model: $store.defaultCriticModel
+                        model: $store.defaultCriticModel,
+                        effort: $store.defaultCriticEffort
                     )
 
                     rolePickerRow(
                         title: "Worker Code (worktree):",
                         provider: $store.defaultWorkerProvider,
-                        model: $store.defaultWorkerModel
+                        model: $store.defaultWorkerModel,
+                        effort: $store.defaultWorkerEffort
                     )
 
-                    HStack {
-                        Button("Lưu cấu hình model") {
+                    HStack(spacing: 10) {
+                        Button("Lưu cấu hình các vai") {
                             store.saveModelSettings()
                         }
                         .buttonStyle(LiquidGlassButtonStyle(prominent: true))
 
-                        Button("Quét lại danh sách model `agy`") {
+                        Button("Quét lại danh sách model Gemini") {
                             store.refreshAll()
                         }
                         .buttonStyle(LiquidGlassButtonStyle())
@@ -73,7 +107,7 @@ struct SettingsView: View {
                 .padding(16)
                 .liquidGlassCard(cornerRadius: 15)
 
-                // 2. Daily Budget Cap
+                // 3. Daily Budget Cap
                 VStack(alignment: .leading, spacing: 12) {
                     Text("TRẦN NGÂN SÁCH NGÀY TRONG LAB (Q27 / L6)")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -98,18 +132,18 @@ struct SettingsView: View {
                 .padding(16)
                 .liquidGlassCard(cornerRadius: 15)
 
-                // 3. CLI & Read-Only MySQL Status
+                // 4. CLI & Read-Only MySQL Status
                 VStack(alignment: .leading, spacing: 12) {
                     Text("CÔNG CỤ CLI & KẾT NỐI MYSQL CHỈ ĐỌC (L7)")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
 
                     HStack(spacing: 12) {
                         LiquidPill(
-                            text: "claude: \(store.claudeProbe?.installed == true ? (store.claudeProbe?.version ?? "Sẵn sàng") : "Chưa thấy")",
+                            text: "Claude CLI: \(store.claudeProbe?.installed == true ? (store.claudeProbe?.version ?? "Sẵn sàng") : "Chưa thấy")",
                             dotColor: store.claudeProbe?.installed == true ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral
                         )
                         LiquidPill(
-                            text: "agy: \(store.agyProbe?.installed == true ? (store.agyProbe?.version ?? "Sẵn sàng") : "Chưa thấy")",
+                            text: "Gemini (agy): \(store.agyProbe?.installed == true ? (store.agyProbe?.version ?? "Sẵn sàng") : "Chưa thấy")",
                             dotColor: store.agyProbe?.installed == true ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral
                         )
                         LiquidPill(
@@ -121,13 +155,13 @@ struct SettingsView: View {
 
                     Divider().overlay(Color.white.opacity(0.08))
 
-                    Text("Đường dẫn cấu hình MySQL chỉ đọc: `\(store.paths.mysqlConfigURL.path)` (`chmod 600`)")
+                    Text("Đường dẫn cấu hình MySQL chỉ đọc: \(store.paths.mysqlConfigURL.path) (chmod 600)")
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                         .textSelection(.enabled)
 
                     HStack(spacing: 10) {
-                        Button("Sao chép SQL tạo `soullab_ro`") {
+                        Button("Sao chép SQL tạo soullab_ro") {
                             let sql = """
                             CREATE USER IF NOT EXISTS 'soullab_ro'@'%' IDENTIFIED BY '<MAT_KHAU_NG_NHIEN>' WITH MAX_USER_CONNECTIONS 3;
                             GRANT SELECT (id, conversation_id, request_id, input, output, status, provider, model, error, elapsed_ms, created_at, finished_at, path, timings, model_started_at) ON soulcore.conversation_turns TO 'soullab_ro'@'%';
@@ -140,7 +174,7 @@ struct SettingsView: View {
                             """
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(sql, forType: .string)
-                            store.bannerSuccess = "Đã sao chép SQL tạo tài khoản `soullab_ro`."
+                            store.bannerSuccess = "Đã sao chép SQL tạo tài khoản soullab_ro."
                         }
                         .buttonStyle(LiquidGlassButtonStyle())
 
@@ -163,32 +197,55 @@ struct SettingsView: View {
         }
     }
 
-    private func rolePickerRow(title: String, provider: Binding<WorkerProvider>, model: Binding<String>) -> some View {
+    private func rolePickerRow(
+        title: String,
+        provider: Binding<WorkerProvider>,
+        model: Binding<String>,
+        effort: Binding<WorkerEffort>
+    ) -> some View {
         let options = provider.wrappedValue == .claude ? store.claudeModels : store.agyModels
-        return HStack(spacing: 12) {
+        let selectedOpt = options.first { $0.id == model.wrappedValue }
+        let showEffort = provider.wrappedValue == .claude || (selectedOpt?.supportsEffortFlag ?? true)
+
+        return HStack(spacing: 10) {
             Text(title)
                 .font(.system(size: 13))
                 .foregroundColor(LiquidPalette.textSecondary(scheme))
-                .frame(width: 170, alignment: .leading)
+                .frame(width: 165, alignment: .leading)
 
             Picker("", selection: provider) {
                 ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
             }
-            .frame(width: 190)
+            .labelsHidden()
+            .frame(width: 110)
 
             if options.isEmpty {
-                TextField("Model ID", text: model).textFieldStyle(.roundedBorder).frame(width: 240)
+                TextField("Model ID", text: model).textFieldStyle(.roundedBorder).frame(width: 220)
             } else {
                 Picker("", selection: model) {
                     ForEach(options) { opt in Text(opt.label).tag(opt.id) }
                 }
-                .frame(width: 260)
+                .labelsHidden()
+                .frame(width: 240)
                 .onChange(of: provider.wrappedValue) { _ in
                     let newOpts = provider.wrappedValue == .claude ? store.claudeModels : store.agyModels
                     if let first = newOpts.first, !newOpts.contains(where: { $0.id == model.wrappedValue }) {
                         model.wrappedValue = first.id
                     }
                 }
+            }
+
+            if showEffort {
+                Picker("", selection: effort) {
+                    ForEach(WorkerEffort.allCases) { e in Text("Effort: \(e.label)").tag(e) }
+                }
+                .labelsHidden()
+                .frame(width: 135)
+            } else {
+                Text("Effort theo model")
+                    .font(.system(size: 11.5))
+                    .foregroundColor(LiquidPalette.textMuted(scheme))
+                    .frame(width: 135, alignment: .leading)
             }
             Spacer()
         }

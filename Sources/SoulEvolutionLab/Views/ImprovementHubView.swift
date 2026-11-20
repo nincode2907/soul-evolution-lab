@@ -41,6 +41,11 @@ struct ImprovementHubView: View {
     @State private var newSummary = ""
     @State private var newKind: ItemKind = .fix
 
+    // Inline model & effort picker for "Ra lệnh Code" / "Code lại"
+    @State private var codeProvider: WorkerProvider = .claude
+    @State private var codeModel: String = "sonnet"
+    @State private var codeEffort: WorkerEffort = .medium
+
     private var stageFilteredItems: [ImprovementItem] {
         let base = store.selectedProjectItems
         let byStage: [ImprovementItem]
@@ -68,10 +73,18 @@ struct ImprovementHubView: View {
             // Header
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Cải tiến & Duyệt")
-                        .font(.system(size: 30, weight: .bold))
-                        .foregroundColor(LiquidPalette.textPrimary(scheme))
-                    Text("Quy trình khép kín: Xét dữ liệu → Phân tích & Đề xuất → Code trong worktree → Review → Code lại hoặc Merge.")
+                    HStack(spacing: 10) {
+                        Text("Cải tiến & Duyệt")
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundColor(LiquidPalette.textPrimary(scheme))
+                        LiquidPill(
+                            text: "Đang ở Vòng \(store.currentCycleNumber)",
+                            dotColor: LiquidPalette.accentBlue,
+                            tint: LiquidPalette.accentBlue,
+                            filled: true
+                        )
+                    }
+                    Text("Tính theo từng Vòng: Xét dữ liệu → Phân tích & Đề xuất → Code → Review. Đạt thì chốt lên vòng kế; cần sửa thì chạy vòng nhỏ ngay trong vòng đó.")
                         .font(.system(size: 13))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                 }
@@ -79,7 +92,7 @@ struct ImprovementHubView: View {
                 Button {
                     showCreateSheet = true
                 } label: {
-                    Label("Tạo mục mới", systemImage: "plus")
+                    Label("Tạo mục Vòng \(store.currentCycleNumber)", systemImage: "plus")
                 }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: true))
             }
@@ -96,6 +109,11 @@ struct ImprovementHubView: View {
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 20)
+        .onAppear {
+            codeProvider = store.defaultWorkerProvider
+            codeModel = store.defaultWorkerModel
+            codeEffort = store.defaultWorkerEffort
+        }
         .sheet(isPresented: $showCreateSheet) {
             createItemSheet.preferredColorScheme(store.isDarkMode ? .dark : .light)
         }
@@ -284,8 +302,8 @@ struct ImprovementHubView: View {
                                 } label: {
                                     VStack(alignment: .leading, spacing: 6) {
                                         HStack {
-                                            Text("ITEM-\(item.id)")
-                                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                            Text("\(item.cycleLabel.uppercased()) · #\(item.id)")
+                                                .font(.system(size: 11, weight: .bold, design: .monospaced))
                                                 .foregroundColor(LiquidPalette.accentBlue)
                                             Spacer()
                                             statePill(item.state)
@@ -330,7 +348,7 @@ struct ImprovementHubView: View {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            LiquidPill(text: "ITEM-\(item.id)", tint: LiquidPalette.accentBlue, filled: true)
+                            LiquidPill(text: "\(item.cycleLabel) · #\(item.id)", tint: LiquidPalette.accentBlue, filled: true)
                             statePill(item.state)
                             if let branch = item.branch {
                                 LiquidPill(text: branch)
@@ -349,13 +367,13 @@ struct ImprovementHubView: View {
                     }
                 }
 
-                // Action Bar matching current stage
+                // Action Bar matching current stage (with inline model + effort selection for Code)
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("BƯỚC TIẾP THEO TRONG QUY TRÌNH")
+                    Text("KHUNG DUYỆT & RA LỆNH CODE (\(item.cycleLabel.uppercased()))")
                         .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
 
-                    HStack(spacing: 10) {
-                        if item.state == .draft || item.state == .failed || item.state == .planReady {
+                    if item.state == .draft || item.state == .failed || item.state == .planReady {
+                        HStack(spacing: 10) {
                             Button {
                                 showPlanRoom = true
                             } label: {
@@ -372,28 +390,36 @@ struct ImprovementHubView: View {
                                 }
                                 .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
                             }
+                            Spacer()
                         }
+                    }
 
-                        if item.state == .planApproved, let plan {
+                    if item.state == .planApproved, let plan {
+                        HStack(spacing: 8) {
+                            inlineCodeModelPickers
                             Button {
                                 store.executeItemAsync(
                                     item: item,
                                     plan: plan,
-                                    provider: store.defaultWorkerProvider,
-                                    model: store.defaultWorkerModel
+                                    provider: codeProvider,
+                                    model: codeModel,
+                                    effort: codeEffort
                                 )
                             } label: {
-                                Label("3. Code trong worktree (\(store.defaultWorkerProvider.rawValue)/\(store.defaultWorkerModel))", systemImage: "play.fill")
+                                Label("3. Ra lệnh Code (worktree)", systemImage: "play.fill")
                             }
                             .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                             .disabled(store.isBusy || store.isStopped)
+                            Spacer()
                         }
+                    }
 
-                        if item.state == .resultReady, let card {
+                    if item.state == .resultReady, let card {
+                        HStack(spacing: 10) {
                             Button {
                                 showReworkSheet = true
                             } label: {
-                                Label("Code lại có góp ý", systemImage: "arrow.uturn.backward.circle.fill")
+                                Label("Code lại (vòng nhỏ \(item.cycleNumber).\(item.subRound + 1))", systemImage: "arrow.uturn.backward.circle.fill")
                             }
                             .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
                             .disabled(store.isBusy || store.isStopped)
@@ -401,7 +427,7 @@ struct ImprovementHubView: View {
                             Button {
                                 store.mergeItem(item: item, card: card)
                             } label: {
-                                Label("Merge vào \(store.selectedProject?.defaultBranch ?? "main")", systemImage: "arrow.triangle.merge")
+                                Label("Chốt Vòng \(item.cycleNumber) & Lên Vòng \(item.cycleNumber + 1) (Merge)", systemImage: "arrow.triangle.merge")
                             }
                             .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
                             .disabled(card.verdict != "offer")
@@ -412,8 +438,8 @@ struct ImprovementHubView: View {
                                 Label("Discard", systemImage: "trash")
                             }
                             .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentCoral))
+                            Spacer()
                         }
-                        Spacer()
                     }
                 }
                 .padding(14)
@@ -501,16 +527,54 @@ struct ImprovementHubView: View {
         }
     }
 
+    @ViewBuilder
+    private var inlineCodeModelPickers: some View {
+        let opts = codeProvider == .claude ? store.claudeModels : store.agyModels
+        Picker("", selection: $codeProvider) {
+            ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
+        }
+        .labelsHidden()
+        .frame(width: 96)
+
+        if !opts.isEmpty {
+            Picker("", selection: $codeModel) {
+                ForEach(opts) { o in Text(o.label).tag(o.id) }
+            }
+            .labelsHidden()
+            .frame(width: 185)
+            .onChange(of: codeProvider) { _ in
+                let next = codeProvider == .claude ? store.claudeModels : store.agyModels
+                if let f = next.first { codeModel = f.id }
+            }
+        } else {
+            TextField("Model", text: $codeModel).textFieldStyle(.roundedBorder).frame(width: 150)
+        }
+
+        if codeProvider == .claude {
+            Picker("", selection: $codeEffort) {
+                ForEach(WorkerEffort.allCases) { e in Text("Effort: \(e.label)").tag(e) }
+            }
+            .labelsHidden()
+            .frame(width: 120)
+        }
+    }
+
     private func reworkFeedbackSheet(item: ImprovementItem) -> some View {
         ZStack {
             LiquidCanvasBackground()
             VStack(alignment: .leading, spacing: 14) {
-                Text("Review → Yêu cầu Code lại (ITEM-\(item.id))")
+                Text("Review → Vòng nhỏ \(item.cycleNumber).\(item.subRound + 1) (Code lại)")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundColor(LiquidPalette.textPrimary(scheme))
-                Text("Nhập góp ý review cụ thể. Worker sẽ sửa tiếp trong đúng worktree hiện tại rồi đo kiểm lại.")
+                Text("Nhập góp ý review cụ thể và chọn model nếu muốn đổi. Worker sẽ sửa tiếp trong đúng worktree hiện tại rồi đo kiểm lại.")
                     .font(.system(size: 12.5))
                     .foregroundColor(LiquidPalette.textSecondary(scheme))
+
+                HStack(spacing: 8) {
+                    inlineCodeModelPickers
+                    Spacer()
+                }
+
                 TextEditor(text: $reworkFeedback)
                     .frame(minHeight: 130)
                     .scrollContentBackground(.hidden)
@@ -519,14 +583,15 @@ struct ImprovementHubView: View {
                 HStack {
                     Spacer()
                     Button("Huỷ") { showReworkSheet = false }.buttonStyle(LiquidGlassButtonStyle())
-                    Button("Chạy Code lại") {
+                    Button("Chạy Vòng nhỏ \(item.cycleNumber).\(item.subRound + 1)") {
                         if let plan = try? store.db.latestPlan(itemId: item.id) {
                             store.reworkItemAsync(
                                 item: item,
                                 plan: plan,
                                 feedback: reworkFeedback,
-                                provider: store.defaultWorkerProvider,
-                                model: store.defaultWorkerModel
+                                provider: codeProvider,
+                                model: codeModel,
+                                effort: codeEffort
                             )
                         }
                         reworkFeedback = ""
@@ -538,7 +603,7 @@ struct ImprovementHubView: View {
             }
             .padding(24)
         }
-        .frame(width: 540, height: 320)
+        .frame(width: 580, height: 370)
     }
 
     private var createItemSheet: some View {

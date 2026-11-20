@@ -6,6 +6,12 @@ struct OverviewView: View {
     @EnvironmentObject var store: LabStore
     @State private var selectedLevelDetail: Int = 3
 
+    // Command box for "Chờ sếp quyết" -> assign to AI
+    @State private var aiCommandText: String = ""
+    @State private var aiProvider: WorkerProvider = .claude
+    @State private var aiModel: String = "sonnet"
+    @State private var aiEffort: WorkerEffort = .medium
+
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
@@ -28,6 +34,9 @@ struct OverviewView: View {
             if let lvl = store.evolution?.level, lvl > 0 {
                 selectedLevelDetail = lvl
             }
+            aiProvider = store.defaultAIProvider
+            aiModel = store.defaultAIModel
+            aiEffort = store.defaultAIEffort
         }
     }
 
@@ -217,10 +226,10 @@ struct OverviewView: View {
                                 .foregroundColor(LiquidPalette.accentBlue)
                                 .frame(width: 24, alignment: .leading)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(step.task)
+                                MarkdownText(step.task)
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundColor(LiquidPalette.textPrimary(scheme))
-                                Text(step.nextAction)
+                                MarkdownText(step.nextAction)
                                     .font(.system(size: 11.5))
                                     .foregroundColor(LiquidPalette.textSecondary(scheme))
                                     .lineLimit(2)
@@ -234,30 +243,106 @@ struct OverviewView: View {
             }
             .frame(maxWidth: .infinity)
 
-            // Waiting for owner
+            // Waiting for owner + AI Command Dispatcher
             VStack(alignment: .leading, spacing: 10) {
-                Text("CHỜ SẾP QUYẾT")
+                Text("CHỜ SẾP QUYẾT & GIAO LỆNH AI")
                     .font(.system(size: 11, weight: .semibold))
                     .tracking(0.8)
                     .foregroundColor(LiquidPalette.textMuted(scheme))
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 10) {
                     ForEach(evo.waitingOwner, id: \.self) { line in
                         HStack(alignment: .top, spacing: 8) {
                             Image(systemName: "questionmark.circle.fill")
                                 .font(.system(size: 13))
                                 .foregroundColor(LiquidPalette.accentAmber)
-                            Text(line)
+                            MarkdownText(line)
                                 .font(.system(size: 12.5))
                                 .foregroundColor(LiquidPalette.textPrimary(scheme))
                                 .textSelection(.enabled)
+                            Spacer(minLength: 4)
+                            Button("Chọn") {
+                                aiCommandText = line
+                            }
+                            .buttonStyle(LiquidGlassButtonStyle())
+                            .controlSize(.small)
                         }
                     }
+
+                    Divider().overlay(Color.white.opacity(0.08))
+
+                    Text("GIAO LỆNH CHO AI QUẢN LÝ (VÒNG \(store.currentCycleNumber))")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.7)
+                        .foregroundColor(LiquidPalette.textMuted(scheme))
+
+                    TextEditor(text: $aiCommandText)
+                        .font(.system(size: 12.5))
+                        .frame(height: 68)
+                        .scrollContentBackground(.hidden)
+                        .padding(7)
+                        .liquidGlassCard(cornerRadius: 10)
+
+                    HStack(spacing: 6) {
+                        Picker("", selection: $aiProvider) {
+                            ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 92)
+
+                        let opts = aiProvider == .claude ? store.claudeModels : store.agyModels
+                        if !opts.isEmpty {
+                            Picker("", selection: $aiModel) {
+                                ForEach(opts) { o in Text(o.label).tag(o.id) }
+                            }
+                            .labelsHidden()
+                            .onChange(of: aiProvider) { _ in
+                                let next = aiProvider == .claude ? store.claudeModels : store.agyModels
+                                if let f = next.first { aiModel = f.id }
+                            }
+                        } else {
+                            TextField("Model", text: $aiModel).textFieldStyle(.roundedBorder)
+                        }
+
+                        if aiProvider == .claude {
+                            Picker("", selection: $aiEffort) {
+                                ForEach(WorkerEffort.allCases) { e in Text(e.label).tag(e) }
+                            }
+                            .labelsHidden()
+                            .frame(width: 82)
+                        }
+                    }
+
+                    Button {
+                        let clean = aiCommandText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty else { return }
+                        store.defaultProposerProvider = aiProvider
+                        store.defaultProposerModel = aiModel
+                        store.defaultProposerEffort = aiEffort
+                        store.defaultWorkerProvider = aiProvider
+                        store.defaultWorkerModel = aiModel
+                        store.defaultWorkerEffort = aiEffort
+                        _ = store.createItem(
+                            title: String(clean.prefix(70)),
+                            summary: "Chỉ thị từ mục Chờ sếp quyết (\(aiProvider.displayName)/\(aiModel), effort \(aiEffort.label)):\n\n\(clean)",
+                            kind: .capability
+                        )
+                        aiCommandText = ""
+                        store.destination = .improvement
+                    } label: {
+                        HStack {
+                            Image(systemName: "paperplane.fill")
+                            Text("Giao AI chạy Vòng \(store.currentCycleNumber)")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .disabled(aiCommandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .liquidGlassCard(cornerRadius: 14)
             }
-            .frame(width: 320)
+            .frame(width: 375)
         }
     }
 

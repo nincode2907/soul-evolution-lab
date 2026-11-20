@@ -48,8 +48,10 @@ public final class ImprovementEngine: @unchecked Sendable {
         mode: PlanMode,
         proposerProvider: WorkerProvider,
         proposerModel: String,
+        proposerEffort: String? = "medium",
         criticProvider: WorkerProvider,
         criticModel: String,
+        criticEffort: String? = "high",
         tokenCap: Int = 500_000
     ) throws -> PlanRecord {
         guard packet.previewAckAt != nil else {
@@ -61,7 +63,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             // Round 1: Propose
             let r1 = try WorkerAdapter.run(
                 paths: paths, db: db, project: project, item: item,
-                role: .propose, provider: proposerProvider, model: proposerModel,
+                role: .propose, provider: proposerProvider, model: proposerModel, effort: proposerEffort,
                 brief: packetContent, cwd: project.repoPath
             )
             guard r1.ok else {
@@ -81,7 +83,7 @@ public final class ImprovementEngine: @unchecked Sendable {
                 )
                 let r2 = try WorkerAdapter.run(
                     paths: paths, db: db, project: project, item: item,
-                    role: .critique, provider: criticProvider, model: criticModel,
+                    role: .critique, provider: criticProvider, model: criticModel, effort: criticEffort,
                     brief: cPacket.content, cwd: project.repoPath
                 )
 
@@ -93,7 +95,7 @@ public final class ImprovementEngine: @unchecked Sendable {
                 )
                 let r3 = try WorkerAdapter.run(
                     paths: paths, db: db, project: project, item: item,
-                    role: .synthesise, provider: proposerProvider, model: proposerModel,
+                    role: .synthesise, provider: proposerProvider, model: proposerModel, effort: proposerEffort,
                     brief: sPacket.content, cwd: project.repoPath
                 )
                 finalCard = r3.ok ? r3.text : "\(r1.text)\n\n---\n### Phản biện\n\(r2.text)"
@@ -125,7 +127,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         item: ImprovementItem,
         plan: PlanRecord,
         workerProvider: WorkerProvider,
-        workerModel: String
+        workerModel: String,
+        workerEffort: String? = "medium"
     ) throws -> ResultCard {
         guard item.state == .planApproved else {
             throw LabDBError.invalidTransition("Mục chưa được chủ sở hữu duyệt kế hoạch.")
@@ -141,7 +144,7 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         try db.transitionItem(
             id: item.id, to: .working, actor: "engine",
-            note: "Bắt đầu làm trong worktree \(branchName)",
+            note: "Bắt đầu làm trong worktree \(branchName) (\(workerProvider.displayName)/\(workerModel))",
             branch: branchName, worktreePath: wtURL.path, baseCommit: baseCommit
         )
 
@@ -154,7 +157,7 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         let runRes = try WorkerAdapter.run(
             paths: paths, db: db, project: project, item: item,
-            role: .implement, provider: workerProvider, model: workerModel,
+            role: .implement, provider: workerProvider, model: workerModel, effort: workerEffort,
             brief: implPacket.content, cwd: wtURL.path
         )
         guard runRes.ok else {
@@ -228,14 +231,15 @@ public final class ImprovementEngine: @unchecked Sendable {
         try db.transitionItem(id: item.id, to: .discarded, actor: "owner", note: "Chủ sở hữu bấm Discard")
     }
 
-    /// Step 5c: Owner requests rework with review feedback (Review -> Code lại in the same worktree).
+    /// Step 5c: Owner requests rework with review feedback (Review -> Code lại as a sub-round inside the same cycle).
     public func reworkAndMeasure(
         project: Project,
         item: ImprovementItem,
         plan: PlanRecord,
         feedback: String,
         workerProvider: WorkerProvider,
-        workerModel: String
+        workerModel: String,
+        workerEffort: String? = "medium"
     ) throws -> ResultCard {
         guard item.state == .resultReady else {
             throw LabDBError.invalidTransition("Chỉ có thể yêu cầu Code lại từ trạng thái result_ready.")
@@ -243,7 +247,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         guard let wtPath = item.worktreePath, let branchName = item.branch, let baseCommit = item.baseCommit else {
             throw LabDBError.invalidTransition("Mục chưa có worktree để code lại.")
         }
-        try db.transitionItem(id: item.id, to: .working, actor: "owner", note: "Code lại theo góp ý: \(String(feedback.prefix(120)))")
+        let nextSub = try db.incrementSubRound(itemId: item.id)
+        try db.transitionItem(id: item.id, to: .working, actor: "owner", note: "Vòng \(item.cycleNumber).\(nextSub) — Code lại theo góp ý: \(String(feedback.prefix(120)))")
 
         let evidence = try db.listEvidence(itemId: item.id)
         let prevDiff = (try? GitInspector.diffSummary(worktreePath: wtPath, baseRef: baseCommit).stat) ?? ""
@@ -254,12 +259,12 @@ public final class ImprovementEngine: @unchecked Sendable {
             role: .implement,
             evidence: evidence,
             previousPlanText: plan.cardText,
-            extraInstruction: "Đây là vòng CODE LẠI sau khi chủ sở hữu review.\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)`."
+            extraInstruction: "Đây là vòng nhỏ Vòng \(item.cycleNumber).\(nextSub) (CODE LẠI sau khi chủ sở hữu review).\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)`."
         )
 
         let runRes = try WorkerAdapter.run(
             paths: paths, db: db, project: project, item: item,
-            role: .implement, provider: workerProvider, model: workerModel,
+            role: .implement, provider: workerProvider, model: workerModel, effort: workerEffort,
             brief: reworkPacket.content, cwd: wtPath
         )
         guard runRes.ok else {

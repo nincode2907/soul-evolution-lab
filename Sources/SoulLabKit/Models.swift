@@ -149,6 +149,8 @@ public struct ImprovementItem: Codable, Identifiable, Equatable, Sendable {
     public var summary: String
     public var kind: ItemKind
     public var state: ItemState
+    public var cycleNumber: Int
+    public var subRound: Int
     public var baseCommit: String?
     public var branch: String?
     public var worktreePath: String?
@@ -156,6 +158,10 @@ public struct ImprovementItem: Codable, Identifiable, Equatable, Sendable {
     public let createdAt: String
     public var updatedAt: String
     public var closedAt: String?
+
+    public var cycleLabel: String {
+        subRound > 0 ? "Vòng \(cycleNumber).\(subRound)" : "Vòng \(cycleNumber)"
+    }
 
     public init(
         id: Int64,
@@ -165,6 +171,8 @@ public struct ImprovementItem: Codable, Identifiable, Equatable, Sendable {
         summary: String,
         kind: ItemKind,
         state: ItemState,
+        cycleNumber: Int = 1,
+        subRound: Int = 0,
         baseCommit: String? = nil,
         branch: String? = nil,
         worktreePath: String? = nil,
@@ -180,6 +188,8 @@ public struct ImprovementItem: Codable, Identifiable, Equatable, Sendable {
         self.summary = summary
         self.kind = kind
         self.state = state
+        self.cycleNumber = cycleNumber
+        self.subRound = subRound
         self.baseCommit = baseCommit
         self.branch = branch
         self.worktreePath = worktreePath
@@ -484,8 +494,28 @@ public enum WorkerProvider: String, Codable, CaseIterable, Sendable, Identifiabl
 
     public var displayName: String {
         switch self {
-        case .claude: return "Claude (gói Max)"
-        case .agy: return "agy / Gemini (gói Pro)"
+        case .claude: return "Claude"
+        case .agy: return "Gemini"
+        }
+    }
+}
+
+public enum WorkerEffort: String, Codable, CaseIterable, Sendable, Identifiable {
+    case low
+    case medium
+    case high
+    case xhigh
+    case max
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        case .xhigh: return "XHigh"
+        case .max: return "Max"
         }
     }
 }

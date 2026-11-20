@@ -104,7 +104,7 @@ struct SoulJourneyView: View {
                             ForEach(entry.bullets, id: \.self) { bullet in
                                 HStack(alignment: .top, spacing: 8) {
                                     Circle().fill(LiquidPalette.accentBlue).frame(width: 5, height: 5).padding(.top, 6)
-                                    Text(bullet)
+                                    MarkdownText(bullet)
                                         .font(.system(size: 12.5))
                                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                                         .textSelection(.enabled)
@@ -243,7 +243,7 @@ struct SoulJourneyView: View {
                                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                                 .foregroundColor(entry.isPrinciple ? LiquidPalette.accentAmber : LiquidPalette.accentBlue)
                                 .frame(width: 44, alignment: .leading)
-                            Text(entry.text)
+                            MarkdownText(entry.text)
                                 .font(.system(size: 13))
                                 .foregroundColor(LiquidPalette.textPrimary(scheme))
                                 .textSelection(.enabled)

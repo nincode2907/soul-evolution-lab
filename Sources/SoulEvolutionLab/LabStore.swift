@@ -35,14 +35,21 @@ final class LabStore: ObservableObject {
     @Published var claudeModels: [ModelOption] = []
     @Published var agyModels: [ModelOption] = []
 
-    // Persisted role model defaults (editable in Settings)
+    // Persisted AI default + role model & effort defaults (editable in Settings)
+    @Published var defaultAIProvider: WorkerProvider = .claude
+    @Published var defaultAIModel: String = "sonnet"
+    @Published var defaultAIEffort: WorkerEffort = .medium
+
     @Published var defaultPlanMode: PlanMode = .threeRound
     @Published var defaultProposerProvider: WorkerProvider = .claude
     @Published var defaultProposerModel: String = "sonnet"
+    @Published var defaultProposerEffort: WorkerEffort = .medium
     @Published var defaultCriticProvider: WorkerProvider = .agy
     @Published var defaultCriticModel: String = "gemini-4-neon-high"
+    @Published var defaultCriticEffort: WorkerEffort = .high
     @Published var defaultWorkerProvider: WorkerProvider = .claude
     @Published var defaultWorkerModel: String = "sonnet"
+    @Published var defaultWorkerEffort: WorkerEffort = .medium
 
     @Published var isStopped: Bool = false
     @Published var isBusy: Bool = false
@@ -71,6 +78,15 @@ final class LabStore: ObservableObject {
         if let savedCalls = database.getSetting(key: "daily_call_cap").flatMap(Int.init) {
             self.callCap = savedCalls
         }
+        if let ap = database.getSetting(key: "default_ai_provider").flatMap(WorkerProvider.init(rawValue:)) {
+            self.defaultAIProvider = ap
+        }
+        if let am = database.getSetting(key: "default_ai_model"), !am.isEmpty {
+            self.defaultAIModel = am
+        }
+        if let ae = database.getSetting(key: "default_ai_effort").flatMap(WorkerEffort.init(rawValue:)) {
+            self.defaultAIEffort = ae
+        }
         if let pm = database.getSetting(key: "default_plan_mode").flatMap(PlanMode.init(rawValue:)) {
             self.defaultPlanMode = pm
         }
@@ -80,17 +96,26 @@ final class LabStore: ObservableObject {
         if let pm = database.getSetting(key: "default_proposer_model"), !pm.isEmpty {
             self.defaultProposerModel = pm
         }
+        if let pe = database.getSetting(key: "default_proposer_effort").flatMap(WorkerEffort.init(rawValue:)) {
+            self.defaultProposerEffort = pe
+        }
         if let cp = database.getSetting(key: "default_critic_provider").flatMap(WorkerProvider.init(rawValue:)) {
             self.defaultCriticProvider = cp
         }
         if let cm = database.getSetting(key: "default_critic_model"), !cm.isEmpty {
             self.defaultCriticModel = cm
         }
+        if let ce = database.getSetting(key: "default_critic_effort").flatMap(WorkerEffort.init(rawValue:)) {
+            self.defaultCriticEffort = ce
+        }
         if let wp = database.getSetting(key: "default_worker_provider").flatMap(WorkerProvider.init(rawValue:)) {
             self.defaultWorkerProvider = wp
         }
         if let wm = database.getSetting(key: "default_worker_model"), !wm.isEmpty {
             self.defaultWorkerModel = wm
+        }
+        if let we = database.getSetting(key: "default_worker_effort").flatMap(WorkerEffort.init(rawValue:)) {
+            self.defaultWorkerEffort = we
         }
 
         self.isStopped = paths.isStopped
@@ -118,19 +143,40 @@ final class LabStore: ObservableObject {
         try? db.setSetting(key: "ui_dark_mode", value: isDarkMode ? "true" : "false")
     }
 
+    var currentCycleNumber: Int {
+        db.nextCycleNumber(projectId: selectedProjectId)
+    }
+
     func saveModelSettings() {
         do {
+            try db.setSetting(key: "default_ai_provider", value: defaultAIProvider.rawValue)
+            try db.setSetting(key: "default_ai_model", value: defaultAIModel)
+            try db.setSetting(key: "default_ai_effort", value: defaultAIEffort.rawValue)
+
             try db.setSetting(key: "default_plan_mode", value: defaultPlanMode.rawValue)
             try db.setSetting(key: "default_proposer_provider", value: defaultProposerProvider.rawValue)
             try db.setSetting(key: "default_proposer_model", value: defaultProposerModel)
+            try db.setSetting(key: "default_proposer_effort", value: defaultProposerEffort.rawValue)
             try db.setSetting(key: "default_critic_provider", value: defaultCriticProvider.rawValue)
             try db.setSetting(key: "default_critic_model", value: defaultCriticModel)
+            try db.setSetting(key: "default_critic_effort", value: defaultCriticEffort.rawValue)
             try db.setSetting(key: "default_worker_provider", value: defaultWorkerProvider.rawValue)
             try db.setSetting(key: "default_worker_model", value: defaultWorkerModel)
-            bannerSuccess = "Đã lưu cấu hình model mặc định cho từng vai."
+            try db.setSetting(key: "default_worker_effort", value: defaultWorkerEffort.rawValue)
+            bannerSuccess = "Đã lưu cấu hình AI Model & Effort mặc định."
         } catch {
             bannerError = error.localizedDescription
         }
+    }
+
+    func applyDefaultAIToAllRoles() {
+        defaultProposerProvider = defaultAIProvider
+        defaultProposerModel = defaultAIModel
+        defaultProposerEffort = defaultAIEffort
+        defaultWorkerProvider = defaultAIProvider
+        defaultWorkerModel = defaultAIModel
+        defaultWorkerEffort = defaultAIEffort
+        saveModelSettings()
     }
 
     func projectLight(for project: Project) -> ProjectLight {
@@ -272,13 +318,15 @@ final class LabStore: ObservableObject {
         mode: PlanMode,
         proposerProvider: WorkerProvider,
         proposerModel: String,
+        proposerEffort: WorkerEffort,
         criticProvider: WorkerProvider,
         criticModel: String,
+        criticEffort: WorkerEffort,
         tokenCap: Int
     ) {
         guard let project = selectedProject else { return }
         isBusy = true
-        busyMessage = "Đang lập kế hoạch cho #\(item.id) (\(mode.label))..."
+        busyMessage = "Đang lập kế hoạch cho \(item.cycleLabel) #\(item.id) (\(mode.label))..."
         bannerError = nil
 
         let engineRef = engine
@@ -286,13 +334,13 @@ final class LabStore: ObservableObject {
             do {
                 let plan = try engineRef.runPlanning(
                     project: project, item: item, packet: packet, packetContent: packetContent,
-                    mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel,
-                    criticProvider: criticProvider, criticModel: criticModel, tokenCap: tokenCap
+                    mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel, proposerEffort: proposerEffort.rawValue,
+                    criticProvider: criticProvider, criticModel: criticModel, criticEffort: criticEffort.rawValue, tokenCap: tokenCap
                 )
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Thẻ kế hoạch v\(plan.version) cho #\(item.id) đã sẵn sàng chờ duyệt."
+                    self.bannerSuccess = "Thẻ kế hoạch v\(plan.version) cho \(item.cycleLabel) #\(item.id) đã sẵn sàng chờ duyệt."
                     self.refreshAll()
                 }
             } catch {
@@ -309,27 +357,27 @@ final class LabStore: ObservableObject {
     func approvePlan(item: ImprovementItem, plan: PlanRecord) {
         do {
             try engine.approvePlan(item: item, plan: plan)
-            bannerSuccess = "Đã duyệt kế hoạch v\(plan.version) cho mục #\(item.id)."
+            bannerSuccess = "Đã duyệt kế hoạch v\(plan.version) cho \(item.cycleLabel) #\(item.id)."
             refreshAll()
         } catch {
             bannerError = error.localizedDescription
         }
     }
 
-    func executeItemAsync(item: ImprovementItem, plan: PlanRecord, provider: WorkerProvider, model: String) {
+    func executeItemAsync(item: ImprovementItem, plan: PlanRecord, provider: WorkerProvider, model: String, effort: WorkerEffort) {
         guard let project = selectedProject else { return }
         isBusy = true
-        busyMessage = "Đang chạy worker trong worktree cho mục #\(item.id)..."
+        busyMessage = "Đang chạy \(provider.displayName)/\(model) (\(effort.label)) trong worktree cho \(item.cycleLabel) #\(item.id)..."
         bannerError = nil
 
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let card = try engineRef.executeAndMeasure(project: project, item: item, plan: plan, workerProvider: provider, workerModel: model)
+                let card = try engineRef.executeAndMeasure(project: project, item: item, plan: plan, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue)
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Hoàn tất thực thi & đo kiểm #\(item.id) (verdict: \(card.verdict))."
+                    self.bannerSuccess = "Hoàn tất thực thi & đo kiểm \(item.cycleLabel) #\(item.id) (verdict: \(card.verdict))."
                     self.refreshAll()
                 }
             } catch {
@@ -343,20 +391,20 @@ final class LabStore: ObservableObject {
         }
     }
 
-    func reworkItemAsync(item: ImprovementItem, plan: PlanRecord, feedback: String, provider: WorkerProvider, model: String) {
+    func reworkItemAsync(item: ImprovementItem, plan: PlanRecord, feedback: String, provider: WorkerProvider, model: String, effort: WorkerEffort) {
         guard let project = selectedProject else { return }
         isBusy = true
-        busyMessage = "Đang code lại mục #\(item.id) theo góp ý review..."
+        busyMessage = "Đang chạy vòng nhỏ (Code lại) bằng \(provider.displayName)/\(model) cho #\(item.id)..."
         bannerError = nil
 
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let card = try engineRef.reworkAndMeasure(project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model)
+                let card = try engineRef.reworkAndMeasure(project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue)
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Đã code lại & đo kiểm #\(item.id) (verdict: \(card.verdict))."
+                    self.bannerSuccess = "Đã hoàn tất vòng nhỏ Code lại & đo kiểm #\(item.id) (verdict: \(card.verdict))."
                     self.refreshAll()
                 }
             } catch {

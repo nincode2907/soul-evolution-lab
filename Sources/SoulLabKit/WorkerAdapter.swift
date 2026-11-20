@@ -55,9 +55,9 @@ public enum WorkerAdapter {
         switch provider {
         case .claude:
             return [
-                ModelOption(provider: .claude, id: "sonnet", label: "Claude Sonnet (bí danh CLI)", supportsEffortFlag: true),
-                ModelOption(provider: .claude, id: "opus", label: "Claude Opus (bí danh CLI)", supportsEffortFlag: true),
-                ModelOption(provider: .claude, id: "fable", label: "Claude Fable (bí danh CLI)", supportsEffortFlag: true),
+                ModelOption(provider: .claude, id: "sonnet", label: "Claude Sonnet", supportsEffortFlag: true),
+                ModelOption(provider: .claude, id: "opus", label: "Claude Opus", supportsEffortFlag: true),
+                ModelOption(provider: .claude, id: "fable", label: "Claude Fable", supportsEffortFlag: true),
             ]
         case .agy:
             let path = binaryPath(for: .agy)

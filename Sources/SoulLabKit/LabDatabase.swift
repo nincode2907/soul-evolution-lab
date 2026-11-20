@@ -204,6 +204,10 @@ public final class LabDatabase: @unchecked Sendable {
             PRIMARY KEY (project_id, key)
         );
         """)
+
+        // Idempotent column upgrades for existing ~/.soul-lab/lab.sqlite files
+        _ = try? exec("ALTER TABLE item ADD COLUMN cycle_number INTEGER NOT NULL DEFAULT 1;")
+        _ = try? exec("ALTER TABLE item ADD COLUMN sub_round INTEGER NOT NULL DEFAULT 0;")
     }
 
     // MARK: - Helpers
@@ -342,13 +346,49 @@ public final class LabDatabase: @unchecked Sendable {
 
     // MARK: - Items & Append-Only Events
 
-    public func createItem(projectId: String, title: String, summary: String, kind: ItemKind, baseCommit: String? = nil) throws -> ImprovementItem {
+    public func nextCycleNumber(projectId: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let sql = "SELECT COALESCE(MAX(cycle_number), 0) FROM item WHERE project_id = ? AND state = 'merged';"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return 1 }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, projectId)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return 1 }
+        return Int(sqlite3_column_int(stmt, 0)) + 1
+    }
+
+    public func incrementSubRound(itemId: Int64) throws -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let upd = "UPDATE item SET sub_round = sub_round + 1, updated_at = ? WHERE id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, upd, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, nowISO())
+        sqlite3_bind_int64(stmt, 2, itemId)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        let sel = "SELECT sub_round FROM item WHERE id = ?;"
+        var s2: OpaquePointer?
+        var out = 1
+        if sqlite3_prepare_v2(db, sel, -1, &s2, nil) == SQLITE_OK {
+            sqlite3_bind_int64(s2, 1, itemId)
+            if sqlite3_step(s2) == SQLITE_ROW { out = Int(sqlite3_column_int(s2, 0)) }
+            sqlite3_finalize(s2)
+        }
+        return out
+    }
+
+    public func createItem(projectId: String, title: String, summary: String, kind: ItemKind, baseCommit: String? = nil, cycleNumber: Int? = nil) throws -> ImprovementItem {
+        let cycle = cycleNumber ?? nextCycleNumber(projectId: projectId)
         lock.lock(); defer { lock.unlock() }
         let now = nowISO()
         let slug = LabPaths.slugify(title)
         let sql = """
-        INSERT INTO item (project_id, slug, title, summary, kind, state, base_commit, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, 'draft', ?, ?, ?);
+        INSERT INTO item (project_id, slug, title, summary, kind, state, cycle_number, sub_round, base_commit, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'draft', ?, 0, ?, ?, ?);
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -360,14 +400,15 @@ public final class LabDatabase: @unchecked Sendable {
         bindText(stmt, 3, title)
         bindText(stmt, 4, summary)
         bindText(stmt, 5, kind.rawValue)
-        bindText(stmt, 6, baseCommit)
-        bindText(stmt, 7, now)
+        sqlite3_bind_int(stmt, 6, Int32(cycle))
+        bindText(stmt, 7, baseCommit)
         bindText(stmt, 8, now)
+        bindText(stmt, 9, now)
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
         }
         let id = sqlite3_last_insert_rowid(db)
-        try insertEventUnlocked(projectId: projectId, itemId: id, from: "none", to: ItemState.draft.rawValue, actor: "owner", note: "Tạo mục cải tiến", payloadHash: nil)
+        try insertEventUnlocked(projectId: projectId, itemId: id, from: "none", to: ItemState.draft.rawValue, actor: "owner", note: "Tạo mục cải tiến (Vòng \(cycle))", payloadHash: nil)
         return ImprovementItem(
             id: id,
             projectId: projectId,
@@ -376,6 +417,8 @@ public final class LabDatabase: @unchecked Sendable {
             summary: summary,
             kind: kind,
             state: .draft,
+            cycleNumber: cycle,
+            subRound: 0,
             baseCommit: baseCommit,
             createdAt: now,
             updatedAt: now
@@ -406,9 +449,9 @@ public final class LabDatabase: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         let sql: String
         if projectId != nil {
-            sql = "SELECT id, project_id, slug, title, summary, kind, state, base_commit, branch, worktree_path, current_plan_id, created_at, updated_at, closed_at FROM item WHERE project_id = ? ORDER BY updated_at DESC, id DESC;"
+            sql = "SELECT id, project_id, slug, title, summary, kind, state, cycle_number, sub_round, base_commit, branch, worktree_path, current_plan_id, created_at, updated_at, closed_at FROM item WHERE project_id = ? ORDER BY cycle_number DESC, updated_at DESC, id DESC;"
         } else {
-            sql = "SELECT id, project_id, slug, title, summary, kind, state, base_commit, branch, worktree_path, current_plan_id, created_at, updated_at, closed_at FROM item ORDER BY updated_at DESC, id DESC;"
+            sql = "SELECT id, project_id, slug, title, summary, kind, state, cycle_number, sub_round, base_commit, branch, worktree_path, current_plan_id, created_at, updated_at, closed_at FROM item ORDER BY cycle_number DESC, updated_at DESC, id DESC;"
         }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -427,13 +470,15 @@ public final class LabDatabase: @unchecked Sendable {
                 summary: colText(stmt, 4),
                 kind: ItemKind(rawValue: colText(stmt, 5)) ?? .fix,
                 state: ItemState(rawValue: colText(stmt, 6)) ?? .draft,
-                baseCommit: colOptionalText(stmt, 7),
-                branch: colOptionalText(stmt, 8),
-                worktreePath: colOptionalText(stmt, 9),
-                currentPlanId: colOptionalInt64(stmt, 10),
-                createdAt: colText(stmt, 11),
-                updatedAt: colText(stmt, 12),
-                closedAt: colOptionalText(stmt, 13)
+                cycleNumber: Int(sqlite3_column_int(stmt, 7)),
+                subRound: Int(sqlite3_column_int(stmt, 8)),
+                baseCommit: colOptionalText(stmt, 9),
+                branch: colOptionalText(stmt, 10),
+                worktreePath: colOptionalText(stmt, 11),
+                currentPlanId: colOptionalInt64(stmt, 12),
+                createdAt: colText(stmt, 13),
+                updatedAt: colText(stmt, 14),
+                closedAt: colOptionalText(stmt, 15)
             ))
         }
         return rows

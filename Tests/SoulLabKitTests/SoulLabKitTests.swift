@@ -117,6 +117,17 @@ struct SoulLabKitTests {
         try db.transitionItem(id: item.id, to: .merged, actor: "owner", note: "Merge")
         let events = try db.listItemEvents(itemId: item.id)
         #expect(events.count == 8)
+
+        // Next cycle auto-increments after merge, and sub-round increments cleanly
+        #expect(db.nextCycleNumber(projectId: "soulcore") == 2)
+        let item2 = try db.createItem(projectId: "soulcore", title: "Vòng 2", summary: "Test", kind: .fix)
+        #expect(item2.cycleLabel == "Vòng 2")
+        let sub = try db.incrementSubRound(itemId: item2.id)
+        #expect(sub == 1)
+        let reloaded = try db.getItem(id: item2.id)
+        #expect(reloaded.cycleLabel == "Vòng 2.1")
+        #expect(WorkerProvider.claude.displayName == "Claude")
+        #expect(WorkerProvider.agy.displayName == "Gemini")
     }
 
     @Test("Memory reviews (đúng/oan) and data policy gate")
