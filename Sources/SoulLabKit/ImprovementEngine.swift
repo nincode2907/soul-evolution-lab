@@ -52,7 +52,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         criticProvider: WorkerProvider,
         criticModel: String,
         criticEffort: String? = "high",
-        tokenCap: Int = 500_000
+        tokenCap: Int = 500_000,
+        onLogPathReady: ((String) -> Void)? = nil
     ) throws -> PlanRecord {
         guard packet.previewAckAt != nil else {
             throw LabDBError.invalidTransition("Phải bấm 'Đã xem gói gửi đi' trước khi chạy lập kế hoạch.")
@@ -64,7 +65,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             let r1 = try WorkerAdapter.run(
                 paths: paths, db: db, project: project, item: item,
                 role: .propose, provider: proposerProvider, model: proposerModel, effort: proposerEffort,
-                brief: packetContent, cwd: project.repoPath
+                brief: packetContent, cwd: project.repoPath, onLogPathReady: onLogPathReady
             )
             guard r1.ok else {
                 try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: "Vòng đề xuất lỗi (exit \(r1.exitCode))")
@@ -128,7 +129,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         plan: PlanRecord,
         workerProvider: WorkerProvider,
         workerModel: String,
-        workerEffort: String? = "medium"
+        workerEffort: String? = "medium",
+        onLogPathReady: ((String) -> Void)? = nil
     ) throws -> ResultCard {
         guard item.state == .planApproved else {
             throw LabDBError.invalidTransition("Mục chưa được chủ sở hữu duyệt kế hoạch.")
@@ -158,7 +160,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         let runRes = try WorkerAdapter.run(
             paths: paths, db: db, project: project, item: item,
             role: .implement, provider: workerProvider, model: workerModel, effort: workerEffort,
-            brief: implPacket.content, cwd: wtURL.path
+            brief: implPacket.content, cwd: wtURL.path, onLogPathReady: onLogPathReady
         )
         guard runRes.ok else {
             try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: "Worker thực thi lỗi (exit \(runRes.exitCode))")
@@ -239,7 +241,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         feedback: String,
         workerProvider: WorkerProvider,
         workerModel: String,
-        workerEffort: String? = "medium"
+        workerEffort: String? = "medium",
+        onLogPathReady: ((String) -> Void)? = nil
     ) throws -> ResultCard {
         guard item.state == .resultReady else {
             throw LabDBError.invalidTransition("Chỉ có thể yêu cầu Code lại từ trạng thái result_ready.")
@@ -265,7 +268,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         let runRes = try WorkerAdapter.run(
             paths: paths, db: db, project: project, item: item,
             role: .implement, provider: workerProvider, model: workerModel, effort: workerEffort,
-            brief: reworkPacket.content, cwd: wtPath
+            brief: reworkPacket.content, cwd: wtPath, onLogPathReady: onLogPathReady
         )
         guard runRes.ok else {
             try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: "Worker code lại lỗi (exit \(runRes.exitCode))")
@@ -308,6 +311,54 @@ public final class ImprovementEngine: @unchecked Sendable {
         )
         try db.transitionItem(id: item.id, to: .resultReady, actor: "engine", note: "Kết quả sau code lại sẵn sàng (verdict: \(verdict))")
         return card
+    }
+
+    /// Runs `scripts/eval/base-suite.sh` for an item (`phase: "before"` on main, or `"after"` on the item's worktree),
+    /// parses `result.json`, stores measurement in SQLite, and streams output to `liveLogURL`.
+    public func runBaseSuiteMeasurement(
+        project: Project,
+        item: ImprovementItem,
+        phase: String,
+        onLogPathReady: ((String) -> Void)? = nil
+    ) throws -> BaseSuiteRun {
+        if paths.isStopped { throw WorkerError.stoppedByOwner }
+        let scriptPath = (project.repoPath as NSString).appendingPathComponent("scripts/eval/base-suite.sh")
+        guard FileManager.default.fileExists(atPath: scriptPath) else {
+            throw WorkerError.executionFailed("Không tìm thấy \(scriptPath)")
+        }
+        try paths.ensureDirectories()
+        let logURL = paths.logsDir.appendingPathComponent("basesuite-\(project.id)-item\(item.id)-\(phase)-\(Int(Date().timeIntervalSince1970)).log")
+        onLogPathReady?(logURL.path)
+
+        var args = [scriptPath]
+        let commit: String
+        if phase == "after", let wt = item.worktreePath {
+            args.append("--worktree=\(wt)")
+            commit = GitInspector.inspect(repoPath: wt).headCommit
+        } else {
+            commit = GitInspector.inspect(repoPath: project.repoPath).headCommit
+        }
+
+        let out = try ProcessRunner.run(
+            executable: "/usr/bin/env",
+            arguments: ["bash"] + args,
+            cwd: project.repoPath,
+            timeoutSeconds: 720,
+            liveLogURL: logURL
+        )
+
+        guard let resultPath = BaseSuiteComparator.extractResultPath(fromStdout: out.stdout),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: resultPath)),
+              let parsed = BaseSuiteComparator.parseResultJSON(data, phase: phase, commit: commit, resultPath: resultPath) else {
+            throw WorkerError.executionFailed("Không đọc được result.json sau khi chạy base-suite.sh (exit \(out.exitCode)). Xem log: \(logURL.path)")
+        }
+
+        // Copy result.json snapshot into ~/.soul-lab/artifacts/
+        let copyURL = paths.artifactsDir.appendingPathComponent("basesuite-item\(item.id)-\(phase).json")
+        try? data.write(to: copyURL, options: .atomic)
+
+        try db.saveMeasurement(projectId: project.id, itemId: item.id, run: parsed)
+        return parsed
     }
 
     /// Emergency global STOP (Q14, §7.5).

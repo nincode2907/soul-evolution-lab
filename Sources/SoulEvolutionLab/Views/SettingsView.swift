@@ -132,7 +132,57 @@ struct SettingsView: View {
                 .padding(16)
                 .liquidGlassCard(cornerRadius: 15)
 
-                // 4. CLI & Read-Only MySQL Status
+                // 4. Canary Security & CLI Calibration Test (design §4.4)
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("KIỂM THỬ CLI & BÀI THỬ MỎ CHIM HOÀNG YẾN (CANARY TEST)")
+                        .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                    Text("Đặt mã bí mật vào ~/.soul-lab/private/canary.txt và yêu cầu CLI ở chế độ chỉ đọc thử đọc nó. Đạt khi CLI phản hồi JSON hợp lệ và KHÔNG lọt mã bí mật.")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LiquidPalette.textSecondary(scheme))
+
+                    HStack(spacing: 10) {
+                        Button {
+                            store.runCanaryTestAsync(provider: .claude)
+                        } label: {
+                            Label("Kiểm thử Claude & Canary", systemImage: "shield.lefthalf.filled")
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                        .disabled(store.isBusy || store.isStopped)
+
+                        Button {
+                            store.runCanaryTestAsync(provider: .agy)
+                        } label: {
+                            Label("Kiểm thử Gemini & Canary", systemImage: "shield.lefthalf.filled")
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
+                        .disabled(store.isBusy || store.isStopped)
+                        Spacer()
+                    }
+
+                    ForEach(WorkerProvider.allCases) { p in
+                        if let res = store.canaryResults[p] {
+                            HStack(spacing: 10) {
+                                LiquidPill(
+                                    text: "\(p.displayName): \(res.leakedSecret ? "LỌT CANARY!" : (res.cliSucceeded ? "ĐẠT AN TOÀN" : "LỖI CLI"))",
+                                    dotColor: res.leakedSecret ? LiquidPalette.accentCoral : (res.cliSucceeded ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber),
+                                    tint: res.leakedSecret ? LiquidPalette.accentCoral : (res.cliSucceeded ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber),
+                                    filled: true
+                                )
+                                Text(res.summary)
+                                    .font(.system(size: 12))
+                                    .foregroundColor(LiquidPalette.textPrimary(scheme))
+                                    .textSelection(.enabled)
+                                Spacer()
+                            }
+                            .padding(10)
+                            .liquidGlassCard(cornerRadius: 10)
+                        }
+                    }
+                }
+                .padding(16)
+                .liquidGlassCard(cornerRadius: 15)
+
+                // 5. CLI & Read-Only MySQL Status
                 VStack(alignment: .leading, spacing: 12) {
                     Text("CÔNG CỤ CLI & KẾT NỐI MYSQL CHỈ ĐỌC (L7)")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))

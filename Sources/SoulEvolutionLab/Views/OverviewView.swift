@@ -55,6 +55,15 @@ struct OverviewView: View {
             Spacer()
             if let p = store.selectedProject {
                 HStack(spacing: 8) {
+                    if p.hasEvolutionPlugin {
+                        Button {
+                            store.createStateExportItem()
+                        } label: {
+                            Label("Xuất state.md", systemImage: "doc.badge.arrow.up")
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                        .help("Tạo mục cải tiến cập nhật docs/evolution/state.md qua Merge (L8)")
+                    }
                     Button {
                         GitInspector.openInVSCode(path: p.repoPath)
                     } label: {

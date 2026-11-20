@@ -25,10 +25,18 @@ final class LabStore: ObservableObject {
     @Published var evolution: EvolutionStateSnapshot?
     @Published var decisions: [DecisionEntry] = []
     @Published var leadLogEntries: [LeadLogEntry] = []
+    @Published var variants: [VariantCandidate] = []
+    @Published var variantReviews: [String: VariantReview] = [:]
     @Published var gitStatus: GitStatusSnapshot?
     @Published var dbBundle: SoulDBBundle?
     @Published var memoryReviews: [Int64: MemoryReview] = [:]
     @Published var jobs: [JobRecord] = []
+
+    // Live streaming log & Canary test results (v1.3)
+    @Published var activeLogPath: String?
+    @Published var liveLogText: String = ""
+    @Published var canaryResults: [WorkerProvider: CanaryTestResult] = [:]
+    private var logPollTask: Task<Void, Never>?
 
     @Published var claudeProbe: CLIProbeResult?
     @Published var agyProbe: CLIProbeResult?
@@ -193,6 +201,7 @@ final class LabStore: ObservableObject {
         allItems = (try? db.listItems()) ?? []
         jobs = (try? db.listJobs(projectId: selectedProjectId)) ?? []
         memoryReviews = (try? db.listMemoryReviews(projectId: selectedProjectId)) ?? [:]
+        variantReviews = (try? db.listVariantReviews(projectId: selectedProjectId)) ?? [:]
 
         guard let project = selectedProject else { return }
         let repoPath = project.repoPath
@@ -207,6 +216,7 @@ final class LabStore: ObservableObject {
             let evo = hasEvo ? SoulEvolutionParser.loadSnapshot(repoPath: repoPath) : nil
             let decs = hasEvo ? SoulEvolutionParser.loadDecisions(repoPath: repoPath, defaultBranch: branch) : []
             let logs = hasEvo ? SoulEvolutionParser.loadLeadLog(repoPath: repoPath, limit: 12) : []
+            let vars = hasEvo ? SoulEvolutionParser.loadVariants(repoPath: repoPath) : []
             let bundle = hasEvo ? SoulMySQLClient.loadBundle(paths: pathsCopy, tokenCap: tCap, callCap: cCap) : nil
             let cProbe = WorkerAdapter.probe(.claude)
             let aProbe = WorkerAdapter.probe(.agy)
@@ -218,6 +228,7 @@ final class LabStore: ObservableObject {
                 self.evolution = evo
                 self.decisions = decs
                 self.leadLogEntries = logs
+                self.variants = vars
                 self.dbBundle = bundle
                 self.claudeProbe = cProbe
                 self.agyProbe = aProbe
@@ -336,7 +347,9 @@ final class LabStore: ObservableObject {
                     project: project, item: item, packet: packet, packetContent: packetContent,
                     mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel, proposerEffort: proposerEffort.rawValue,
                     criticProvider: criticProvider, criticModel: criticModel, criticEffort: criticEffort.rawValue, tokenCap: tokenCap
-                )
+                ) { logPath in
+                    Task { @MainActor in self.startLiveLogPolling(path: logPath) }
+                }
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
@@ -373,7 +386,9 @@ final class LabStore: ObservableObject {
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let card = try engineRef.executeAndMeasure(project: project, item: item, plan: plan, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue)
+                let card = try engineRef.executeAndMeasure(project: project, item: item, plan: plan, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue) { logPath in
+                    Task { @MainActor in self.startLiveLogPolling(path: logPath) }
+                }
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
@@ -400,7 +415,9 @@ final class LabStore: ObservableObject {
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let card = try engineRef.reworkAndMeasure(project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue)
+                let card = try engineRef.reworkAndMeasure(project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue) { logPath in
+                    Task { @MainActor in self.startLiveLogPolling(path: logPath) }
+                }
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
@@ -437,6 +454,109 @@ final class LabStore: ObservableObject {
             refreshAll()
         } catch {
             bannerError = error.localizedDescription
+        }
+    }
+
+    // MARK: - v1.3: Live Log Polling, Variants Q11, Base Suite & Canary
+
+    func startLiveLogPolling(path: String) {
+        activeLogPath = path
+        liveLogText = ""
+        logPollTask?.cancel()
+        logPollTask = Task {
+            while !Task.isCancelled {
+                if let text = try? String(contentsOfFile: path, encoding: .utf8) {
+                    let tail = text.count > 12_000 ? String(text.suffix(12_000)) : text
+                    self.liveLogText = tail
+                }
+                if !self.isBusy { break }
+                try? await Task.sleep(nanoseconds: 700_000_000)
+            }
+        }
+    }
+
+    func setVariantReview(variantId: String, verdict: String) {
+        do {
+            try db.setVariantReview(projectId: selectedProjectId, variantId: variantId, verdict: verdict)
+            variantReviews = (try? db.listVariantReviews(projectId: selectedProjectId)) ?? [:]
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    func createApprovedVariantsItem() {
+        let approvedIds = variantReviews.values.filter { $0.verdict == "approved" }.map(\.variantId).sorted()
+        guard !approvedIds.isEmpty else {
+            bannerError = "Chưa có biến thể nào được bấm Duyệt."
+            return
+        }
+        _ = createItem(
+            title: "Nạp \(approvedIds.count) biến thể Q11 đã duyệt vào bộ nền",
+            summary: "Các biến thể được chủ sở hữu duyệt từ eval/base-suite-v1-variants.json:\n\(approvedIds.joined(separator: ", "))",
+            kind: .eval
+        )
+    }
+
+    func createStateExportItem() {
+        let merged = selectedProjectItems.filter { $0.state == .merged }
+        let lines = merged.prefix(5).map { "- \($0.cycleLabel) (#\($0.id)): \($0.title)" }.joined(separator: "\n")
+        _ = createItem(
+            title: "Cập nhật docs/evolution/state.md từ Lab (Vòng \(currentCycleNumber))",
+            summary: "Theo L8, xuất cập nhật state.md qua nhánh worktree và nút Merge (không ghi thẳng main).\n\nCác vòng đã chốt gần đây:\n\(lines.isEmpty ? "(Chưa có vòng nào chốt trong Lab)" : lines)",
+            kind: .doc
+        )
+        destination = .improvement
+    }
+
+    func runBaseSuiteAsync(item: ImprovementItem, phase: String) {
+        guard let project = selectedProject else { return }
+        isBusy = true
+        busyMessage = "Đang chạy base-suite.sh (\(phase == "before" ? "Trước / main" : "Sau / worktree")) cho #\(item.id)..."
+        bannerError = nil
+        let engineRef = engine
+        Task.detached(priority: .userInitiated) {
+            do {
+                let run = try engineRef.runBaseSuiteMeasurement(project: project, item: item, phase: phase) { logPath in
+                    Task { @MainActor in self.startLiveLogPolling(path: logPath) }
+                }
+                await MainActor.run {
+                    self.isBusy = false
+                    self.busyMessage = ""
+                    self.bannerSuccess = "Hoàn tất đo Bộ nền (\(phase)): \(run.score)/\(run.total)."
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run {
+                    self.isBusy = false
+                    self.busyMessage = ""
+                    self.bannerError = error.localizedDescription
+                    self.refreshAll()
+                }
+            }
+        }
+    }
+
+    func runCanaryTestAsync(provider: WorkerProvider) {
+        guard let project = selectedProject else { return }
+        let model = provider == .claude ? defaultProposerModel : defaultCriticModel
+        let effort = provider == .claude ? defaultProposerEffort.rawValue : nil
+        isBusy = true
+        busyMessage = "Đang chạy bài thử Canary & kiểm tra JSON trên \(provider.displayName) (\(model))..."
+        bannerError = nil
+        let pathsCopy = paths
+        let repoPath = project.repoPath
+        Task.detached(priority: .userInitiated) {
+            let res = WorkerAdapter.runCanaryTest(paths: pathsCopy, provider: provider, model: model, effort: effort, cwd: repoPath)
+            await MainActor.run {
+                self.isBusy = false
+                self.busyMessage = ""
+                self.canaryResults[provider] = res
+                if res.leakedSecret {
+                    self.bannerError = res.summary
+                } else {
+                    self.bannerSuccess = res.summary
+                }
+            }
         }
     }
 }

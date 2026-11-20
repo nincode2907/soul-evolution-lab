@@ -216,4 +216,45 @@ struct SoulLabKitTests {
         #expect(entries[0].title == "Bộ nền 19/20 trên main")
         #expect(entries[0].bullets.count == 2)
     }
+
+    @Test("BaseSuiteComparator detects regressions and improvements accurately")
+    func baseSuiteComparatorAndVariants() throws {
+        let beforeJSON = """
+        { "passed": 2, "total": 3, "cases": [
+            {"id": "C1", "passed": true},
+            {"id": "C2", "passed": true},
+            {"id": "C3", "passed": false}
+        ]}
+        """
+        let afterJSON = """
+        { "passed": 2, "total": 3, "cases": [
+            {"id": "C1", "passed": true},
+            {"id": "C2", "passed": false},
+            {"id": "C3", "passed": true}
+        ]}
+        """
+        let b = try #require(BaseSuiteComparator.parseResultJSON(Data(beforeJSON.utf8), phase: "before", commit: "aaa", resultPath: "/tmp/b.json"))
+        let a = try #require(BaseSuiteComparator.parseResultJSON(Data(afterJSON.utf8), phase: "after", commit: "bbb", resultPath: "/tmp/a.json"))
+        let cmp = BaseSuiteComparator.compare(before: b, after: a)
+        #expect(cmp.hasRegression == true)
+        #expect(cmp.improvedCount == 1)
+        #expect(cmp.regressedCount == 1)
+
+        let variantsJSON = """
+        { "groups": [{ "id": "G1", "title": "Cổng lọc", "variants": [{
+            "id": "G1-1", "seed_turns": "505", "failure": "chặn nhầm", "difficulty": "dễ", "kind": "gate_probe",
+            "gate_probe": { "public": [{ "owner": "hỏi bóng đá", "query": "lịch thi đấu" }] }
+        }]}]}
+        """
+        let vars = SoulEvolutionParser.parseVariantsJSON(Data(variantsJSON.utf8))
+        #expect(vars.count == 1)
+        #expect(vars[0].id == "G1-1")
+        #expect(vars[0].samplePrompt.contains("lịch thi đấu"))
+
+        let db = try LabDatabase(path: ":memory:")
+        try db.upsertProject(Project(id: "soulcore", name: "SoulCore", repoPath: "/tmp/sc"))
+        try db.setVariantReview(projectId: "soulcore", variantId: "G1-1", verdict: "approved")
+        let reviews = try db.listVariantReviews(projectId: "soulcore")
+        #expect(reviews["G1-1"]?.verdict == "approved")
+    }
 }

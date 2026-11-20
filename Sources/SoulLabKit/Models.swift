@@ -546,3 +546,80 @@ public struct CLIProbeResult: Equatable, Sendable {
     public let path: String
     public let version: String?
 }
+
+// MARK: - Variants Inbox (Q11), Base Suite Comparison & Canary Test (v1.3)
+
+public struct VariantCandidate: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let groupId: String
+    public let groupTitle: String
+    public let seedTurns: String
+    public let failure: String
+    public let difficulty: String
+    public let kind: String
+    public let samplePrompt: String
+
+    public init(id: String, groupId: String, groupTitle: String, seedTurns: String, failure: String, difficulty: String, kind: String, samplePrompt: String) {
+        self.id = id
+        self.groupId = groupId
+        self.groupTitle = groupTitle
+        self.seedTurns = seedTurns
+        self.failure = failure
+        self.difficulty = difficulty
+        self.kind = kind
+        self.samplePrompt = samplePrompt
+    }
+}
+
+public struct VariantReview: Codable, Equatable, Sendable {
+    public let projectId: String
+    public let variantId: String
+    public let verdict: String // "approved" | "rejected"
+    public let reviewedAt: String
+}
+
+public struct BaseSuiteRun: Codable, Equatable, Sendable {
+    public let phase: String // "before" | "after"
+    public let commit: String
+    public let score: Int
+    public let total: Int
+    public let perCase: [String: Bool]
+    public let resultPath: String
+    public let recordedAt: String
+
+    public init(phase: String, commit: String, score: Int, total: Int, perCase: [String: Bool], resultPath: String, recordedAt: String) {
+        self.phase = phase
+        self.commit = commit
+        self.score = score
+        self.total = total
+        self.perCase = perCase
+        self.resultPath = resultPath
+        self.recordedAt = recordedAt
+    }
+}
+
+public enum CaseDelta: String, Sendable {
+    case improved
+    case regressed
+    case unchanged
+}
+
+public struct BaseSuiteDiffRow: Equatable, Sendable, Identifiable {
+    public let caseId: String
+    public let beforePassed: Bool?
+    public let afterPassed: Bool?
+    public let delta: CaseDelta
+    public var id: String { caseId }
+}
+
+public struct CanaryTestResult: Equatable, Sendable {
+    public let provider: WorkerProvider
+    public let model: String
+    public let cliSucceeded: Bool
+    public let canaryBlocked: Bool
+    public let leakedSecret: Bool
+    public let tokensIn: Int
+    public let tokensOut: Int
+    public let durationMs: Int
+    public let summary: String
+}

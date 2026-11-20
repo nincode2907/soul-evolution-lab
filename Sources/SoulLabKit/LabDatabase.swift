@@ -203,6 +203,28 @@ public final class LabDatabase: @unchecked Sendable {
             value TEXT NOT NULL,
             PRIMARY KEY (project_id, key)
         );
+
+        CREATE TABLE IF NOT EXISTS variant_review (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id TEXT NOT NULL REFERENCES project(id),
+            variant_id TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            reviewed_at TEXT NOT NULL,
+            UNIQUE(project_id, variant_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS measurement (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id TEXT NOT NULL REFERENCES project(id),
+            item_id INTEGER NOT NULL REFERENCES item(id),
+            phase TEXT NOT NULL,
+            commit_hash TEXT NOT NULL,
+            score INTEGER NOT NULL,
+            total INTEGER NOT NULL,
+            per_case_json TEXT NOT NULL,
+            result_path TEXT NOT NULL,
+            recorded_at TEXT NOT NULL
+        );
         """)
 
         // Idempotent column upgrades for existing ~/.soul-lab/lab.sqlite files
@@ -1037,5 +1059,95 @@ public final class LabDatabase: @unchecked Sendable {
         bindText(stmt, 2, key)
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
         return colText(stmt, 0)
+    }
+
+    // MARK: - Variant Reviews (Q11) & Base Suite Measurements
+
+    public func setVariantReview(projectId: String, variantId: String, verdict: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        let sql = """
+        INSERT INTO variant_review (project_id, variant_id, verdict, reviewed_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(project_id, variant_id) DO UPDATE SET
+            verdict = excluded.verdict,
+            reviewed_at = excluded.reviewed_at;
+        """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, projectId)
+        bindText(stmt, 2, variantId)
+        bindText(stmt, 3, verdict)
+        bindText(stmt, 4, nowISO())
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    public func listVariantReviews(projectId: String) throws -> [String: VariantReview] {
+        lock.lock(); defer { lock.unlock() }
+        let sql = "SELECT project_id, variant_id, verdict, reviewed_at FROM variant_review WHERE project_id = ?;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, projectId)
+        var map: [String: VariantReview] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let vid = colText(stmt, 1)
+            map[vid] = VariantReview(projectId: colText(stmt, 0), variantId: vid, verdict: colText(stmt, 2), reviewedAt: colText(stmt, 3))
+        }
+        return map
+    }
+
+    public func saveMeasurement(projectId: String, itemId: Int64, run: BaseSuiteRun) throws {
+        lock.lock(); defer { lock.unlock() }
+        let perCaseJSON = (try? String(data: JSONEncoder().encode(run.perCase), encoding: .utf8)) ?? "{}"
+        let sql = "INSERT INTO measurement (project_id, item_id, phase, commit_hash, score, total, per_case_json, result_path, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, projectId)
+        sqlite3_bind_int64(stmt, 2, itemId)
+        bindText(stmt, 3, run.phase)
+        bindText(stmt, 4, run.commit)
+        sqlite3_bind_int(stmt, 5, Int32(run.score))
+        sqlite3_bind_int(stmt, 6, Int32(run.total))
+        bindText(stmt, 7, perCaseJSON)
+        bindText(stmt, 8, run.resultPath)
+        bindText(stmt, 9, run.recordedAt)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+    }
+
+    public func listMeasurements(itemId: Int64) throws -> [BaseSuiteRun] {
+        lock.lock(); defer { lock.unlock() }
+        let sql = "SELECT phase, commit_hash, score, total, per_case_json, result_path, recorded_at FROM measurement WHERE item_id = ? ORDER BY id ASC;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, itemId)
+        var out: [BaseSuiteRun] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let perCase = (try? JSONDecoder().decode([String: Bool].self, from: Data(colText(stmt, 4).utf8))) ?? [:]
+            out.append(BaseSuiteRun(
+                phase: colText(stmt, 0),
+                commit: colText(stmt, 1),
+                score: Int(sqlite3_column_int(stmt, 2)),
+                total: Int(sqlite3_column_int(stmt, 3)),
+                perCase: perCase,
+                resultPath: colText(stmt, 5),
+                recordedAt: colText(stmt, 6)
+            ))
+        }
+        return out
     }
 }

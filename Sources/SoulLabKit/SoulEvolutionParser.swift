@@ -210,6 +210,60 @@ public enum SoulEvolutionParser {
         return parseLeadLogMarkdown(md, limit: limit)
     }
 
+    /// Parses `eval/base-suite-v1-variants.json` (Q11 — 25 variants pending owner approval).
+    public static func parseVariantsJSON(_ data: Data) -> [VariantCandidate] {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let groups = root["groups"] as? [[String: Any]] else {
+            return []
+        }
+        var out: [VariantCandidate] = []
+        for grp in groups {
+            let gid = (grp["id"] as? String) ?? ""
+            let gtitle = (grp["title"] as? String) ?? ""
+            let variants = (grp["variants"] as? [[String: Any]]) ?? []
+            for v in variants {
+                guard let vid = v["id"] as? String else { continue }
+                let seed = (v["seed_turns"] as? String) ?? ""
+                let failure = (v["failure"] as? String) ?? ""
+                let difficulty = (v["difficulty"] as? String) ?? ""
+                let kind = (v["kind"] as? String) ?? ""
+
+                var sample = ""
+                if let gp = v["gate_probe"] as? [String: Any],
+                   let pub = gp["public"] as? [[String: Any]],
+                   let first = pub.first {
+                    let owner = (first["owner"] as? String) ?? ""
+                    let query = (first["query"] as? String) ?? ""
+                    sample = "Sếp: \"\(owner)\" → Query: \"\(query)\""
+                } else if let turns = v["turns"] as? [[String: Any]],
+                          let first = turns.first,
+                          let msg = first["owner"] as? String {
+                    sample = "Sếp: \"\(msg)\""
+                } else if let prompt = v["prompt"] as? String {
+                    sample = prompt
+                }
+
+                out.append(VariantCandidate(
+                    id: vid,
+                    groupId: gid,
+                    groupTitle: gtitle,
+                    seedTurns: seed,
+                    failure: failure,
+                    difficulty: difficulty,
+                    kind: kind,
+                    samplePrompt: sample
+                ))
+            }
+        }
+        return out
+    }
+
+    public static func loadVariants(repoPath: String) -> [VariantCandidate] {
+        let url = URL(fileURLWithPath: repoPath).appendingPathComponent("eval/base-suite-v1-variants.json")
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        return parseVariantsJSON(data)
+    }
+
     private static func splitMarkdownRow(_ line: String) -> [String] {
         guard line.hasPrefix("|") && line.hasSuffix("|") else { return [] }
         let inner = line.dropFirst().dropLast()

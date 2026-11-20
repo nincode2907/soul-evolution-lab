@@ -93,14 +93,15 @@ public enum ProcessRunner {
     private static let lock = NSLock()
     private static var runningProcesses: [ObjectIdentifier: Process] = [:]
 
-    /// Runs a subprocess with a sanitized environment (strips API keys so CLI uses subscriptions, never surprise API billing).
+    /// Runs a subprocess with a sanitized environment and optional real-time log file streaming.
     public static func run(
         executable: String,
         arguments: [String],
         cwd: String? = nil,
         stdinText: String? = nil,
         extraEnv: [String: String] = [:],
-        timeoutSeconds: Double = 60
+        timeoutSeconds: Double = 60,
+        liveLogURL: URL? = nil
     ) throws -> CommandOutput {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -127,6 +128,19 @@ public enum ProcessRunner {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
+        var logHandle: FileHandle?
+        if let liveLogURL {
+            FileManager.default.createFile(atPath: liveLogURL.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            logHandle = try? FileHandle(forWritingTo: liveLogURL)
+        }
+        let logLock = NSLock()
+        func appendLog(_ chunk: Data) {
+            guard let logHandle, !chunk.isEmpty else { return }
+            logLock.lock()
+            logHandle.write(chunk)
+            logLock.unlock()
+        }
+
         if let stdinText {
             let inPipe = Pipe()
             process.standardInput = inPipe
@@ -147,21 +161,34 @@ public enum ProcessRunner {
         let key = ObjectIdentifier(process)
         defer {
             lock.lock(); runningProcesses.removeValue(forKey: key); lock.unlock()
+            try? logHandle?.close()
         }
 
-        // Read pipes concurrently to avoid deadlock on large output
+        // Read pipes concurrently in chunks so liveLogURL streams in real time
         var outData = Data()
         var errData = Data()
         let group = DispatchGroup()
 
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let fh = outPipe.fileHandleForReading
+            while true {
+                let chunk = fh.availableData
+                if chunk.isEmpty { break }
+                outData.append(chunk)
+                appendLog(chunk)
+            }
             group.leave()
         }
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            let fh = errPipe.fileHandleForReading
+            while true {
+                let chunk = fh.availableData
+                if chunk.isEmpty { break }
+                errData.append(chunk)
+                appendLog(chunk)
+            }
             group.leave()
         }
 
