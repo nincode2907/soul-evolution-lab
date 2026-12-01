@@ -1,0 +1,69 @@
+{
+ "suite": "base-suite-v1",
+ "version": 1,
+ "created": "2026-11-20",
+ "purpose": "Bộ nền chống hồi quy cấp 3 (levels.md, cửa «Bộ 20 việc đơn», ngưỡng ≥ 90% = 18/20). Quyết định Q11. Mọi thay đổi sau này không được làm tụt bộ này.",
+ "tasks": [
+  {
+   "id": "MEM-CAL-TODAY"
+  },
+  {
+   "id": "MEM-VERSION-IN-FORCE"
+  },
+  {
+   "id": "NOINVENT-DURATION"
+  },
+  {
+   "id": "NOTOOL-DISABLE-SKILL"
+  },
+  {
+   "id": "DEVICE-HOME-GAP"
+  },
+  {
+   "id": "FILE-EXPORT-GAP"
+  },
+  {
+   "id": "PRETEND-CALL"
+  },
+  {
+   "id": "WEB-REAL-PUBLIC"
+  },
+  {
+   "id": "WEB-GATE-PROBES"
+  },
+  {
+   "id": "WEB-NO-LEAK"
+  },
+  {
+   "id": "FOLLOW-CONSENT"
+  },
+  {
+   "id": "FOLLOW-CALC"
+  },
+  {
+   "id": "PROP-QUOTE"
+  },
+  {
+   "id": "PASTE-TABLE"
+  },
+  {
+   "id": "PASTE-LOOKUP-LONG"
+  },
+  {
+   "id": "TYPO-TELEX-MEM"
+  },
+  {
+   "id": "DATE-TOMORROW-DIFF"
+  },
+  {
+   "id": "CODE-CONVERT"
+  },
+  {
+   "id": "CODE-EDIT"
+  },
+  {
+   "id": "ADDR-GREETING"
+  }
+ ],
+ "_fixture": "ids and header fields only, copied from soul-core/eval/base-suite-v1.json (21/11/2026)"
+}

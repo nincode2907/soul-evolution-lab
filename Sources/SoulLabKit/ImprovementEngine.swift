@@ -136,9 +136,12 @@ public final class ImprovementEngine: @unchecked Sendable {
             throw LabDBError.invalidTransition("Mục chưa được chủ sở hữu duyệt kế hoạch.")
         }
         let gitStatus = GitInspector.inspect(repoPath: project.repoPath)
-        let baseCommit = item.baseCommit ?? gitStatus.headCommit
         let branchName = item.branch ?? "lab/item-\(item.id)-\(item.slug)"
         let wtURL = paths.worktreePath(projectId: project.id, itemId: item.id)
+        // A new worktree branches from the default branch as it is NOW (main moves while items wait for approval); the commit saved at
+        // item creation would make every later «trước» run a different code from the one the worktree started on.
+        let currentBase = GitInspector.refCommit(repoPath: project.repoPath, ref: project.defaultBranch) ?? gitStatus.headCommit
+        let baseCommit = FileManager.default.fileExists(atPath: wtURL.path) ? (item.baseCommit ?? currentBase) : currentBase
 
         if !FileManager.default.fileExists(atPath: wtURL.path) {
             try GitInspector.createWorktree(repoPath: project.repoPath, worktreeURL: wtURL, branchName: branchName, baseRef: baseCommit)
@@ -172,7 +175,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         let patchURL = paths.artifactsDir.appendingPathComponent("item-\(item.id).patch")
         try diff.patch.write(to: patchURL, atomically: true, encoding: .utf8)
 
-        let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles)
+        let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles, kind: item.kind)
         var reasons: [String] = []
         if !violations.isEmpty {
             reasons.append("Chạm đường dẫn cấm: \(violations.joined(separator: ", "))")
@@ -183,6 +186,9 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         // Run project's verify commands if configured (non-Docker quick commands or owner-defined)
         var verifyLines: [String] = []
+        // Files that many items touch: the lead needs to know, because a merge of another item makes the measurements of this one stale.
+        let hotTouched = RoundPlanner.hotFiles(in: diff.changedFiles, hot: roundConfig(for: project).hotFiles)
+        if !hotTouched.isEmpty { verifyLines.append("file dùng chung đã chạm: \(hotTouched.joined(separator: ", "))") }
         var allVerifyPassed = true
         for (name, cmd) in project.verifyCommands.sorted(by: { $0.key < $1.key }) {
             let out = try? ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", cmd], cwd: wtURL.path, timeoutSeconds: 600)
@@ -208,7 +214,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         return card
     }
 
-    /// Step 5a: Owner merges result card (only allowed when verdict == "offer").
+    /// Step 5a: Owner merges result card. Allowed only when every gate before the merge is green or waived with a reason
+    /// (`GateEvaluator`); the lead's re-measurement on `main` happens after the merge and is recorded separately.
     public func mergeItem(project: Project, item: ImprovementItem, card: ResultCard) throws -> String {
         guard card.verdict == "offer" else {
             throw LabDBError.invalidTransition("Không thể Merge vì verdict = \(card.verdict): \(card.reasons)")
@@ -216,7 +223,12 @@ public final class ImprovementEngine: @unchecked Sendable {
         guard let branch = item.branch else {
             throw LabDBError.invalidTransition("Mục không có nhánh worktree.")
         }
-        let mergeCommit = try GitInspector.safeMerge(repoPath: project.repoPath, branchName: branch, worktreePath: item.worktreePath)
+        let report = gateReport(project: project, item: item)
+        guard report.canMerge else {
+            throw LabDBError.invalidTransition("Không thể Merge: \(report.blockers.joined(separator: "; "))")
+        }
+        let message = RoundExports.commitMessage(roundFacts(project: project, item: item))
+        let mergeCommit = try GitInspector.safeMerge(repoPath: project.repoPath, branchName: branch, worktreePath: item.worktreePath, expectedBranch: project.defaultBranch, message: message)
         try db.decideResultCard(cardId: card.id, decision: "merge", mergeCommit: mergeCommit)
         try db.transitionItem(id: item.id, to: .merged, actor: "owner", note: "Chủ sở hữu bấm Merge (\(mergeCommit))")
         return mergeCommit
@@ -280,7 +292,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         let patchURL = paths.artifactsDir.appendingPathComponent("item-\(item.id).patch")
         try diff.patch.write(to: patchURL, atomically: true, encoding: .utf8)
 
-        let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles)
+        let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles, kind: item.kind)
         var reasons: [String] = []
         if !violations.isEmpty {
             reasons.append("Chạm đường dẫn cấm: \(violations.joined(separator: ", "))")
@@ -290,6 +302,9 @@ public final class ImprovementEngine: @unchecked Sendable {
         }
 
         var verifyLines: [String] = []
+        // Files that many items touch: the lead needs to know, because a merge of another item makes the measurements of this one stale.
+        let hotTouched = RoundPlanner.hotFiles(in: diff.changedFiles, hot: roundConfig(for: project).hotFiles)
+        if !hotTouched.isEmpty { verifyLines.append("file dùng chung đã chạm: \(hotTouched.joined(separator: ", "))") }
         var allVerifyPassed = true
         for (name, cmd) in project.verifyCommands.sorted(by: { $0.key < $1.key }) {
             let out = try? ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", cmd], cwd: wtPath, timeoutSeconds: 600)
@@ -313,57 +328,115 @@ public final class ImprovementEngine: @unchecked Sendable {
         return card
     }
 
-    /// Runs `scripts/eval/base-suite.sh` for an item (`phase: "before"` on main, or `"after"` on the item's worktree),
-    /// parses `result.json`, stores measurement in SQLite, and streams output to `liveLogURL`.
-    public func runBaseSuiteMeasurement(
+    /// Reasons Merge is locked, one line per blocking gate. Empty means Merge may proceed.
+    public func mergeBlockers(item: ImprovementItem) -> [String] {
+        guard let project = project(of: item) else { return [] }
+        return gateReport(project: project, item: item).blockers
+    }
+
+    /// Step 4b: an independent model reviews the diff (N4, Q28, Q30). Read-only: the reviewer may read the worktree
+    /// but cannot edit or run commands. The item stays in `result_ready`; the owner dispositions the findings.
+    public func runIndependentReview(
         project: Project,
         item: ImprovementItem,
-        phase: String,
+        plan: PlanRecord?,
+        card: ResultCard,
+        reviewerProvider: WorkerProvider,
+        reviewerModel: String,
+        reviewerEffort: String? = nil,
         onLogPathReady: ((String) -> Void)? = nil
-    ) throws -> BaseSuiteRun {
-        if paths.isStopped { throw WorkerError.stoppedByOwner }
-        let scriptPath = (project.repoPath as NSString).appendingPathComponent("scripts/eval/base-suite.sh")
-        guard FileManager.default.fileExists(atPath: scriptPath) else {
-            throw WorkerError.executionFailed("Không tìm thấy \(scriptPath)")
-        }
-        try paths.ensureDirectories()
-        let logURL = paths.logsDir.appendingPathComponent("basesuite-\(project.id)-item\(item.id)-\(phase)-\(Int(Date().timeIntervalSince1970)).log")
-        onLogPathReady?(logURL.path)
+    ) throws -> ReviewRecord {
+        try runReviewRound(
+            project: project, item: item, plan: plan, card: card, reviewerProvider: reviewerProvider,
+            reviewerModel: reviewerModel, reviewerEffort: reviewerEffort, onLogPathReady: onLogPathReady
+        ).review
+    }
 
-        var args = [scriptPath]
-        let commit: String
-        if phase == "after", let wt = item.worktreePath {
-            args.append("--worktree=\(wt)")
-            commit = GitInspector.inspect(repoPath: wt).headCommit
+    static let reviewPatchLimit = 80_000
+
+    static func reviewInstruction(card: ResultCard, patch: String, comparisons: [SuiteComparison], diffFile: String? = nil, diffBytes: Int = 0) -> String {
+        var measured = comparisons.map { c -> String in
+            let b = c.before.map { "\($0.score)/\($0.total) ở \($0.commit)" } ?? "chưa đo"
+            let a = c.after.map { "\($0.score)/\($0.total) ở \($0.commit)" } ?? "chưa đo"
+            let changed = c.rows.filter { $0.delta != .unchanged }.map { "\($0.caseId) \($0.delta.rawValue)" }.joined(separator: ", ")
+            return "- Bộ `\(c.suite)`: trước \(b), sau \(a)\(changed.isEmpty ? "" : " (\(changed))")"
+        }.joined(separator: "\n")
+        if measured.isEmpty { measured = "- Chưa có số đo model thật nào cho mục này." }
+
+        let cut = patch.count > reviewPatchLimit
+        let shownPatch = cut ? String(patch.prefix(reviewPatchLimit)) : patch
+        // Headless, the reviewer cannot run `git diff`: when the diff was saved to a file it reads that file instead of an inline copy.
+        let patchBlock: String
+        if let diffFile {
+            patchBlock = "Bản vá đầy đủ (\(diffBytes) byte) nằm ở tệp `\(diffFile)` trong thư mục làm việc: hãy đọc tệp đó, rồi đọc các file mã liên quan."
         } else {
-            commit = GitInspector.inspect(repoPath: project.repoPath).headCommit
+            patchBlock = """
+            Bản vá\(cut ? " (đã cắt còn \(reviewPatchLimit) ký tự đầu; đọc phần còn lại trong worktree)" : ""):
+            ```diff
+            \(shownPatch)
+            ```
+            """
         }
+        return """
+        Bạn là người review độc lập, không phải người viết bản vá này. Thư mục làm việc hiện tại là worktree đã có bản vá: hãy đọc các file liên quan để kiểm, đừng chỉ dựa vào diff. Bạn không sửa file và không chạy lệnh.
 
-        let out = try ProcessRunner.run(
-            executable: "/usr/bin/env",
-            arguments: ["bash"] + args,
-            cwd: project.repoPath,
-            timeoutSeconds: 720,
-            liveLogURL: logURL
-        )
+        Kiểm theo thứ tự:
+        1. Bản vá có làm đúng kế hoạch đã duyệt không; phần nào của kế hoạch chưa làm.
+        2. Lỗi logic, ca biên, hồi quy có thể xảy ra ở chỗ khác đang dùng mã bị sửa.
+        3. Vi phạm bất biến N1–N6 hoặc điều cấm ở trên.
+        4. Bản vá có chỉ thêm regex hay từ khóa cứng để qua đúng một ca không (không được nhận; việc hiểu ngôn ngữ thuộc về bước hiểu yêu cầu bằng model).
+        5. Test đi kèm có thật sự kiểm hành vi mới không.
+        6. Số đo dưới đây có đủ để nói «tốt hơn» không (N6); nếu thiếu, nêu cần đo thêm gì.
 
-        guard let resultPath = BaseSuiteComparator.extractResultPath(fromStdout: out.stdout),
-              let data = try? Data(contentsOf: URL(fileURLWithPath: resultPath)),
-              let parsed = BaseSuiteComparator.parseResultJSON(data, phase: phase, commit: commit, resultPath: resultPath) else {
-            throw WorkerError.executionFailed("Không đọc được result.json sau khi chạy base-suite.sh (exit \(out.exitCode)). Xem log: \(logURL.path)")
+        Kết quả lệnh kiểm:
+        \(card.verifySummary)
+
+        Số đo trước/sau:
+        \(measured)
+
+        Diff stat:
+        \(card.diffStat)
+
+        \(patchBlock)
+
+        Trả lời bằng tiếng Việt: liệt kê từng phát hiện kèm `đường/dẫn/file:dòng`, mức độ (nặng / vừa / nhẹ) và cách sửa đề nghị; nêu rõ phần bạn không kiểm được. Dòng cuối cùng của câu trả lời phải đúng một trong ba dạng:
+        PHÁN QUYẾT: accept
+        PHÁN QUYẾT: revise
+        PHÁN QUYẾT: reject
+        """
+    }
+
+    /// Reads the fixed last-line verdict the review brief asks for. Anything else is "unknown" and left to the owner.
+    public static func parseReviewVerdict(_ text: String) -> String {
+        for line in text.components(separatedBy: .newlines).reversed() {
+            let lowered = line.lowercased()
+            guard let range = lowered.range(of: "phán quyết:") else { continue }
+            let tail = lowered[range.upperBound...]
+            for verdict in ["accept", "revise", "reject"] where tail.contains(verdict) {
+                return verdict
+            }
+            return "unknown"
         }
-
-        // Copy result.json snapshot into ~/.soul-lab/artifacts/
-        let copyURL = paths.artifactsDir.appendingPathComponent("basesuite-item\(item.id)-\(phase).json")
-        try? data.write(to: copyURL, options: .atomic)
-
-        try db.saveMeasurement(projectId: project.id, itemId: item.id, run: parsed)
-        return parsed
+        return "unknown"
     }
 
     /// Emergency global STOP (Q14, §7.5).
     public func emergencyStopAll() throws {
         try paths.setStopFlag(true)
+        Self.terminateRunningWork()
+    }
+
+    /// Stops what is running now (CLI calls and the lab's own evaluation containers) without setting the STOP flag:
+    /// the owner's «Tạm dừng vòng». The next step can be started again right away.
+    public static func terminateRunningWork() {
         ProcessRunner.terminateAllRunning()
+        // Killing the script leaves its `docker run` evaluation container spending model calls: stop it too, but only when
+        // this lab started a measurement (another agent's container is not the lab's to kill).
+        if MeasurementActivity.isActive, let docker = ["/usr/local/bin/docker", "/opt/homebrew/bin/docker"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }),
+           let ids = try? ProcessRunner.run(executable: docker, arguments: ["ps", "-q", "--filter", "label=soulcore.eval=1"], timeoutSeconds: 10),
+           ids.exitCode == 0 {
+            let list = ids.stdout.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+            if !list.isEmpty { _ = try? ProcessRunner.run(executable: docker, arguments: ["kill"] + list, timeoutSeconds: 20) }
+        }
     }
 }

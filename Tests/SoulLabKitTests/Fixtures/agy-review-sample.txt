@@ -1,0 +1,25 @@
+# Independent Review: Capability Gap Declaration (`GapDeclaration`)
+
+All findings below are from static inspection of the files and `storage/app/private/eval/review-capability-diff.patch` (nothing executed, nothing edited).
+
+---
+
+## 1. Correctness Bugs
+
+1. **[High] Profile `minimal` (`tools.enabled = false`) silently drops every declared gap from `conversation_turns.context`**
+   - [ConversationService.php:105](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Conversation/ConversationService.php#L105), [ConversationService.php:249](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Conversation/ConversationService.php#L249), [ConversationService.php:263-264](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Conversation/ConversationService.php#L263-L264), [ConversationService.php:805-817](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Conversation/ConversationService.php#L805-L817), [profiles.php:70](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/config/profiles.php#L70)
+   - **Scenario:** Under `SOUL_PROFILE=minimal`, `tools.enabled` is `false`, so `$budget` is `null`. `settleGaps()` populates `$sent['capability_gaps']` and `$sent['gap_declaration']` at line 249, then `toolColumns()` is called at line 264 to persist `'context' => json_encode($context)`. Because line 808 returns early (`if (! $budget) return ['path' => 'fast'];`), `conversation_turns.context` is never updated. The marker is stripped from `output`, but `capability_gaps` stays `[]` in the DB — `TurnSignals` records no `tool_gap` and HUD shows no chip, contradicting [capabilities.md:29](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/docs/how-it-works/capabilities.md#L29) and [capabilities.md:38](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/docs/how-it-works/capabilities.md#L38).
+
+2. **[High] Deleting `capabilities.merge.topics.*.cues` completely breaks `AutoMerge` re-keying**
+   - [capabilities.php:79-86](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/config/capabilities.php#L79-L86), [AutoMerge.php:284-292](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Reflection/AutoMerge.php#L284-L292), [AutoMerge.php:300-343](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Reflection/AutoMerge.php#L300-L343), [ReflectionTriage.php:47-50](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Reflection/ReflectionTriage.php#L47-L50)
+   - **Scenario:** The patch removed `'cues'` from `lunar_calendar`, `maps.route`, and `other.flight_price` in `config/capabilities.php`, but `AutoMerge::scores()` (line 288) still reads `$topic['cues'] ?? ''`. Every topic now scores `[]`, so `AutoMerge::topicFor()` and `AutoMerge::misKeyed()` always return `null`. A mis-keyed case (e.g. `other.lunar_calendar` whose requests are about Tết flight prices) will never be re-keyed during triage or `AutoMerge::sweep()`.
+
+4. **[Medium] `GapDeclaration::LINE` misses markers followed by punctuation or inside a code fence, and allows empty `output`**
+   - [GapDeclaration.php:20](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Capability/GapDeclaration.php#L20), [GapDeclaration.php:23](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Capability/GapDeclaration.php#L23), [GapDeclaration.php:76-82](file:///Users/buivannin/Desktop/workspace/personal/soul-core/.claude/worktrees/agent-a859019e89ef72842/app/Modules/Capability/GapDeclaration.php#L76-L82)
+   - **Scenario A:** Model ends with `Em chưa in được.\n[[GAP: printing | in tài liệu]].` (trailing period) or `([[GAP: printing]])`. `LINE` rejects the trailing `.` / `)`, so `$declared` is `null` (gap lost), while `STRAY` strips the
+
+## Test coverage
+
+1. Whether tests exist for each branch (no file named here).
+
+PHÁN QUYẾT: revise

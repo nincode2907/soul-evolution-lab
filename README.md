@@ -12,10 +12,31 @@ Thiết kế chi tiết: [docs/design.md](docs/design.md).
 - Không có job đêm của lab (Soul tự chạy phân tích đêm của chính nó; lab chỉ đọc và hiển thị).
 - Mọi thay đổi vào `soul-core` đều đi qua worktree và nút duyệt **Merge** của chủ sở hữu; không tự gộp, không `git push`.
 
+## Một vòng cải tiến trong lab (theo cách SoulCore chạy từ 21/11/2026)
+
+Mỗi bước là một nút bấm của chủ sở hữu (decisions.md Q34); lab không tự chạy bước kế. **Không việc nào tốn token hay lần gọi model được bắt đầu khi sếp chưa xác nhận đúng kế hoạch đó trong app.**
+
+1. **Chọn việc, mục tiêu và ngân sách.** Tạo mục (mô tả là mục tiêu), lập kế hoạch, **Duyệt kế hoạch**. Khi có nhiều mục song song, nút **Kế hoạch N mục** mở màn xác nhận: mỗi mục hiện việc, loại, ngân sách lần gọi model, rủi ro xung đột (đoán từ «các file dự kiến sửa» trong thẻ kế hoạch, file dùng chung `PromptComposer.php`, `Understanding.php`, `ContextEngine.php`, `config/profiles.php`, `config/soul.php`) và thứ tự gộp đề nghị. Sếp duyệt tất cả, một phần hay không mục nào; mục chưa duyệt không đo được.
+2. **Agent code trong worktree riêng.** Worktree mới rẽ từ `main` *như lúc đó* (không phải commit lúc tạo mục). Brief của mọi mục mang sẵn: Q29 (không vá regex/từ khóa cho một ca, không viết câu prompt nhắm một ca; thứ tự: câu trả lời tự làm → bước hiểu yêu cầu → lưới tối giản), không commit HTML sinh ra từ docs, nêu file dùng chung đã chạm, không ghi DB thật, không khởi động lại container. Sau khi code, lab chạy lệnh kiểm của dự án (SoulCore: `php-lint` trong container tạm, không gọi model) và ghi các file dùng chung bản vá đã chạm.
+3. **Đo bằng model thật, trước (main) và sau (worktree).** Bộ đo lấy từ `eval/*.json` của dự án (tên, số ca, trạng thái `proposed` hay chuẩn, số lần đổi `criteria_changes`, chi phí điển hình). Chọn bộ, số lượt lặp, rồi **Xem kế hoạch đo**: bảng hiện lệnh chính xác, số lần chạy, ước lượng lần gọi so với ngân sách mục và ngày. Chỉ nút **Xác nhận và đo** mới chạy. Lab chia bộ thành đợt ≤ 12 ca (mục tiêu cấp 4: 3 ca), trước mỗi đợt kiểm: lệnh dừng, ngân sách, hàng đợi đo của cả máy, và **lượt chat thật gần nhất của sếp (đọc qua tài khoản chỉ đọc) phải cách ít nhất 10 phút**; không đọc được thì không chạy trừ khi sếp xác nhận «đang không chat». Ca đo lỗi do nhà cung cấp được đo bù một lần và vẫn hiện là «chưa đo được», không bao giờ là «trượt». Ca đạt lẫn trượt trên cùng mã được đánh dấu dao động.
+4. **Cửa Merge** (trong lõi, không chỉ ở nút). Bộ riêng của mục tốt hơn; bộ hồi quy không tụt (ca dao động tụt thì *cần sếp quyết*: đo lại hoặc ghi lý do); số đo cùng mã với worktree; test chỉ trượt lỗi đã biết (đọc câu «Lỗi test có sẵn» trong `state.md` của dự án, chạy test qua lab chỉ khi không có lượt đo nào); khóa trần regex (Q29) không tăng; review độc lập đã xong và mọi phát hiện đã xử lý. Cửa chưa xanh vì thiếu bằng chứng hay mơ hồ thì sếp chấp nhận kèm lý do (lưu và hiện trong bản xuất); cửa đã trượt thì không.
+5. **Review độc lập** bằng `agy -p "<prompt>" --model gemini-4-neon-medium --mode plan --print-timeout 900s` chạy trong worktree. `agy` không chạy được lệnh nên diff được ghi ra tệp trong worktree (`.soul-lab-review/`, git bỏ qua) và prompt chỉ tên tệp. Phát hiện được tách thành danh sách; sếp hoặc lead bấm **Đã sửa** hoặc **Bác (ghi lý do)** từng cái. Sau sửa mã, review cũ thành cũ: cửa review đòi lượt hai.
+6. **Merge** (chỉ vào nhánh mặc định, commit gộp mang số trước → sau lấy từ bằng chứng), rồi **lead đo lại trên main** (nút «Lead đo lại trên main» của mục đã gộp). Số của agent (lời khai) và số của lead được ghi tách nhau. Nhiều mục: gộp lần lượt, sau mỗi lần gộp mục còn lại thấy «main đã đi tiếp N commit», bấm **Kéo main vào worktree** rồi đo lại.
+7. **Xuất văn bản** (Q23: lab không tự ghi vào soul-core): dòng quyết định, ghi chú cho bảng cửa `levels.md` (giữ nguyên điểm, lead tự chấm), đề xuất `state.md`, mục lead log, câu commit Merge. Chỉ dùng bằng chứng đã ghi; chỗ thiếu ghi **THIẾU**.
+8. **Cấp độ.** Màn Tổng quan có mục «Từng cửa» cho cấp hiện tại và cấp kế: ngưỡng, bằng chứng, và cái gì làm cửa tiến (vòng cải tiến, thời gian, hay sếp dùng thật; lab đọc từ chữ trong ngưỡng). Lab không ước lượng «còn bao nhiêu vòng»: `levels.md` không ghi một vòng đáng bao nhiêu điểm.
+
+Ba khóa trung thực chưa được sếp quyết (khóa trần kích thước prompt từng phần, bộ đo giữ kín mà agent sửa không đọc được, tiêu chí bộ đo chỉ bên không viết bản vá mới được đổi) là **cửa tùy chọn, mặc định tắt**, bật từng khóa theo dự án khi sếp quyết. Việc lab đã cho thấy ngay: `criteria_changes` của từng bộ, và `PromptComposerTest` đang trượt (6295 so với trần 4560).
+
+Mục loại **Đánh giá** được sửa `eval/` và `scripts/eval` (Q33); các loại mục khác thì không. Không mục nào được chạm `.env`, `storage/app/private`, `.claude/agents/soul-evaluator.md` hay commit `docs/**/*.html`.
+
+### Cấu hình theo dự án (bảng `setting` của lab, khóa `round.*`)
+
+Bộ hồi quy (mặc định SoulCore: `base-suite-v1`, `doc-export-v1`, `intent-suite-v1`), danh sách ca dao động theo ghi chép (`NOINVENT-DURATION`, `WEB-REAL-PUBLIC`, `MEM-CAL-TODAY`; ngoài ra lab tự quét các `result.json` đã lưu để tìm ca từng đạt lẫn trượt trên cùng mã), danh sách lỗi test đã biết (mặc định đọc từ `state.md`), ngân sách lần gọi model của mục (700) và của ngày (1.200) *do lab đặt, chờ sếp chốt*, số phút yên lặng trước khi đo (10), file dùng chung, lệnh chạy test, và ba khóa tùy chọn.
+
 ## Cài đặt & Chạy
 
 ```bash
-# Chạy bộ unit test của lõi SoulLabKit
+# Chạy bộ unit test của lõi SoulLabKit (57 bài; không gọi model, không đụng ~/.soul-lab, dùng repo git tạm và tệp mẫu trong Tests/SoulLabKitTests/Fixtures)
 swift test
 
 # Build ứng dụng macOS (.app)
@@ -23,6 +44,18 @@ sh scripts/build-app.sh
 
 # Mở ứng dụng
 open "dist/Soul Evolution Lab.app"
+```
+
+Thử trên thư mục dữ liệu tạm, không đụng `~/.soul-lab/`:
+
+```bash
+# Tạo một mục mẫu đang chờ duyệt kết quả
+SOUL_LAB_DEMO_ROOT=/tmp/soul-lab-demo SOUL_LAB_DEMO_REPO=/đường/dẫn/soul-core swift test --filter seedDemoRoot
+# Mở app trên thư mục đó, vào thẳng tab Cải tiến & Duyệt
+SOUL_LAB_ROOT=/tmp/soul-lab-demo SOUL_LAB_START=improvement .build/debug/SoulEvolutionLab
+
+# Chạy thật một lượt review độc lập trên repo tạm (gọi model, khoảng 5–10 phút)
+SOUL_LAB_LIVE_REVIEW=agy:gemini-4-neon-medium swift test --filter liveIndependentReview
 ```
 
 ## Kết nối DB chỉ đọc (tuỳ chọn cho màn Bằng chứng & Ngân sách)

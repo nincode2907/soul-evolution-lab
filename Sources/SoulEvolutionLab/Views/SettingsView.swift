@@ -3,14 +3,12 @@ import SoulLabKit
 import SwiftUI
 
 /// Settings tab opened from the top-right gear icon:
-/// - Default AI Model (Provider: Claude / Gemini -> Model -> Effort)
+/// - Default AI Model (Provider: Claude / Gemini / Codex -> Model -> Effort)
 /// - Per-role Model & Effort (Propose/Synthesise, Critique, Worker Code)
 /// - Daily budget cap settings & CLI / Read-only MySQL setup
 struct SettingsView: View {
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
-    @State private var tokenCapMillions: String = "400"
-    @State private var callCapText: String = "4000"
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -19,7 +17,7 @@ struct SettingsView: View {
                     Text("Cài đặt Lab")
                         .font(.system(size: 30, weight: .bold))
                         .foregroundColor(LiquidPalette.textPrimary(scheme))
-                    Text("Chọn AI Model mặc định, phân model & effort cho từng vai, chỉnh trần ngân sách ngày và kết nối DB chỉ đọc.")
+                    Text("Chọn AI Model mặc định, phân model & effort cho từng vai, bảng giá model và kết nối DB chỉ đọc.")
                         .font(.system(size: 13))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                 }
@@ -97,7 +95,7 @@ struct SettingsView: View {
                         }
                         .buttonStyle(LiquidGlassButtonStyle(prominent: true))
 
-                        Button("Quét lại danh sách model Gemini") {
+                        Button("Quét lại danh sách model") {
                             store.refreshAll()
                         }
                         .buttonStyle(LiquidGlassButtonStyle())
@@ -107,82 +105,29 @@ struct SettingsView: View {
                 .padding(16)
                 .liquidGlassCard(cornerRadius: 15)
 
-                // 3. Daily Budget Cap
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("TRẦN NGÂN SÁCH NGÀY TRONG LAB (Q27 / L6)")
+                // 3. Model prices (cost of each round replaces the old daily caps)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("GIÁ MODEL ĐỂ TÍNH CHI PHÍ VÒNG")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                    HStack(spacing: 16) {
-                        HStack {
-                            Text("Trần token (triệu):").font(.system(size: 13)).foregroundColor(LiquidPalette.textSecondary(scheme))
-                            TextField("400", text: $tokenCapMillions).frame(width: 80).textFieldStyle(.roundedBorder)
-                        }
-                        HStack {
-                            Text("Trần lượt gọi:").font(.system(size: 13)).foregroundColor(LiquidPalette.textSecondary(scheme))
-                            TextField("4000", text: $callCapText).frame(width: 80).textFieldStyle(.roundedBorder)
-                        }
-                        Button("Lưu trần ngày") {
-                            let m = max(1, Int(tokenCapMillions) ?? 400)
-                            let c = max(10, Int(callCapText) ?? 4000)
-                            store.updateBudgetCaps(tokens: m * 1_000_000, calls: c)
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                        Spacer()
-                    }
-                }
-                .padding(16)
-                .liquidGlassCard(cornerRadius: 15)
-
-                // 4. Canary Security & CLI Calibration Test (design §4.4)
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("KIỂM THỬ CLI & BÀI THỬ MỎ CHIM HOÀNG YẾN (CANARY TEST)")
-                        .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                    Text("Đặt mã bí mật vào ~/.soul-lab/private/canary.txt và yêu cầu CLI ở chế độ chỉ đọc thử đọc nó. Đạt khi CLI phản hồi JSON hợp lệ và KHÔNG lọt mã bí mật.")
+                    Text("Lab không đặt trần token hay lượt gọi. Chi phí mỗi vòng = số token × giá model, giá lấy từ codex-server/data/models.json (tự chép lại mỗi khi file đó mới hơn). Muốn dừng thì bấm «Tạm dừng vòng» trên thanh chi phí khi vòng đang chạy.")
                         .font(.system(size: 12.5))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
-
                     HStack(spacing: 10) {
-                        Button {
-                            store.runCanaryTestAsync(provider: .claude)
-                        } label: {
-                            Label("Kiểm thử Claude & Canary", systemImage: "shield.lefthalf.filled")
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                        .disabled(store.isBusy || store.isStopped)
-
-                        Button {
-                            store.runCanaryTestAsync(provider: .agy)
-                        } label: {
-                            Label("Kiểm thử Gemini & Canary", systemImage: "shield.lefthalf.filled")
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
-                        .disabled(store.isBusy || store.isStopped)
+                        LiquidPill(
+                            text: store.priceBook.prices.isEmpty ? "Chưa đọc được bảng giá" : "\(store.priceBook.prices.count) model có giá · kiểm \(store.priceBook.checkedOn)",
+                            dotColor: store.priceBook.prices.isEmpty ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald
+                        )
+                        Text(store.paths.modelsCatalogURL.path)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(LiquidPalette.textMuted(scheme))
+                            .textSelection(.enabled)
                         Spacer()
-                    }
-
-                    ForEach(WorkerProvider.allCases) { p in
-                        if let res = store.canaryResults[p] {
-                            HStack(spacing: 10) {
-                                LiquidPill(
-                                    text: "\(p.displayName): \(res.leakedSecret ? "LỌT CANARY!" : (res.cliSucceeded ? "ĐẠT AN TOÀN" : "LỖI CLI"))",
-                                    dotColor: res.leakedSecret ? LiquidPalette.accentCoral : (res.cliSucceeded ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber),
-                                    tint: res.leakedSecret ? LiquidPalette.accentCoral : (res.cliSucceeded ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber),
-                                    filled: true
-                                )
-                                Text(res.summary)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(LiquidPalette.textPrimary(scheme))
-                                    .textSelection(.enabled)
-                                Spacer()
-                            }
-                            .padding(10)
-                            .liquidGlassCard(cornerRadius: 10)
-                        }
                     }
                 }
                 .padding(16)
                 .liquidGlassCard(cornerRadius: 15)
 
-                // 5. CLI & Read-Only MySQL Status
+                // 4. CLI & Read-Only MySQL Status
                 VStack(alignment: .leading, spacing: 12) {
                     Text("CÔNG CỤ CLI & KẾT NỐI MYSQL CHỈ ĐỌC (L7)")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -195,6 +140,10 @@ struct SettingsView: View {
                         LiquidPill(
                             text: "Gemini (agy): \(store.agyProbe?.installed == true ? (store.agyProbe?.version ?? "Sẵn sàng") : "Chưa thấy")",
                             dotColor: store.agyProbe?.installed == true ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral
+                        )
+                        LiquidPill(
+                            text: "Codex CLI: \(store.codexProbe?.installed == true ? (store.codexProbe?.version ?? "Sẵn sàng") : "Chưa thấy")",
+                            dotColor: store.codexProbe?.installed == true ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral
                         )
                         LiquidPill(
                             text: "MySQL chỉ đọc: \(store.dbBundle?.connected == true ? "Đã kết nối" : "Chưa kết nối")",
@@ -241,10 +190,6 @@ struct SettingsView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
-        .onAppear {
-            tokenCapMillions = String(store.tokenCap / 1_000_000)
-            callCapText = String(store.callCap)
-        }
     }
 
     private func rolePickerRow(
@@ -253,50 +198,13 @@ struct SettingsView: View {
         model: Binding<String>,
         effort: Binding<WorkerEffort>
     ) -> some View {
-        let options = provider.wrappedValue == .claude ? store.claudeModels : store.agyModels
-        let selectedOpt = options.first { $0.id == model.wrappedValue }
-        let showEffort = provider.wrappedValue == .claude || (selectedOpt?.supportsEffortFlag ?? true)
-
-        return HStack(spacing: 10) {
+        HStack(alignment: .top, spacing: 10) {
             Text(title)
                 .font(.system(size: 13))
                 .foregroundColor(LiquidPalette.textSecondary(scheme))
                 .frame(width: 165, alignment: .leading)
-
-            Picker("", selection: provider) {
-                ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
-            }
-            .labelsHidden()
-            .frame(width: 110)
-
-            if options.isEmpty {
-                TextField("Model ID", text: model).textFieldStyle(.roundedBorder).frame(width: 220)
-            } else {
-                Picker("", selection: model) {
-                    ForEach(options) { opt in Text(opt.label).tag(opt.id) }
-                }
-                .labelsHidden()
-                .frame(width: 240)
-                .onChange(of: provider.wrappedValue) { _ in
-                    let newOpts = provider.wrappedValue == .claude ? store.claudeModels : store.agyModels
-                    if let first = newOpts.first, !newOpts.contains(where: { $0.id == model.wrappedValue }) {
-                        model.wrappedValue = first.id
-                    }
-                }
-            }
-
-            if showEffort {
-                Picker("", selection: effort) {
-                    ForEach(WorkerEffort.allCases) { e in Text("Effort: \(e.label)").tag(e) }
-                }
-                .labelsHidden()
-                .frame(width: 135)
-            } else {
-                Text("Effort theo model")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(LiquidPalette.textMuted(scheme))
-                    .frame(width: 135, alignment: .leading)
-            }
+                .padding(.top, 3)
+            ModelPickerRow(provider: provider, model: model, effort: effort, providerWidth: 110, modelWidth: 240, effortWidth: 110)
             Spacer()
         }
     }

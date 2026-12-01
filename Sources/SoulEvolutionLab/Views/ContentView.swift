@@ -32,6 +32,16 @@ struct ContentView: View {
             .padding(.top, 30)
             .padding([.horizontal, .bottom], 18)
         }
+        .alert(
+            "Cho phép gửi mã tới model này?",
+            isPresented: Binding(get: { store.pendingApproval != nil }, set: { if !$0 { store.pendingApproval = nil } }),
+            presenting: store.pendingApproval
+        ) { a in
+            Button("Cho phép & chạy tiếp") { store.approvePendingPolicy() }
+            Button("Không", role: .cancel) { store.pendingApproval = nil }
+        } message: { a in
+            Text("Dự án \(a.projectId) đang ở chế độ «Hỏi trước lần đầu». Bước này sẽ gửi mã nguồn tới \(a.provider.displayName) · \(a.modelLabel). Cho phép một lần thì những lần sau với đúng model này không hỏi lại.")
+        }
         .sheet(isPresented: $showRegisterProject) {
             RegisterProjectSheet()
                 .environmentObject(store)
@@ -99,7 +109,9 @@ struct ContentView: View {
                 }
             }
             .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: store.isStopped ? LiquidPalette.accentAmber : LiquidPalette.accentCoral))
-            .help("Kích hoạt ~/.soul-lab/STOP và dừng mọi tiến trình con (Q14)")
+            .help(store.isStopped
+                  ? "Lab đang khoá: không lệnh AI hay lượt đo nào chạy được. Bấm để mở khoá."
+                  : "Dừng khẩn cấp: giết ngay mọi lệnh AI và lượt đo đang chạy, rồi KHOÁ lab (tạo ~/.soul-lab/STOP) cho tới khi bấm «Gỡ STOP». Chỉ muốn dừng vòng đang chạy thì dùng «Tạm dừng vòng».")
         }
         .padding(.horizontal, 22)
         .padding(.top, 14)
@@ -128,7 +140,7 @@ struct ContentView: View {
                     Text("Soul Lab")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(LiquidPalette.textPrimary(scheme))
-                    Text("SoulCore · Claude · agy")
+                    Text("Claude · Gemini · Codex")
                         .font(.system(size: 10.5))
                         .foregroundColor(LiquidPalette.textMuted(scheme))
                 }
@@ -204,21 +216,16 @@ struct ContentView: View {
 
             Spacer(minLength: 4)
 
-            // Bottom Daily Budget mini-meter
+            // Bottom: what Soul spent today (no cap, owner 01/12/2026)
             if let budget = store.dbBundle?.budget {
-                let pct = Int((budget.tokenFraction * 100).rounded())
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text("Ngân sách ngày")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(LiquidPalette.textMuted(scheme))
-                        Spacer()
-                        Text("\(formatTokens(budget.totalTokens)) (\(pct)%)")
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(pct > 80 ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald)
-                    }
-                    ProgressView(value: budget.tokenFraction)
-                        .tint(pct > 80 ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald)
+                HStack {
+                    Text("Soul hôm nay")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(LiquidPalette.textMuted(scheme))
+                    Spacer()
+                    Text("\(formatTokens(budget.totalTokens)) · \(budget.totalCalls) lượt")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(LiquidPalette.textSecondary(scheme))
                 }
                 .padding(10)
                 .liquidGlassCard(cornerRadius: 11)
@@ -268,11 +275,23 @@ struct ContentView: View {
 
     @ViewBuilder
     private var statusBanners: some View {
-        if store.isBusy {
-            HStack(spacing: 8) {
+        if store.isRunningSomething {
+            HStack(spacing: 10) {
                 ProgressView().scaleEffect(0.65)
-                Text(store.busyMessage).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                Text(store.isBusy ? store.busyMessage : (store.round.progressText.isEmpty ? "Đang đo trên model thật…" : store.round.progressText))
+                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                    .lineLimit(1)
                 Spacer()
+                LiquidPill(text: "Vòng \(store.currentCycleNumber): \(store.roundAICost.usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber, filled: true)
+                    .help("Chi phí AI của vòng đang chạy, cập nhật liên tục theo token × giá model")
+                Button {
+                    store.pauseRound()
+                } label: {
+                    Label("Tạm dừng vòng", systemImage: "pause.fill")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
+                .disabled(store.pauseRequested)
+                .help("Dừng lệnh AI hoặc lượt đo đang chạy. Không khoá lab: bấm lại bước đó là chạy tiếp.")
             }
             .padding(.horizontal, 22)
             .padding(.vertical, 8)

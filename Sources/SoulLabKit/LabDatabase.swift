@@ -230,6 +230,39 @@ public final class LabDatabase: @unchecked Sendable {
         // Idempotent column upgrades for existing ~/.soul-lab/lab.sqlite files
         _ = try? exec("ALTER TABLE item ADD COLUMN cycle_number INTEGER NOT NULL DEFAULT 1;")
         _ = try? exec("ALTER TABLE item ADD COLUMN sub_round INTEGER NOT NULL DEFAULT 0;")
+        _ = try? exec("ALTER TABLE measurement ADD COLUMN suite TEXT NOT NULL DEFAULT 'base';")
+        _ = try? exec("ALTER TABLE measurement ADD COLUMN detail_json TEXT NOT NULL DEFAULT '';")
+        _ = try? exec("ALTER TABLE job ADD COLUMN tokens_cached INTEGER NOT NULL DEFAULT 0;")
+        _ = try? exec("ALTER TABLE job ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0;")
+        // One append-only table for everything a round records beyond the item itself: permits, budget ledger, chunk results,
+        // test/ratchet/lead evidence, review findings and their dispositions, waivers, plan meta. Typed wrappers live in RoundLedger.
+        try exec("""
+        CREATE TABLE IF NOT EXISTS round_record (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id TEXT NOT NULL,
+            item_id INTEGER NOT NULL DEFAULT 0,
+            kind TEXT NOT NULL,
+            key TEXT NOT NULL DEFAULT '',
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS round_record_item ON round_record(item_id, kind);
+        CREATE INDEX IF NOT EXISTS round_record_kind ON round_record(project_id, kind, created_at);
+        """)
+        try exec("""
+        CREATE TABLE IF NOT EXISTS review (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id TEXT NOT NULL REFERENCES project(id),
+            item_id INTEGER NOT NULL REFERENCES item(id),
+            sub_round INTEGER NOT NULL DEFAULT 0,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            commit_hash TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            text TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        """)
     }
 
     // MARK: - Helpers
@@ -344,9 +377,28 @@ public final class LabDatabase: @unchecked Sendable {
         return results
     }
 
+    /// Verify commands of the first lab build. `smoke` ran inside the live `app` container (main's code, not the
+    /// worktree's) and `base-suite` spent a real-model run that the "Đo Sau" button repeats.
+    static let legacySoulCoreVerifyCommands: [String: String] = [
+        "smoke": "docker compose exec -T app php artisan soul:smoke --only=chat",
+        "base-suite": "bash scripts/eval/base-suite.sh",
+    ]
+
+    /// Checks the worktree's own code without a model and without touching running containers:
+    /// PHP syntax of every source file, in a throwaway container with the worktree mounted read-only.
+    public static let defaultSoulCoreVerifyCommands: [String: String] = [
+        "php-lint": #"docker run --rm -v "$PWD:/src:ro" -w /src soulcore-p0-app sh -c 'find app config routes database tests -name "*.php" -print0 | xargs -0 -n1 -P4 php -l >/dev/null'"#,
+    ]
+
     public func seedDefaultSoulCoreIfNeeded(soulCorePath: String = "/Users/buivannin/Desktop/workspace/personal/soul-core") throws {
         let existing = try listProjects()
-        if !existing.isEmpty { return }
+        if !existing.isEmpty {
+            for var project in existing where project.verifyCommands == Self.legacySoulCoreVerifyCommands {
+                project.verifyCommands = Self.defaultSoulCoreVerifyCommands
+                try upsertProject(project)
+            }
+            return
+        }
         let rules = SoulEvolutionParser.discoverRuleFiles(repoPath: soulCorePath)
         let project = Project(
             id: "soulcore",
@@ -354,10 +406,7 @@ public final class LabDatabase: @unchecked Sendable {
             repoPath: soulCorePath,
             defaultBranch: "main",
             rulesFiles: rules,
-            verifyCommands: [
-                "smoke": "docker compose exec -T app php artisan soul:smoke --only=chat",
-                "base-suite": "bash scripts/eval/base-suite.sh",
-            ],
+            verifyCommands: Self.defaultSoulCoreVerifyCommands,
             priority: 1,
             plugins: ["evolution"],
             dataPolicy: .askFirst,
@@ -799,10 +848,10 @@ public final class LabDatabase: @unchecked Sendable {
         }
     }
 
-    public func recordJob(projectId: String, itemId: Int64, kind: String, state: String, provider: String, model: String, effort: String?, cwd: String, logPath: String, exitCode: Int?, tokensIn: Int, tokensOut: Int, durationMs: Int) throws {
+    public func recordJob(projectId: String, itemId: Int64, kind: String, state: String, provider: String, model: String, effort: String?, cwd: String, logPath: String, exitCode: Int?, tokensIn: Int, tokensOut: Int, durationMs: Int, tokensCached: Int = 0, costUSD: Double = 0) throws {
         lock.lock(); defer { lock.unlock() }
         let now = nowISO()
-        let sql = "INSERT INTO job (project_id, item_id, kind, state, provider, model, effort, cwd, log_path, started_at, ended_at, exit_code, tokens_in, tokens_out, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"
+        let sql = "INSERT INTO job (project_id, item_id, kind, state, provider, model, effort, cwd, log_path, started_at, ended_at, exit_code, tokens_in, tokens_out, duration_ms, tokens_cached, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
@@ -823,6 +872,8 @@ public final class LabDatabase: @unchecked Sendable {
         sqlite3_bind_int(stmt, 13, Int32(tokensIn))
         sqlite3_bind_int(stmt, 14, Int32(tokensOut))
         sqlite3_bind_int(stmt, 15, Int32(durationMs))
+        sqlite3_bind_int(stmt, 16, Int32(tokensCached))
+        sqlite3_bind_double(stmt, 17, costUSD)
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
         }
@@ -831,8 +882,8 @@ public final class LabDatabase: @unchecked Sendable {
     public func listJobs(projectId: String? = nil, limit: Int = 50) throws -> [JobRecord] {
         lock.lock(); defer { lock.unlock() }
         let sql = projectId == nil
-            ? "SELECT id, project_id, item_id, kind, state, provider, model, effort, cwd, log_path, started_at, ended_at, exit_code, tokens_in, tokens_out, duration_ms FROM job ORDER BY id DESC LIMIT ?;"
-            : "SELECT id, project_id, item_id, kind, state, provider, model, effort, cwd, log_path, started_at, ended_at, exit_code, tokens_in, tokens_out, duration_ms FROM job WHERE project_id = ? ORDER BY id DESC LIMIT ?;"
+            ? "SELECT id, project_id, item_id, kind, state, provider, model, effort, cwd, log_path, started_at, ended_at, exit_code, tokens_in, tokens_out, duration_ms, tokens_cached, cost_usd FROM job ORDER BY id DESC LIMIT ?;"
+            : "SELECT id, project_id, item_id, kind, state, provider, model, effort, cwd, log_path, started_at, ended_at, exit_code, tokens_in, tokens_out, duration_ms, tokens_cached, cost_usd FROM job WHERE project_id = ? ORDER BY id DESC LIMIT ?;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
@@ -862,7 +913,9 @@ public final class LabDatabase: @unchecked Sendable {
                 exitCode: colOptionalInt(stmt, 12),
                 tokensIn: Int(sqlite3_column_int(stmt, 13)),
                 tokensOut: Int(sqlite3_column_int(stmt, 14)),
-                durationMs: Int(sqlite3_column_int(stmt, 15))
+                durationMs: Int(sqlite3_column_int(stmt, 15)),
+                tokensCached: Int(sqlite3_column_int(stmt, 16)),
+                costUSD: sqlite3_column_double(stmt, 17)
             ))
         }
         return rows
@@ -1106,7 +1159,8 @@ public final class LabDatabase: @unchecked Sendable {
     public func saveMeasurement(projectId: String, itemId: Int64, run: BaseSuiteRun) throws {
         lock.lock(); defer { lock.unlock() }
         let perCaseJSON = (try? String(data: JSONEncoder().encode(run.perCase), encoding: .utf8)) ?? "{}"
-        let sql = "INSERT INTO measurement (project_id, item_id, phase, commit_hash, score, total, per_case_json, result_path, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);"
+        let detailJSON = run.detail.flatMap { try? String(data: JSONEncoder().encode($0), encoding: .utf8) } ?? ""
+        let sql = "INSERT INTO measurement (project_id, item_id, phase, commit_hash, score, total, per_case_json, result_path, recorded_at, suite, detail_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
@@ -1121,6 +1175,8 @@ public final class LabDatabase: @unchecked Sendable {
         bindText(stmt, 7, perCaseJSON)
         bindText(stmt, 8, run.resultPath)
         bindText(stmt, 9, run.recordedAt)
+        bindText(stmt, 10, run.suite)
+        bindText(stmt, 11, detailJSON)
         guard sqlite3_step(stmt) == SQLITE_DONE else {
             throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
         }
@@ -1128,7 +1184,7 @@ public final class LabDatabase: @unchecked Sendable {
 
     public func listMeasurements(itemId: Int64) throws -> [BaseSuiteRun] {
         lock.lock(); defer { lock.unlock() }
-        let sql = "SELECT phase, commit_hash, score, total, per_case_json, result_path, recorded_at FROM measurement WHERE item_id = ? ORDER BY id ASC;"
+        let sql = "SELECT phase, commit_hash, score, total, per_case_json, result_path, recorded_at, suite, detail_json FROM measurement WHERE item_id = ? ORDER BY id ASC;"
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
@@ -1145,9 +1201,180 @@ public final class LabDatabase: @unchecked Sendable {
                 total: Int(sqlite3_column_int(stmt, 3)),
                 perCase: perCase,
                 resultPath: colText(stmt, 5),
-                recordedAt: colText(stmt, 6)
+                recordedAt: colText(stmt, 6),
+                suite: colText(stmt, 7),
+                detail: try? JSONDecoder().decode(RunDetail.self, from: Data(colText(stmt, 8).utf8))
             ))
         }
         return out
+    }
+
+    // MARK: - Independent reviews
+
+    public func saveReview(projectId: String, itemId: Int64, subRound: Int, provider: String, model: String, commit: String, verdict: String, text: String) throws -> ReviewRecord {
+        lock.lock(); defer { lock.unlock() }
+        let now = nowISO()
+        let sql = "INSERT INTO review (project_id, item_id, sub_round, provider, model, commit_hash, verdict, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, projectId)
+        sqlite3_bind_int64(stmt, 2, itemId)
+        sqlite3_bind_int(stmt, 3, Int32(subRound))
+        bindText(stmt, 4, provider)
+        bindText(stmt, 5, model)
+        bindText(stmt, 6, commit)
+        bindText(stmt, 7, verdict)
+        bindText(stmt, 8, text)
+        bindText(stmt, 9, now)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        return ReviewRecord(
+            id: sqlite3_last_insert_rowid(db), projectId: projectId, itemId: itemId, subRound: subRound,
+            provider: provider, model: model, commit: commit, verdict: verdict, text: text, createdAt: now
+        )
+    }
+
+    public func listReviews(itemId: Int64) throws -> [ReviewRecord] {
+        lock.lock(); defer { lock.unlock() }
+        let sql = "SELECT id, project_id, item_id, sub_round, provider, model, commit_hash, verdict, text, created_at FROM review WHERE item_id = ? ORDER BY id ASC;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, itemId)
+        var out: [ReviewRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(ReviewRecord(
+                id: sqlite3_column_int64(stmt, 0),
+                projectId: colText(stmt, 1),
+                itemId: sqlite3_column_int64(stmt, 2),
+                subRound: Int(sqlite3_column_int(stmt, 3)),
+                provider: colText(stmt, 4),
+                model: colText(stmt, 5),
+                commit: colText(stmt, 6),
+                verdict: colText(stmt, 7),
+                text: colText(stmt, 8),
+                createdAt: colText(stmt, 9)
+            ))
+        }
+        return out
+    }
+
+    /// The provider and model of the last successful `implement` job of an item, if any.
+    public func lastImplementer(itemId: Int64) throws -> (provider: String, model: String)? {
+        lock.lock(); defer { lock.unlock() }
+        let sql = "SELECT provider, model FROM job WHERE item_id = ? AND kind = 'implement' AND state = 'succeeded' ORDER BY id DESC LIMIT 1;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, itemId)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return (colText(stmt, 0), colText(stmt, 1))
+    }
+
+    // MARK: - Round records (append-only)
+
+    public struct RoundRecord: Equatable, Sendable, Identifiable {
+        public let id: Int64
+        public let projectId: String
+        public let itemId: Int64
+        public let kind: String
+        public let key: String
+        public let payloadJSON: String
+        public let createdAt: String
+    }
+
+    @discardableResult
+    public func appendRecord(projectId: String, itemId: Int64 = 0, kind: String, key: String = "", payloadJSON: String) throws -> RoundRecord {
+        lock.lock(); defer { lock.unlock() }
+        let now = nowISO()
+        let sql = "INSERT INTO round_record (project_id, item_id, kind, key, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?);"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, projectId)
+        sqlite3_bind_int64(stmt, 2, itemId)
+        bindText(stmt, 3, kind)
+        bindText(stmt, 4, key)
+        bindText(stmt, 5, payloadJSON)
+        bindText(stmt, 6, now)
+        guard sqlite3_step(stmt) == SQLITE_DONE else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        return RoundRecord(id: sqlite3_last_insert_rowid(db), projectId: projectId, itemId: itemId, kind: kind, key: key, payloadJSON: payloadJSON, createdAt: now)
+    }
+
+    /// Records of one kind, oldest first. `itemId: nil` lists across items of the project (`projectId` nil = every project).
+    public func records(kind: String, itemId: Int64? = nil, projectId: String? = nil, sinceISO: String? = nil) throws -> [RoundRecord] {
+        lock.lock(); defer { lock.unlock() }
+        var sql = "SELECT id, project_id, item_id, kind, key, payload_json, created_at FROM round_record WHERE kind = ?"
+        if itemId != nil { sql += " AND item_id = ?" }
+        if projectId != nil { sql += " AND project_id = ?" }
+        if sinceISO != nil { sql += " AND created_at >= ?" }
+        sql += " ORDER BY id ASC;"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        var idx: Int32 = 1
+        bindText(stmt, idx, kind); idx += 1
+        if let itemId { sqlite3_bind_int64(stmt, idx, itemId); idx += 1 }
+        if let projectId { bindText(stmt, idx, projectId); idx += 1 }
+        if let sinceISO { bindText(stmt, idx, sinceISO); idx += 1 }
+        var out: [RoundRecord] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            out.append(RoundRecord(
+                id: sqlite3_column_int64(stmt, 0), projectId: colText(stmt, 1), itemId: sqlite3_column_int64(stmt, 2),
+                kind: colText(stmt, 3), key: colText(stmt, 4), payloadJSON: colText(stmt, 5), createdAt: colText(stmt, 6)
+            ))
+        }
+        return out
+    }
+
+    /// Marks a single-use record as used. Returns false when it was already used (or never existed).
+    public func consumeRecord(kind: String, key: String) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var existsStmt: OpaquePointer?
+        let existsSQL = "SELECT COUNT(*) FROM round_record WHERE kind = ? AND key = ?;"
+        guard sqlite3_prepare_v2(db, existsSQL, -1, &existsStmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        bindText(existsStmt, 1, kind)
+        bindText(existsStmt, 2, key)
+        let have = sqlite3_step(existsStmt) == SQLITE_ROW ? Int(sqlite3_column_int(existsStmt, 0)) : 0
+        sqlite3_finalize(existsStmt)
+        guard have > 0 else { return false }
+
+        var usedStmt: OpaquePointer?
+        let usedSQL = "SELECT COUNT(*) FROM round_record WHERE kind = ? AND key = ?;"
+        guard sqlite3_prepare_v2(db, usedSQL, -1, &usedStmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        bindText(usedStmt, 1, kind + ".used")
+        bindText(usedStmt, 2, key)
+        let used = sqlite3_step(usedStmt) == SQLITE_ROW ? Int(sqlite3_column_int(usedStmt, 0)) : 0
+        sqlite3_finalize(usedStmt)
+        if used > 0 { return false }
+
+        var ins: OpaquePointer?
+        let insSQL = "INSERT INTO round_record (project_id, item_id, kind, key, payload_json, created_at) VALUES ('_global', 0, ?, ?, '{}', ?);"
+        guard sqlite3_prepare_v2(db, insSQL, -1, &ins, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(ins) }
+        bindText(ins, 1, kind + ".used")
+        bindText(ins, 2, key)
+        bindText(ins, 3, nowISO())
+        return sqlite3_step(ins) == SQLITE_DONE
     }
 }

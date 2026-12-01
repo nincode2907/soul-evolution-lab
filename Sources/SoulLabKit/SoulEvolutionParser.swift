@@ -148,7 +148,8 @@ public enum SoulEvolutionParser {
             rawStateMarkdown: stateMd,
             levels: lv.levels,
             level3Gates: lv.level3Gates,
-            levelsHash: LabPaths.sha256Hex(levelsMd)
+            levelsHash: LabPaths.sha256Hex(levelsMd),
+            levelsMarkdown: levelsMd
         )
     }
 

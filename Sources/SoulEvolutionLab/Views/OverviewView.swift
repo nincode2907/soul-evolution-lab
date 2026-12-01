@@ -9,8 +9,18 @@ struct OverviewView: View {
     // Command box for "Chờ sếp quyết" -> assign to AI
     @State private var aiCommandText: String = ""
     @State private var aiProvider: WorkerProvider = .claude
-    @State private var aiModel: String = "sonnet"
+    @State private var aiModel: String = "claude-sonnet-5-5"
     @State private var aiEffort: WorkerEffort = .medium
+
+    /// Effort is shown for Claude and Codex, and for Gemini models whose id carries no effort suffix.
+    private var aiShowsEffort: Bool {
+        aiProvider != .agy || (store.models(for: aiProvider).first { $0.id == aiModel }?.supportsEffortFlag ?? false)
+    }
+
+    /// The pick answered a real call (✓ button).
+    private var aiChoiceConfirmed: Bool {
+        store.checkState(aiProvider, aiModel)?.isOK == true
+    }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -20,6 +30,12 @@ struct OverviewView: View {
                 if let evo = store.evolution {
                     roadmapSection(evo)
                     level3GatesSection(evo)
+                    DisclosureGroup {
+                        LevelGatesView(level: evo.level).padding(.top, 8)
+                    } label: {
+                        Text("Từng cửa: bằng chứng và cái gì làm nó tiến (vòng cải tiến, thời gian, hay sếp dùng thật)")
+                            .font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    }
                     waitingAndNextSection(evo)
                 }
 
@@ -291,48 +307,33 @@ struct OverviewView: View {
                         .padding(7)
                         .liquidGlassCard(cornerRadius: 10)
 
-                    HStack(spacing: 6) {
-                        Picker("", selection: $aiProvider) {
-                            ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
-                        }
-                        .labelsHidden()
-                        .frame(width: 92)
+                    ModelPickerRow(
+                        provider: $aiProvider, model: $aiModel, effort: $aiEffort,
+                        providerWidth: 86, modelWidth: nil, effortWidth: 84,
+                        onVerified: { store.saveDefaultAI(provider: aiProvider, model: aiModel, effort: aiShowsEffort ? aiEffort : nil) }
+                    )
 
-                        let opts = aiProvider == .claude ? store.claudeModels : store.agyModels
-                        if !opts.isEmpty {
-                            Picker("", selection: $aiModel) {
-                                ForEach(opts) { o in Text(o.label).tag(o.id) }
-                            }
-                            .labelsHidden()
-                            .onChange(of: aiProvider) { _ in
-                                let next = aiProvider == .claude ? store.claudeModels : store.agyModels
-                                if let f = next.first { aiModel = f.id }
-                            }
-                        } else {
-                            TextField("Model", text: $aiModel).textFieldStyle(.roundedBorder)
-                        }
-
-                        if aiProvider == .claude {
-                            Picker("", selection: $aiEffort) {
-                                ForEach(WorkerEffort.allCases) { e in Text(e.label).tag(e) }
-                            }
-                            .labelsHidden()
-                            .frame(width: 82)
-                        }
+                    if store.checkState(aiProvider, aiModel) == nil {
+                        Text("Bấm ✓ để gọi thử model trước khi giao lệnh.")
+                            .font(.system(size: 11))
+                            .foregroundColor(LiquidPalette.accentAmber)
                     }
 
                     Button {
                         let clean = aiCommandText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !clean.isEmpty else { return }
+                        guard !clean.isEmpty, aiChoiceConfirmed else { return }
+                        let modelLabel = store.models(for: aiProvider).first { $0.id == aiModel }?.label ?? aiModel
                         store.defaultProposerProvider = aiProvider
                         store.defaultProposerModel = aiModel
-                        store.defaultProposerEffort = aiEffort
                         store.defaultWorkerProvider = aiProvider
                         store.defaultWorkerModel = aiModel
-                        store.defaultWorkerEffort = aiEffort
+                        if aiShowsEffort {
+                            store.defaultProposerEffort = aiEffort
+                            store.defaultWorkerEffort = aiEffort
+                        }
                         _ = store.createItem(
                             title: String(clean.prefix(70)),
-                            summary: "Chỉ thị từ mục Chờ sếp quyết (\(aiProvider.displayName)/\(aiModel), effort \(aiEffort.label)):\n\n\(clean)",
+                            summary: "Chỉ thị từ mục Chờ sếp quyết (\(aiProvider.displayName) · \(modelLabel)):\n\n\(clean)",
                             kind: .capability
                         )
                         aiCommandText = ""
@@ -345,7 +346,7 @@ struct OverviewView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                    .disabled(aiCommandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(aiCommandText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !aiChoiceConfirmed)
                 }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)

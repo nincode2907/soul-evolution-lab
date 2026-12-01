@@ -22,7 +22,8 @@ let package = Package(
         ),
         .testTarget(
             name: "SoulLabKitTests",
-            dependencies: ["SoulLabKit"]
+            dependencies: ["SoulLabKit"],
+            exclude: ["Fixtures"]
         ),
     ]
 )

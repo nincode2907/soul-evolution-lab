@@ -223,6 +223,24 @@ public enum SoulMySQLClient {
         return DiagnosisSnapshot(id: id, round: r[1], createdAt: r[2], summary: r[3], status: r[4])
     }
 
+    /// Seconds since the newest real turn in `conversation_turns` (created or finished), computed by MySQL itself so no timezone
+    /// is guessed. Evaluation scripts run on an in-container SQLite, so every row here is a real turn of the owner (or a smoke
+    /// check that rolls back and leaves none). Reads only `created_at` and `finished_at`, never text.
+    /// Returns nil when there are no turns; throws when the read-only account is missing or the database is down.
+    public static func secondsSinceLastOwnerTurn(paths: LabPaths) throws -> Int? {
+        let cnf = paths.mysqlConfigURL
+        guard FileManager.default.fileExists(atPath: cnf.path) else {
+            throw NSError(domain: "SoulMySQLClient", code: 1, userInfo: [NSLocalizedDescriptionKey: "Chưa có tài khoản chỉ đọc (\(cnf.path))."])
+        }
+        guard let mysql = mysqlBinary() else {
+            throw NSError(domain: "SoulMySQLClient", code: 2, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy lệnh `mysql`."])
+        }
+        let sql = "SELECT TIMESTAMPDIFF(SECOND, GREATEST(MAX(created_at), COALESCE(MAX(finished_at), MAX(created_at))), UTC_TIMESTAMP()) FROM conversation_turns;"
+        let rows = try queryTSV(mysql: mysql, cnfPath: cnf.path, sql: sql)
+        guard let cell = rows.first?.first, cell != "NULL", let seconds = Int(cell) else { return nil }
+        return max(0, seconds)
+    }
+
     public static func percentile(_ sorted: [Int], _ p: Double) -> Int {
         guard !sorted.isEmpty else { return 0 }
         let idx = min(sorted.count - 1, max(0, Int(Double(sorted.count - 1) * p)))

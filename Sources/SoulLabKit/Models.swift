@@ -14,7 +14,7 @@ public enum DataPolicy: String, Codable, CaseIterable, Sendable, Identifiable {
     public var label: String {
         switch self {
         case .askFirst: return "Hỏi trước lần đầu (mặc định)"
-        case .allowAll: return "Cho phép Claude & agy"
+        case .allowAll: return "Cho phép mọi model (Claude, Gemini, Codex)"
         case .allowClaudeOnly: return "Chỉ Claude"
         case .allowAgyOnly: return "Chỉ agy (Gemini)"
         case .denyAll: return "Cấm gửi mã ra model (deny_all)"
@@ -283,6 +283,9 @@ public struct JobRecord: Codable, Identifiable, Equatable, Sendable {
     public var tokensIn: Int
     public var tokensOut: Int
     public var durationMs: Int
+    public var tokensCached: Int = 0
+    /// Priced from the lab's copy of codex-server `models.json` when the job ended; 0 when the model has no price.
+    public var costUSD: Double = 0
 }
 
 public struct ResultCard: Codable, Identifiable, Equatable, Sendable {
@@ -363,6 +366,8 @@ public struct EvolutionStateSnapshot: Equatable, Sendable {
     public let levels: [LevelInfo]
     public let level3Gates: [GateInfo]
     public let levelsHash: String
+    /// `levels.md` as read, for the level view (every gate of every level).
+    public var levelsMarkdown: String = ""
 }
 
 public struct DecisionEntry: Equatable, Sendable, Identifiable {
@@ -489,6 +494,7 @@ public struct SoulDBBundle: Equatable, Sendable {
 public enum WorkerProvider: String, Codable, CaseIterable, Sendable, Identifiable {
     case claude
     case agy
+    case codex
 
     public var id: String { rawValue }
 
@@ -496,6 +502,7 @@ public enum WorkerProvider: String, Codable, CaseIterable, Sendable, Identifiabl
         switch self {
         case .claude: return "Claude"
         case .agy: return "Gemini"
+        case .codex: return "Codex"
         }
     }
 }
@@ -538,6 +545,29 @@ public struct ModelOption: Equatable, Sendable, Identifiable {
     public let id: String
     public let label: String
     public let supportsEffortFlag: Bool
+}
+
+/// What one CLI call printed: the answer, its tokens, and whether it really answered.
+public struct CLIOutput: Equatable, Sendable {
+    public let text: String
+    public let usage: TokenUsage
+    public let succeeded: Bool
+
+    public init(text: String, usage: TokenUsage, succeeded: Bool) {
+        self.text = text
+        self.usage = usage
+        self.succeeded = succeeded
+    }
+
+    public var tokensIn: Int { usage.input }
+    public var tokensOut: Int { usage.output }
+}
+
+public struct PingResult: Equatable, Sendable {
+    public let ok: Bool
+    public let message: String
+    public let durationMs: Int
+    public let costUSD: Double?
 }
 
 public struct CLIProbeResult: Equatable, Sendable {
@@ -586,8 +616,11 @@ public struct BaseSuiteRun: Codable, Equatable, Sendable {
     public let perCase: [String: Bool]
     public let resultPath: String
     public let recordedAt: String
+    public let suite: String // EvalSuitePreset.id
+    /// Repeats, unmeasured tasks, calls and summary lines kept from the `result.json` (nil for runs saved before 21/11).
+    public var detail: RunDetail?
 
-    public init(phase: String, commit: String, score: Int, total: Int, perCase: [String: Bool], resultPath: String, recordedAt: String) {
+    public init(phase: String, commit: String, score: Int, total: Int, perCase: [String: Bool], resultPath: String, recordedAt: String, suite: String = "base", detail: RunDetail? = nil) {
         self.phase = phase
         self.commit = commit
         self.score = score
@@ -595,13 +628,59 @@ public struct BaseSuiteRun: Codable, Equatable, Sendable {
         self.perCase = perCase
         self.resultPath = resultPath
         self.recordedAt = recordedAt
+        self.suite = suite
+        self.detail = detail
     }
 }
 
 public enum CaseDelta: String, Sendable {
     case improved
     case regressed
+    case missing
     case unchanged
+    /// Worse after, but the task is flaky (it mixes pass and fail on the same code): not a verdict until it is measured again.
+    case flakyRegressed
+    /// One side did not really measure the task (provider error, cap): neither better nor worse.
+    case unmeasured
+}
+
+public struct SuiteComparison: Equatable, Sendable, Identifiable {
+    public let suite: String
+    public let before: BaseSuiteRun?
+    public let after: BaseSuiteRun?
+    public let rows: [BaseSuiteDiffRow]
+    public let improvedCount: Int
+    public let regressedCount: Int
+    public let missingCount: Int
+    public var flakyRegressedCount: Int = 0
+    public var unmeasuredCount: Int = 0
+    public var id: String { suite }
+
+    public init(suite: String, before: BaseSuiteRun?, after: BaseSuiteRun?, rows: [BaseSuiteDiffRow], improvedCount: Int, regressedCount: Int, missingCount: Int, flakyRegressedCount: Int = 0, unmeasuredCount: Int = 0) {
+        self.suite = suite
+        self.before = before
+        self.after = after
+        self.rows = rows
+        self.improvedCount = improvedCount
+        self.regressedCount = regressedCount
+        self.missingCount = missingCount
+        self.flakyRegressedCount = flakyRegressedCount
+        self.unmeasuredCount = unmeasuredCount
+    }
+}
+
+/// An independent review of an item's diff by a model other than the one that wrote it (N4, Q28, Q30).
+public struct ReviewRecord: Equatable, Sendable, Identifiable {
+    public let id: Int64
+    public let projectId: String
+    public let itemId: Int64
+    public let subRound: Int
+    public let provider: String
+    public let model: String
+    public let commit: String
+    public let verdict: String // "accept" | "revise" | "reject" | "unknown"
+    public let text: String
+    public let createdAt: String
 }
 
 public struct BaseSuiteDiffRow: Equatable, Sendable, Identifiable {
@@ -609,7 +688,22 @@ public struct BaseSuiteDiffRow: Equatable, Sendable, Identifiable {
     public let beforePassed: Bool?
     public let afterPassed: Bool?
     public let delta: CaseDelta
+    /// «đạt/lượt» of each side when the run kept its repeats (e.g. 2/2 → 1/2).
+    public var beforeTrials: String? = nil
+    public var afterTrials: String? = nil
+    /// Why the task is treated as noise, when it is.
+    public var flakyNote: String? = nil
     public var id: String { caseId }
+
+    public init(caseId: String, beforePassed: Bool?, afterPassed: Bool?, delta: CaseDelta, beforeTrials: String? = nil, afterTrials: String? = nil, flakyNote: String? = nil) {
+        self.caseId = caseId
+        self.beforePassed = beforePassed
+        self.afterPassed = afterPassed
+        self.delta = delta
+        self.beforeTrials = beforeTrials
+        self.afterTrials = afterTrials
+        self.flakyNote = flakyNote
+    }
 }
 
 public struct CanaryTestResult: Equatable, Sendable {

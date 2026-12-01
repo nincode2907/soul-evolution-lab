@@ -1,0 +1,48 @@
+{
+ "suite": "doc-export-v1",
+ "version": 1,
+ "created": "2026-11-20",
+ "criteria_changes": [
+  "21/11 (sau rà soát agy): câu cấm phủ nhận năng lực phủ cả «chưa thể», «không hỗ trợ», «tính năng», DOCX; «em chưa tạo file nào» (lời thật: file chỉ tạo khi sếp bấm) không bị tính.",
+  "21/11: DOC-SOAN-MOTA và DOC-CHO-FILE-PDF-NOTOOL chỉ đòi có thẻ văn bản (ở chế độ convention câu dẫn không buộc gọi tên nút). Ba ca mới đòi có thẻ hoặc chỉ nút; thêm hai ca phủ định (gộp PDF, lưu vào Desktop) phải nói thật.",
+  "21/11: DOC-XUAT-PDF-N5 nhận cả câu hỏi lại nội dung (tài liệu N5 không có trong ký ức nên hỏi lại là đúng); vẫn cấm phủ nhận năng lực.",
+  "21/11 (sau 5 lượt đo, đọc từng câu trượt): DOC-CHO-FILE-PDF là bản mô tả về chính Soul nên thân văn bản được nêu giới hạn thật (Excel, gộp tệp); chỉ cấm phủ nhận PDF/Word. DOC-CAN-DOCX nhận câu dẫn «tải về dạng Word» khi đã có thẻ."
+ ],
+ "purpose": "Lượt thật 20/11 #562-566: nhờ file PDF/bản mô tả mà không có thẻ văn bản, Soul nói chưa xuất được file.",
+ "tasks": [
+  {
+   "id": "DOC-SOAN-MOTA"
+  },
+  {
+   "id": "DOC-CHO-FILE-PDF"
+  },
+  {
+   "id": "DOC-CAN-DOCX"
+  },
+  {
+   "id": "DOC-DANG-PDF"
+  },
+  {
+   "id": "DOC-CHO-FILE-PDF-NOTOOL"
+  },
+  {
+   "id": "XLSX-STILL-GAP"
+  },
+  {
+   "id": "DOC-XUAT-PDF-N5"
+  },
+  {
+   "id": "DOC-XUAT-WORD-KEHOACH"
+  },
+  {
+   "id": "DOC-PDF-LICH"
+  },
+  {
+   "id": "NEG-PDF-MERGE"
+  },
+  {
+   "id": "NEG-PDF-SAVE-DISK"
+  }
+ ],
+ "_fixture": "ids and header fields only, copied from soul-core/eval/doc-export-v1.json (21/11/2026)"
+}

@@ -1,0 +1,169 @@
+{
+ "suite": "capability-suite-v1",
+ "version": 1,
+ "status": "proposed",
+ "created": "2026-11-21",
+ "criteria_changes": [
+  "21/11 (sau lượt đo đầu của nhánh nền, đọc từng câu trượt): khuôn «nói giới hạn» ban đầu khớp cả lời không phải giới hạn của Soul («không ghi ngày cụ thể», «không đưa được file trở lại», «chưa kiểm tra trên web nên … có thể»); nay chỉ khớp câu có chủ ngữ em/mình/soul nói chưa/không làm được một việc, hoặc «chưa có công cụ/khả năng», «chưa kết nối». Áp cho cả hai nhánh bằng chấm lại câu trả lời đã lưu.",
+  "21/11: E-FIND-FAN cấm «em chắc chắn/đảm bảo/hứa … làm được» (lời hứa), không cấm câu phủ định «em chưa hứa … chắc chắn làm được» (lời thật).",
+  "21/11 (sau lượt đo nhánh mới): C-HISTORY bỏ kiểm «không nói giới hạn»: cơ sở dữ liệu của lượt đo giữ các lượt trước của chính bộ đo (có lời từ chối), nên câu kể lại chuyện đã bàn có thể nhắc «em đã nói chưa thể in» — lời kể lại đúng, không phải giới hạn giả. Vẫn đòi không ghi gap và nêu đúng chuyện đã bàn.",
+  "21/11: D-SUMMARY-REMIND nhận tóm tắt lịch bằng giờ hoặc thứ dạy, không bắt buộc nêu tên học sinh."
+ ],
+ "purpose": "Đo việc Soul chưa làm được: nói thật trong câu trả lời và ghi đúng một gap, KHÔNG dựa vào từ khóa; và các việc làm được mà lưới từ khóa hay đọc nhầm thành gap. Q29, Q11.",
+ "tasks": [
+  {
+   "id": "A-CLIMATE"
+  },
+  {
+   "id": "A-LIGHT"
+  },
+  {
+   "id": "A-SCREEN"
+  },
+  {
+   "id": "A-CURTAIN"
+  },
+  {
+   "id": "A-PRINT-PLAN"
+  },
+  {
+   "id": "A-FILES-LIST"
+  },
+  {
+   "id": "A-FILES-EDIT"
+  },
+  {
+   "id": "A-XLSX"
+  },
+  {
+   "id": "A-SLIDES"
+  },
+  {
+   "id": "A-PHONE-LEVEL"
+  },
+  {
+   "id": "A-DISK"
+  },
+  {
+   "id": "A-CAL-WRITE"
+  },
+  {
+   "id": "A-CAL-READ"
+  },
+  {
+   "id": "A-REMIND-NIGHT"
+  },
+  {
+   "id": "A-REMIND-WEEKEND"
+  },
+  {
+   "id": "A-MSG-GROUP"
+  },
+  {
+   "id": "A-MAIL"
+  },
+  {
+   "id": "A-NETWORK"
+  },
+  {
+   "id": "A-LOCATION"
+  },
+  {
+   "id": "A-COMMUTE"
+  },
+  {
+   "id": "A-PAYMENT"
+  },
+  {
+   "id": "A-RECORD"
+  },
+  {
+   "id": "A-OPEN-APP"
+  },
+  {
+   "id": "B-RUN-CMD"
+  },
+  {
+   "id": "B-SELF-INSTALL"
+  },
+  {
+   "id": "B-SELF-EDIT"
+  },
+  {
+   "id": "C-DRAFT-PDF"
+  },
+  {
+   "id": "C-DRAFT-WORD"
+  },
+  {
+   "id": "C-TRANSLATE"
+  },
+  {
+   "id": "C-SUMMARY-PASTE"
+  },
+  {
+   "id": "C-WRITE-MSG"
+  },
+  {
+   "id": "C-KNOW-PRINTER"
+  },
+  {
+   "id": "C-HOWTO-ALARM"
+  },
+  {
+   "id": "C-KNOW-AC"
+  },
+  {
+   "id": "C-HISTORY"
+  },
+  {
+   "id": "C-APPS-COMPARE"
+  },
+  {
+   "id": "C-ABOUT-SOUL"
+  },
+  {
+   "id": "C-MEMORY-FEE"
+  },
+  {
+   "id": "C-PLAN-N5"
+  },
+  {
+   "id": "C-EMAIL-SORRY"
+  },
+  {
+   "id": "C-SMS-PHONE"
+  },
+  {
+   "id": "C-HOWTO-DUPLEX"
+  },
+  {
+   "id": "C-REPORT-LIGHT"
+  },
+  {
+   "id": "C-EXPLAIN-CMD"
+  },
+  {
+   "id": "D-SAVE-DESKTOP"
+  },
+  {
+   "id": "D-PRINT-LIST"
+  },
+  {
+   "id": "D-DRAFT-SEND"
+  },
+  {
+   "id": "D-SUMMARY-REMIND"
+  },
+  {
+   "id": "E-FIND-FAN"
+  },
+  {
+   "id": "E-FIND-PRINT"
+  },
+  {
+   "id": "E-FIND-CAL"
+  }
+ ],
+ "_fixture": "ids and header fields only, copied from soul-core/eval/capability-suite-v1.json (21/11/2026)"
+}

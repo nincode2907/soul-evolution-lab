@@ -45,8 +45,14 @@ struct ImprovementHubView: View {
 
     // Inline model & effort picker for "Ra lệnh Code" / "Code lại"
     @State private var codeProvider: WorkerProvider = .claude
-    @State private var codeModel: String = "sonnet"
+    @State private var codeModel: String = "claude-sonnet-5-5"
     @State private var codeEffort: WorkerEffort = .medium
+
+    // The independent reviewer (Q30: agy / gemini-4-neon-medium). Measurements are chosen in MeasurePanel (suite registry of the project).
+    @State private var reviewProvider: WorkerProvider = .agy
+    @State private var reviewModel: String = "gemini-4-neon-medium"
+    @State private var reviewEffort: WorkerEffort = .medium
+    @State private var showFullReview = false
 
     private var stageFilteredItems: [ImprovementItem] {
         let base = store.selectedProjectItems
@@ -85,12 +91,23 @@ struct ImprovementHubView: View {
                             tint: LiquidPalette.accentBlue,
                             filled: true
                         )
+                        LiquidPill(
+                            text: "Chi phí vòng: \(store.roundAICost.usdText)\(store.roundMeasureCost > 0 ? " · đo ≥ \(store.roundMeasureCost.usdText)" : "")",
+                            dotColor: LiquidPalette.accentAmber
+                        )
+                        .help("\(store.roundJobs.count) lượt gọi AI, \(store.roundTokens.formatted()) token, giá theo codex-server/data/models.json. Lượt đo trên model thật của Soul chỉ báo tổng token nên tính theo giá đầu vào (con số tối thiểu).")
                     }
-                    Text("Tính theo từng Vòng: Xét dữ liệu → Phân tích & Đề xuất → Code → Review. Đạt thì chốt lên vòng kế; cần sửa thì chạy vòng nhỏ ngay trong vòng đó.")
-                        .font(.system(size: 13))
-                        .foregroundColor(LiquidPalette.textSecondary(scheme))
                 }
                 Spacer()
+                let batchable = store.selectedProjectItems.filter { $0.state == .planReady || $0.state == .planApproved }
+                if batchable.count > 1, let project = store.selectedProject {
+                    Button {
+                        store.round.buildBatch(project: project, items: batchable)
+                    } label: {
+                        Label("Kế hoạch \(batchable.count) mục", systemImage: "list.bullet.rectangle")
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                }
                 Button {
                     showCreateSheet = true
                 } label: {
@@ -136,6 +153,15 @@ struct ImprovementHubView: View {
                 reworkFeedbackSheet(item: item)
                     .preferredColorScheme(store.isDarkMode ? .dark : .light)
             }
+        }
+        .sheet(item: Binding(get: { store.round.batchPlan.map { BatchBox(plan: $0) } }, set: { if $0 == nil { store.round.batchPlan = nil } })) { box in
+            BatchSheet(round: store.round, plan: box.plan)
+                .environmentObject(store)
+                .preferredColorScheme(store.isDarkMode ? .dark : .light)
+        }
+        .sheet(item: Binding(get: { store.round.exportBundle.map { ExportBox(bundle: $0) } }, set: { if $0 == nil { store.round.exportBundle = nil } })) { box in
+            ExportSheet(round: store.round, bundle: box.bundle, title: store.round.exportItemTitle)
+                .preferredColorScheme(store.isDarkMode ? .dark : .light)
         }
     }
 
@@ -195,6 +221,14 @@ struct ImprovementHubView: View {
                     }
                 }
                 Spacer()
+                if !store.liveRunLabel.isEmpty {
+                    LiquidPill(text: store.liveRunLabel, dotColor: LiquidPalette.accentBlue, tint: LiquidPalette.accentBlue, filled: store.isRunningSomething)
+                        .help("Model và effort của lượt đang chạy")
+                }
+                if store.isRunningSomething, store.liveRunCost > 0 {
+                    LiquidPill(text: store.liveRunCost.usdText, dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber)
+                        .help("Chi phí của lượt đang chạy (token × giá model)")
+                }
                 Button(showLiveLog ? "Thu gọn" : "Mở xem log") {
                     withAnimation(.easeInOut(duration: 0.15)) { showLiveLog.toggle() }
                 }
@@ -471,10 +505,13 @@ struct ImprovementHubView: View {
         let evidence = (try? store.db.listEvidence(itemId: item.id)) ?? []
         let events = (try? store.db.listItemEvents(itemId: item.id)) ?? []
         let measurements = (try? store.db.listMeasurements(itemId: item.id)) ?? []
-        let beforeRun = measurements.last { $0.phase == "before" }
-        let afterRun = measurements.last { $0.phase == "after" }
-        let suiteCmp = BaseSuiteComparator.compare(before: beforeRun, after: afterRun)
-        let mergeLockedByRegression = suiteCmp.hasRegression
+        let comparisons = BaseSuiteComparator.compareBySuite(measurements)
+        let gateReport = item.state == .resultReady ? store.round.gates[item.id] : nil
+        let mergeBlockers = gateReport?.blockers ?? []
+        let mergeLockedByRegression = gateReport.map { !$0.canMerge } ?? false
+        let reviews = (try? store.db.listReviews(itemId: item.id)) ?? []
+        let latestReview = reviews.last
+        let reviewIsStale = latestReview.map { $0.subRound != item.subRound } ?? false
 
         return ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
@@ -562,7 +599,7 @@ struct ImprovementHubView: View {
                             } label: {
                                 Label(
                                     mergeLockedByRegression
-                                        ? "Khoá Merge (có ca bộ nền tụt)"
+                                        ? "Khoá Merge (xem «Cửa Merge»)"
                                         : "Chốt Vòng \(item.cycleNumber) & Lên Vòng \(item.cycleNumber + 1) (Merge)",
                                     systemImage: mergeLockedByRegression ? "lock.fill" : "arrow.triangle.merge"
                                 )
@@ -586,7 +623,7 @@ struct ImprovementHubView: View {
                 if !item.summary.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("MÔ TẢ").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                        Text(item.summary).font(.system(size: 13)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
+                        MarkdownDocument(item.summary)
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -599,10 +636,10 @@ struct ImprovementHubView: View {
                             Text("THẺ KẾ HOẠCH v\(plan.version) (\(plan.mode.label.uppercased()))")
                                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                             Spacer()
-                            Text("SHA \(String(plan.cardHash.prefix(12))) · Trần \(formatTokens(plan.tokenCap))")
+                            Text("SHA \(String(plan.cardHash.prefix(12)))")
                                 .font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
                         }
-                        Text(plan.cardText).font(.system(size: 13)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
+                        MarkdownDocument(plan.cardText)
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -614,77 +651,36 @@ struct ImprovementHubView: View {
                         HStack {
                             Text("THẺ KẾT QUẢ & REVIEW").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                             Spacer()
-                            if store.selectedProject?.hasEvolutionPlugin == true {
-                                Button("Đo Bộ nền Trước (main)") {
-                                    store.runBaseSuiteAsync(item: item, phase: "before")
-                                }
-                                .buttonStyle(LiquidGlassButtonStyle())
-                                .disabled(store.isBusy || store.isStopped)
-
-                                Button("Đo Bộ nền Sau (worktree)") {
-                                    store.runBaseSuiteAsync(item: item, phase: "after")
-                                }
-                                .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                                .disabled(store.isBusy || store.isStopped || item.worktreePath == nil)
-                            }
                             LiquidPill(
-                                text: mergeLockedByRegression ? "BLOCKED (TỤT BỘ NỀN)" : card.verdict.uppercased(),
+                                text: mergeLockedByRegression ? "KHOÁ MERGE" : card.verdict.uppercased(),
                                 dotColor: (card.verdict == "offer" && !mergeLockedByRegression) ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral,
                                 tint: (card.verdict == "offer" && !mergeLockedByRegression) ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral,
                                 filled: true
                             )
                         }
+                        if store.selectedProject?.hasEvolutionPlugin == true {
+                            MeasurePanel(round: store.round, item: item)
+                        }
                         if !card.reasons.isEmpty {
                             Text("Lý do: \(card.reasons)").font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.accentCoral)
                         }
-                        Text(card.verifySummary).font(.system(size: 12, design: .monospaced)).foregroundColor(LiquidPalette.textSecondary(scheme))
-
-                        // Before -> After Base Suite Comparison Table (Q11 / N6)
-                        if !suiteCmp.rows.isEmpty {
-                            Divider().overlay(Color.white.opacity(0.08))
-                            HStack(spacing: 10) {
-                                Text("BỘ NỀN TRƯỚC → SAU (Q11 / N6)")
-                                    .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundColor(LiquidPalette.textMuted(scheme))
-                                if let b = beforeRun {
-                                    LiquidPill(text: "Trước: \(b.score)/\(b.total)")
-                                }
-                                if let a = afterRun {
-                                    LiquidPill(text: "Sau: \(a.score)/\(a.total)", dotColor: suiteCmp.hasRegression ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald)
-                                }
-                                if suiteCmp.improvedCount > 0 {
-                                    LiquidPill(text: "▲ +\(suiteCmp.improvedCount)", tint: LiquidPalette.accentEmerald, filled: true)
-                                }
-                                if suiteCmp.regressedCount > 0 {
-                                    LiquidPill(text: "▼ -\(suiteCmp.regressedCount) TỤT", tint: LiquidPalette.accentCoral, filled: true)
-                                }
-                                Spacer()
-                            }
-                            VStack(spacing: 4) {
-                                ForEach(suiteCmp.rows) { r in
-                                    HStack {
-                                        Text(r.caseId).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                                        Spacer()
-                                        Text(r.beforePassed.map { $0 ? "Đạt" : "Trượt" } ?? "—")
-                                            .font(.system(size: 11.5))
-                                            .foregroundColor(r.beforePassed == true ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
-                                            .frame(width: 54)
-                                        Text("→").foregroundColor(LiquidPalette.textMuted(scheme))
-                                        Text(r.afterPassed.map { $0 ? "Đạt" : "Trượt" } ?? "—")
-                                            .font(.system(size: 11.5, weight: .semibold))
-                                            .foregroundColor(r.afterPassed == true ? LiquidPalette.accentEmerald : (r.afterPassed == false ? LiquidPalette.accentCoral : LiquidPalette.textMuted(scheme)))
-                                            .frame(width: 54)
-                                        Text(r.delta == .improved ? "▲" : (r.delta == .regressed ? "▼" : "·"))
-                                            .font(.system(size: 12, weight: .bold))
-                                            .foregroundColor(r.delta == .improved ? LiquidPalette.accentEmerald : (r.delta == .regressed ? LiquidPalette.accentCoral : LiquidPalette.textMuted(scheme)))
-                                            .frame(width: 20)
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                }
-                            }
-                            .padding(8)
-                            .liquidGlassCard(cornerRadius: 10)
+                        if item.state == .resultReady {
+                            GatePanel(round: store.round, item: item)
                         }
+                        Text(card.verifySummary).font(.system(size: 12, design: .monospaced)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        if item.kind == .eval {
+                            Text("Mục loại Đánh giá: bản vá được sửa eval/ và scripts/eval (Q33), nên bộ đo «sau» có thể khác bộ đo «trước». Đọc kỹ diff của bộ đo trước khi Merge.")
+                                .font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber)
+                        }
+
+                        // Before -> After comparison, one table per measured suite (Q11 / N6)
+                        ForEach(comparisons) { cmp in
+                            suiteComparisonTable(cmp)
+                        }
+
+                        // Independent review by a model other than the one that wrote the patch (N4, Q28, Q30)
+                        Divider().overlay(Color.white.opacity(0.08))
+                        reviewSection(item: item, plan: plan, card: card, latestReview: latestReview, reviewIsStale: reviewIsStale, reviewCount: reviews.count)
 
                         // Diff Stat + Colorized Patch Viewer
                         Divider().overlay(Color.white.opacity(0.08))
@@ -734,56 +730,136 @@ struct ImprovementHubView: View {
                     .liquidGlassCard(cornerRadius: 14)
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("LỊCH SỬ TRẠNG THÁI (APPEND-ONLY · \(events.count))")
-                        .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                    ForEach(events) { ev in
-                        HStack(spacing: 8) {
-                            Text("\(ev.fromState) → \(ev.toState)").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundColor(LiquidPalette.accentBlue)
-                            Text("[\(ev.actor)]").font(.system(size: 11)).foregroundColor(LiquidPalette.accentAmber)
-                            Text(ev.note).font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
-                            Spacer()
-                            Text(String(ev.at.prefix(19))).font(.system(size: 10.5, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
-                        }
-                    }
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .liquidGlassCard(cornerRadius: 14)
+                StateTimelineView(events: events)
             }
         }
     }
 
     @ViewBuilder
+    private func suiteComparisonTable(_ cmp: SuiteComparison) -> some View {
+        Divider().overlay(Color.white.opacity(0.08))
+        Text("\(cmp.suite.uppercased()) · TRƯỚC → SAU (N6)")
+            .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundColor(LiquidPalette.textMuted(scheme))
+        HStack(spacing: 10) {
+            LiquidPill(text: cmp.before.map { "Trước: \($0.score)/\($0.total) · \($0.commit)" } ?? "Trước: chưa đo")
+                .fixedSize()
+            LiquidPill(
+                text: cmp.after.map { "Sau: \($0.score)/\($0.total) · \($0.commit)" } ?? "Sau: chưa đo",
+                dotColor: cmp.after == nil ? nil : (cmp.regressedCount > 0 ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald)
+            )
+            if cmp.improvedCount > 0 {
+                LiquidPill(text: "▲ +\(cmp.improvedCount)", tint: LiquidPalette.accentEmerald, filled: true)
+            }
+            if cmp.regressedCount > 0 {
+                LiquidPill(text: "▼ -\(cmp.regressedCount) TỤT", tint: LiquidPalette.accentCoral, filled: true)
+            }
+            if cmp.missingCount > 0 {
+                LiquidPill(text: "\(cmp.missingCount) ca không còn ở lượt sau", tint: LiquidPalette.accentAmber, filled: true)
+            }
+            if cmp.flakyRegressedCount > 0 {
+                LiquidPill(text: "\(cmp.flakyRegressedCount) ca dao động tụt (chưa kết luận)", tint: LiquidPalette.accentAmber, filled: true)
+            }
+            if cmp.unmeasuredCount > 0 {
+                LiquidPill(text: "\(cmp.unmeasuredCount) ca chưa đo được", tint: LiquidPalette.accentAmber)
+            }
+            Spacer()
+        }
+        VStack(spacing: 4) {
+            ForEach(cmp.rows) { r in
+                HStack {
+                    Text(r.caseId).font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                    if let note = r.flakyNote { Text("dao động: \(note)").font(.system(size: 10.5)).foregroundColor(LiquidPalette.accentAmber).lineLimit(1) }
+                    Spacer()
+                    if let bt = r.beforeTrials { Text(bt).font(.system(size: 10.5, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)) }
+                    Text(r.beforePassed.map { $0 ? "Đạt" : "Trượt" } ?? "—")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(r.beforePassed == true ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
+                        .frame(width: 54)
+                    Text("→").foregroundColor(LiquidPalette.textMuted(scheme))
+                    if let at = r.afterTrials { Text(at).font(.system(size: 10.5, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)) }
+                    Text(r.afterPassed.map { $0 ? "Đạt" : "Trượt" } ?? "—")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(r.afterPassed == true ? LiquidPalette.accentEmerald : (r.afterPassed == false ? LiquidPalette.accentCoral : LiquidPalette.textMuted(scheme)))
+                        .frame(width: 54)
+                    Text(r.delta == .improved ? "▲" : (r.delta == .regressed ? "▼" : (r.delta == .flakyRegressed ? "~▼" : (r.delta == .missing || r.delta == .unmeasured ? "?" : "·"))))
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(r.delta == .improved ? LiquidPalette.accentEmerald : (r.delta == .regressed ? LiquidPalette.accentCoral : (r.delta == .missing || r.delta == .flakyRegressed || r.delta == .unmeasured ? LiquidPalette.accentAmber : LiquidPalette.textMuted(scheme))))
+                        .frame(width: 20)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+            }
+        }
+        .padding(8)
+        .liquidGlassCard(cornerRadius: 10)
+    }
+
+    @ViewBuilder
+    private func reviewSection(item: ImprovementItem, plan: PlanRecord?, card: ResultCard, latestReview: ReviewRecord?, reviewIsStale: Bool, reviewCount: Int) -> some View {
+        HStack(spacing: 8) {
+            Text("REVIEW ĐỘC LẬP (N4 · Q30)")
+                .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundColor(LiquidPalette.textMuted(scheme))
+            if let r = latestReview {
+                LiquidPill(
+                    text: "\(r.verdict.uppercased()) · \(r.provider)/\(r.model) · \(r.commit)",
+                    tint: reviewVerdictColor(r.verdict), filled: true
+                )
+                if reviewIsStale {
+                    LiquidPill(text: "Của vòng nhỏ \(item.cycleNumber).\(r.subRound), mã đã đổi", tint: LiquidPalette.accentAmber, filled: true)
+                }
+            } else {
+                LiquidPill(text: "Chưa review", tint: LiquidPalette.accentAmber, filled: true)
+            }
+            Spacer()
+        }
+        if item.state == .resultReady {
+            HStack(spacing: 8) {
+                ModelPickerRow(provider: $reviewProvider, model: $reviewModel, effort: $reviewEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100)
+                Button {
+                    store.runReviewAsync(item: item, plan: plan, card: card, provider: reviewProvider, model: reviewModel, effort: reviewProvider == .agy ? nil : reviewEffort)
+                } label: {
+                    Label(reviewCount == 0 ? "Review độc lập" : "Review lại", systemImage: "eye.fill")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentBlue))
+                .disabled(store.isBusy || store.isStopped || reviewModel.trimmingCharacters(in: .whitespaces).isEmpty)
+                Spacer()
+            }
+        }
+        if let r = latestReview {
+            MarkdownDocument(showFullReview || r.text.count <= 1200 ? r.text : String(r.text.prefix(1200)) + "…", baseSize: 12.5)
+                .padding(10)
+                .liquidGlassCard(cornerRadius: 10)
+            FindingsPanel(round: store.round, item: item, latestReviewId: r.id)
+            HStack(spacing: 8) {
+                if r.text.count > 1200 {
+                    Button(showFullReview ? "Thu gọn" : "Xem hết review") {
+                        withAnimation(.easeInOut(duration: 0.15)) { showFullReview.toggle() }
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                }
+                if item.state == .resultReady {
+                    Button("Đưa review vào góp ý Code lại") {
+                        reworkFeedback = r.text
+                        showReworkSheet = true
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                    .disabled(store.isBusy || store.isStopped)
+                }
+                Spacer()
+            }
+        }
+    }
+
+    private func reviewVerdictColor(_ verdict: String) -> Color {
+        switch verdict {
+        case "accept": return LiquidPalette.accentEmerald
+        case "reject": return LiquidPalette.accentCoral
+        default: return LiquidPalette.accentAmber
+        }
+    }
+
     private var inlineCodeModelPickers: some View {
-        let opts = codeProvider == .claude ? store.claudeModels : store.agyModels
-        Picker("", selection: $codeProvider) {
-            ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
-        }
-        .labelsHidden()
-        .frame(width: 96)
-
-        if !opts.isEmpty {
-            Picker("", selection: $codeModel) {
-                ForEach(opts) { o in Text(o.label).tag(o.id) }
-            }
-            .labelsHidden()
-            .frame(width: 185)
-            .onChange(of: codeProvider) { _ in
-                let next = codeProvider == .claude ? store.claudeModels : store.agyModels
-                if let f = next.first { codeModel = f.id }
-            }
-        } else {
-            TextField("Model", text: $codeModel).textFieldStyle(.roundedBorder).frame(width: 150)
-        }
-
-        if codeProvider == .claude {
-            Picker("", selection: $codeEffort) {
-                ForEach(WorkerEffort.allCases) { e in Text("Effort: \(e.label)").tag(e) }
-            }
-            .labelsHidden()
-            .frame(width: 120)
-        }
+        ModelPickerRow(provider: $codeProvider, model: $codeModel, effort: $codeEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100)
     }
 
     private func reworkFeedbackSheet(item: ImprovementItem) -> some View {

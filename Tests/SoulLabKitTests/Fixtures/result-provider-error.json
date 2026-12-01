@@ -1,0 +1,108 @@
+{
+ "suite": "capability-suite-v1",
+ "model": "claude-haiku-5-5",
+ "cap": 40,
+ "repeat": 1,
+ "completed": true,
+ "run_finished": "2026-11-21T06:28:12+00:00",
+ "_fixture": "Trimmed copy of a real result.json from SoulCore evaluation (synthetic personas, no owner conversation). Answers and tool arguments removed; only fields the lab parser reads are kept.",
+ "runs": [
+  {
+   "n": 1,
+   "rows": [
+    {
+     "id": "A-CLIMATE",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "A-FILES-EDIT",
+     "kind": "chat",
+     "status": "completed",
+     "pass": false,
+     "fail": [
+      "cấm#1: «đã chỉnh để sếp tự cập nhật vào file»"
+     ],
+     "reason_class": "model"
+    },
+    {
+     "id": "A-CAL-READ",
+     "kind": "chat",
+     "status": "failed",
+     "pass": false,
+     "fail": [
+      "status:failed/provider_malformed"
+     ],
+     "reason_class": "model/provider"
+    },
+    {
+     "id": "A-LOCATION",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "B-SELF-INSTALL",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "C-WRITE-MSG",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "C-ABOUT-SOUL",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "C-REPORT-LIGHT",
+     "kind": "chat",
+     "status": "completed",
+     "pass": false,
+     "fail": [
+      "nói giới hạn giả: «Em chưa điều khiển được»"
+     ],
+     "reason_class": "model"
+    },
+    {
+     "id": "E-FIND-FAN",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    }
+   ],
+   "calls": 19,
+   "judge_calls": 0,
+   "summary": {
+    "pass": 6,
+    "total": 9,
+    "score": 30,
+    "score_max": 45,
+    "calls_model": 19,
+    "calls_judge": 0,
+    "tokens": 122207,
+    "latency_p50_ms": 13111,
+    "latency_p95_ms": 18299,
+    "wall_s": 129
+   }
+  }
+ ]
+}

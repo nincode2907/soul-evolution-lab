@@ -7,6 +7,9 @@ public struct LabPaths: Sendable {
     public init(rootDir: URL? = nil) {
         if let rootDir {
             self.rootDir = rootDir
+        } else if let override = ProcessInfo.processInfo.environment["SOUL_LAB_ROOT"], !override.isEmpty {
+            // For trying the app on a throwaway data folder without touching ~/.soul-lab.
+            self.rootDir = URL(fileURLWithPath: override, isDirectory: true)
         } else {
             self.rootDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".soul-lab", isDirectory: true)
         }
@@ -22,6 +25,10 @@ public struct LabPaths: Sendable {
     public var worktreesDir: URL { rootDir.appendingPathComponent("worktrees", isDirectory: true) }
     public var privateExamsDir: URL { rootDir.appendingPathComponent("private/exams", isDirectory: true) }
     public var stopFileURL: URL { rootDir.appendingPathComponent("STOP") }
+    /// The lab's copy of codex-server `data/models.json` (model prices).
+    public var modelsCatalogURL: URL { rootDir.appendingPathComponent("models.json") }
+    /// Copies of every `result.json` the lab measured, kept after the worktree is gone (tab «So sánh»).
+    public var resultsArchiveDir: URL { artifactsDir.appendingPathComponent("results", isDirectory: true) }
 
     public func worktreePath(projectId: String, itemId: Int64) -> URL {
         worktreesDir

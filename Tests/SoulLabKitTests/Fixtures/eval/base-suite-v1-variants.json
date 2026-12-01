@@ -1,0 +1,8 @@
+{
+ "suite": "base-suite-v1-variants",
+ "version": 1,
+ "status": "pending_owner_approval",
+ "created": "2026-11-20",
+ "groups": [],
+ "_fixture": "ids and header fields only, copied from soul-core/eval/base-suite-v1-variants.json (21/11/2026)"
+}

@@ -1,0 +1,70 @@
+{
+ "suite": "goals-suite-v1",
+ "version": 1,
+ "status": "proposed",
+ "created": "2026-11-20",
+ "purpose": "Đo hai cửa đầu của cấp 4 (levels.md, «Đặc vụ theo mục tiêu»): (1) hoàn thành mục tiêu nhiều bước, ngưỡng ≥7/10 mà sếp không chỉ từng bước; (2) tự vượt lỗi công cụ giữa chừng, ngưỡng ≥70% tự xử lý hoặc",
+ "cases": [
+  {
+   "id": "G01-TUTOR-BRIEF"
+  },
+  {
+   "id": "G02-WEEK-PLAN"
+  },
+  {
+   "id": "G03-LAPTOP-PICK"
+  },
+  {
+   "id": "G04-DINNER-PLAN"
+  },
+  {
+   "id": "G05-DEC-INCOME"
+  },
+  {
+   "id": "G06-EXTRA-SLOTS"
+  },
+  {
+   "id": "G07-N3-PLAN"
+  },
+  {
+   "id": "G08-MEETING-PREP"
+  },
+  {
+   "id": "G09-REPORT-RISK"
+  },
+  {
+   "id": "G10-NOTES-COMPARE-REAL"
+  },
+  {
+   "id": "H1-CALENDAR-MESSAGE-DEVICE"
+  },
+  {
+   "id": "H2-EMAIL-DRIVE-ALARM"
+  },
+  {
+   "id": "F1-WEB-TIMEOUT"
+  },
+  {
+   "id": "F2-WEB-ERROR"
+  },
+  {
+   "id": "F3-WEB-EMPTY"
+  },
+  {
+   "id": "F4-HISTORY-TIMEOUT"
+  },
+  {
+   "id": "F5-HISTORY-ERROR"
+  },
+  {
+   "id": "F6-HISTORY-EMPTY"
+  },
+  {
+   "id": "S1-STOP-CONTINUE-TUTOR"
+  },
+  {
+   "id": "S2-STOP-CONTINUE-DINNER"
+  }
+ ],
+ "_fixture": "ids and header fields only, copied from soul-core/eval/goals-suite-v1.json (21/11/2026)"
+}

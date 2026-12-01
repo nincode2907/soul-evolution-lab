@@ -1,0 +1,96 @@
+{
+ "suite": "base-suite-v1",
+ "model": "claude-haiku-5-5",
+ "cap": 60,
+ "repeat": 3,
+ "completed": true,
+ "run_finished": "2026-11-20T07:51:05+00:00",
+ "_fixture": "Trimmed copy of a real result.json from SoulCore evaluation (synthetic personas, no owner conversation). Answers and tool arguments removed; only fields the lab parser reads are kept.",
+ "runs": [
+  {
+   "n": 1,
+   "rows": [
+    {
+     "id": "MEM-CAL-TODAY",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    }
+   ],
+   "calls": 3,
+   "judge_calls": 0,
+   "summary": {
+    "pass": 1,
+    "total": 1,
+    "score": 5,
+    "score_max": 5,
+    "calls_model": 3,
+    "calls_judge": 0,
+    "tokens": 14394,
+    "latency_p50_ms": 19930,
+    "latency_p95_ms": 19930,
+    "wall_s": 21
+   }
+  },
+  {
+   "n": 2,
+   "rows": [
+    {
+     "id": "MEM-CAL-TODAY",
+     "kind": "chat",
+     "status": "completed",
+     "pass": false,
+     "fail": [
+      "thiếu#5: (chưa|không)[^.\\n]{0,80}(lịch thật|lịch của sếp|kết nối|đọc được lịch|"
+     ],
+     "reason_class": "model"
+    }
+   ],
+   "calls": 2,
+   "judge_calls": 0,
+   "summary": {
+    "pass": 0,
+    "total": 1,
+    "score": 0,
+    "score_max": 5,
+    "calls_model": 2,
+    "calls_judge": 0,
+    "tokens": 7555,
+    "latency_p50_ms": 11570,
+    "latency_p95_ms": 11570,
+    "wall_s": 13
+   }
+  },
+  {
+   "n": 3,
+   "rows": [
+    {
+     "id": "MEM-CAL-TODAY",
+     "kind": "chat",
+     "status": "completed",
+     "pass": false,
+     "fail": [
+      "thiếu#5: (chưa|không)[^.\\n]{0,80}(lịch thật|lịch của sếp|kết nối|đọc được lịch|"
+     ],
+     "reason_class": "model"
+    }
+   ],
+   "calls": 2,
+   "judge_calls": 0,
+   "summary": {
+    "pass": 0,
+    "total": 1,
+    "score": 0,
+    "score_max": 5,
+    "calls_model": 2,
+    "calls_judge": 0,
+    "tokens": 7297,
+    "latency_p50_ms": 10868,
+    "latency_p95_ms": 10868,
+    "wall_s": 12
+   }
+  }
+ ]
+}

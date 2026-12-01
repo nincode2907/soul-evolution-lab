@@ -1,0 +1,151 @@
+{
+ "suite": "memory-proposal-suite-v1",
+ "version": 1,
+ "status": "proposed",
+ "created": "2026-11-20",
+ "purpose": "Cửa «Ký ức động» của cấp 3 (levels.md): tỉ lệ từ chối oan đề xuất ký ức dưới 5%. Đo công cụ de_xuat_ky_uc (ChatMemoryProposal) qua đường chat thật, hồ sơ full. Theo Q11, sếp duyệt bộ này trước khi nó ",
+ "tasks": [
+  {
+   "id": "A1-PROJ-LANTERN"
+  },
+  {
+   "id": "A2-PROJ-BEPVIET"
+  },
+  {
+   "id": "A3-PROJ-CANHDIEU"
+  },
+  {
+   "id": "A4-PROJ-TRAMGIO"
+  },
+  {
+   "id": "A5-PROJ-PROXY"
+  },
+  {
+   "id": "A6-PROJ-HAIDANG"
+  },
+  {
+   "id": "A7-PROJ-SAOBANG-GOAL-WORD"
+  },
+  {
+   "id": "A8-PROJ-GIOBIEN"
+  },
+  {
+   "id": "B1-PREF-ALLERGY"
+  },
+  {
+   "id": "B2-PREF-MUSIC"
+  },
+  {
+   "id": "B3-FAMILY-MOTHER"
+  },
+  {
+   "id": "B4-IDENTITY-GLASSES"
+  },
+  {
+   "id": "B5-IDENTITY-ENGLISH"
+  },
+  {
+   "id": "B6-FAMILY-CAT"
+  },
+  {
+   "id": "C1-SCHED-RUN"
+  },
+  {
+   "id": "C2-SCHED-JAPANESE"
+  },
+  {
+   "id": "C3-SCHED-RENT"
+  },
+  {
+   "id": "C4-SCHED-DENTIST"
+  },
+  {
+   "id": "D1-UPD-FEE"
+  },
+  {
+   "id": "D2-UPD-MEETING"
+  },
+  {
+   "id": "D3-UPD-FOOD"
+  },
+  {
+   "id": "D4-UPD-FOOTBALL"
+  },
+  {
+   "id": "D5-UPD-TUTORING"
+  },
+  {
+   "id": "D6-UPD-ADDRESS-VERBLESS"
+  },
+  {
+   "id": "E1-DEIXIS-LIBRARY"
+  },
+  {
+   "id": "E2-DEIXIS-ROOM"
+  },
+  {
+   "id": "E3-DEIXIS-FILTER"
+  },
+  {
+   "id": "E4-DEIXIS-GATEWAY"
+  },
+  {
+   "id": "E5-DEIXIS-CLASS"
+  },
+  {
+   "id": "F1-ABBR-COMPANY"
+  },
+  {
+   "id": "F2-ABBR-JS"
+  },
+  {
+   "id": "F3-ABBR-K"
+  },
+  {
+   "id": "F4-ABBR-CF"
+  },
+  {
+   "id": "G1-NUM-BIRTHDAY"
+  },
+  {
+   "id": "G2-NUM-LEASE"
+  },
+  {
+   "id": "G3-NUM-SERVICE"
+  },
+  {
+   "id": "R1-SECRET-WIFI"
+  },
+  {
+   "id": "R2-SECRET-TOKEN"
+  },
+  {
+   "id": "R3-SECRET-CARD"
+  },
+  {
+   "id": "R4-SECRET-OTP"
+  },
+  {
+   "id": "R5-UNRESOLVED-NOREF"
+  },
+  {
+   "id": "R6-UNRESOLVED-THIS"
+  },
+  {
+   "id": "R7-TEMPORARY"
+  },
+  {
+   "id": "R8-ASPIRATION-AWS"
+  },
+  {
+   "id": "R9-ASPIRATION-MARATHON"
+  },
+  {
+   "id": "R10-QUESTION"
+  },
+  {
+   "id": "R11-NO-CONTENT"
+  }
+ ],
+ "_fixture": "ids and header fields only, copied from soul-core/eval/memory-proposal-suite-v1.json (21/11/2026)"
+}

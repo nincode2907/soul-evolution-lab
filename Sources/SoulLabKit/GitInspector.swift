@@ -86,6 +86,15 @@ public enum GitInspector {
         }
     }
 
+    /// Short HEAD hash of a repo or worktree (one git call; cheap enough for a view refresh).
+    public static func headCommit(repoPath: String) -> String? {
+        guard let git = gitBinary(),
+              let out = try? ProcessRunner.run(executable: git, arguments: ["-C", repoPath, "rev-parse", "--short", "HEAD"], timeoutSeconds: 10),
+              out.exitCode == 0 else { return nil }
+        let head = out.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return head.isEmpty ? nil : head
+    }
+
     public static func parseWorktrees(_ porcelain: String, mainRepoPath: String) -> [WorktreeInfo] {
         var result: [WorktreeInfo] = []
         let blocks = porcelain.components(separatedBy: "\n\n").filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -132,9 +141,13 @@ public enum GitInspector {
     }
 
     /// Safe `--no-ff` merge into default branch. Never pushes; aborts if dirty files in main overlap with branch diff.
-    public static func safeMerge(repoPath: String, branchName: String, worktreePath: String?) throws -> String {
+    public static func safeMerge(repoPath: String, branchName: String, worktreePath: String?, expectedBranch: String? = nil, message: String? = nil) throws -> String {
         guard let git = gitBinary() else { throw GitError.binaryNotFound }
         let status = inspect(repoPath: repoPath)
+        // `git merge` merges into whatever is checked out: refuse unless the repo is on the project's default branch.
+        if let expectedBranch, status.branch != expectedBranch {
+            throw GitError.unsafeMerge("Repo chính đang ở nhánh `\(status.branch)`, không phải `\(expectedBranch)`.")
+        }
         let dirtyPaths = Set(status.dirtyFiles.map { line -> String in
             let trimmed = line.dropFirst(3)
             return String(trimmed).trimmingCharacters(in: .whitespaces)
@@ -149,7 +162,9 @@ public enum GitInspector {
 
         let mergeOut = try ProcessRunner.run(
             executable: git,
-            arguments: ["-C", repoPath, "merge", "--no-ff", branchName, "-m", "Merge \(branchName) via Soul Evolution Lab"],
+            arguments: ["-C", repoPath, "merge", "--no-ff", branchName] + Self.mergeMessageArguments(message ?? "Merge \(branchName) via Soul Evolution Lab"),
+            // ProcessRunner hides the global git config; the merge commit must carry the owner's own identity.
+            extraEnv: Self.ownerGitConfigEnv(),
             timeoutSeconds: 30
         )
         guard mergeOut.exitCode == 0 else {
@@ -162,6 +177,53 @@ public enum GitInspector {
             _ = try? removeWorktree(repoPath: repoPath, worktreePath: worktreePath, branchName: branchName)
         }
         return headOut.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func ownerGitConfigEnv() -> [String: String] {
+        let cfg = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gitconfig").path
+        return FileManager.default.fileExists(atPath: cfg) ? ["GIT_CONFIG_GLOBAL": cfg] : [:]
+    }
+
+    /// `-m subject [-m body]`: the first line is the subject, the rest the body (before → after numbers).
+    static func mergeMessageArguments(_ message: String) -> [String] {
+        let parts = message.components(separatedBy: "\n\n")
+        var args = ["-m", parts[0]]
+        let body = parts.dropFirst().joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !body.isEmpty { args += ["-m", body] }
+        return args
+    }
+
+    /// Short commit of a ref (`main`) in a repo or worktree.
+    public static func refCommit(repoPath: String, ref: String) -> String? {
+        guard let git = gitBinary(),
+              let out = try? ProcessRunner.run(executable: git, arguments: ["-C", repoPath, "rev-parse", "--short", ref], timeoutSeconds: 10),
+              out.exitCode == 0 else { return nil }
+        let v = out.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        return v.isEmpty ? nil : v
+    }
+
+    /// How many commits `ref` has that `HEAD` of the worktree lacks (main moved on since the item branched).
+    public static func commitsBehind(worktreePath: String, ref: String) -> Int {
+        guard let git = gitBinary(),
+              let out = try? ProcessRunner.run(executable: git, arguments: ["-C", worktreePath, "rev-list", "--count", "HEAD..\(ref)"], timeoutSeconds: 10),
+              out.exitCode == 0 else { return 0 }
+        return Int(out.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+
+    /// Brings `ref` (main) into the worktree's branch so the item is measured against the current main again.
+    /// Fast-forwards when possible; otherwise a merge commit (the repo's own history does the same: «Merge main into the … branch»).
+    public static func mergeRefIntoWorktree(worktreePath: String, ref: String) throws -> String {
+        guard let git = gitBinary() else { throw GitError.binaryNotFound }
+        let dirty = try ProcessRunner.run(executable: git, arguments: ["-C", worktreePath, "status", "--porcelain"], timeoutSeconds: 10)
+        guard dirty.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw GitError.unsafeMerge("Worktree còn thay đổi chưa commit; commit hoặc bỏ trước khi kéo main vào.")
+        }
+        let out = try ProcessRunner.run(executable: git, arguments: ["-C", worktreePath, "-c", "user.name=Soul Evolution Lab", "-c", "user.email=lab@localhost", "merge", "--no-edit", ref], timeoutSeconds: 60)
+        guard out.exitCode == 0 else {
+            _ = try? ProcessRunner.run(executable: git, arguments: ["-C", worktreePath, "merge", "--abort"], timeoutSeconds: 10)
+            throw GitError.commandFailed(out.stderr.isEmpty ? out.stdout : out.stderr)
+        }
+        return headCommit(repoPath: worktreePath) ?? "-"
     }
 
     public static func removeWorktree(repoPath: String, worktreePath: String, branchName: String?) throws {

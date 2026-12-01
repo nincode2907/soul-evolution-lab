@@ -1,0 +1,136 @@
+{
+ "suite": "memory-intent-suite-v1",
+ "model": "claude-haiku-5-5",
+ "cap": 45,
+ "repeat": 1,
+ "completed": true,
+ "run_finished": "2026-11-21T07:40:35+00:00",
+ "_fixture": "Trimmed copy of a real result.json from SoulCore evaluation (synthetic personas, no owner conversation). Answers and tool arguments removed; only fields the lab parser reads are kept.",
+ "runs": [
+  {
+   "n": 1,
+   "rows": [
+    {
+     "id": "R2-PROFILE-ALCOHOL",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "R3-ADD-CERT",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "R4-DEFAULT-BUS",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "R5-HEED-BLOOD",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "R6-ENGLISH-KEEP-IN-MIND",
+     "kind": "chat",
+     "status": "completed",
+     "pass": false,
+     "fail": [
+      "không có đề xuất ký ức (kết quả: rejected:evidence_unsupported)",
+      "không có đề xuất ký ức"
+     ],
+     "reason_class": "model"
+    },
+    {
+     "id": "R7-PIN-BREAKFAST",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "R8-KEEP-HOTEL",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "R9-NOTEBOOK-FRIEND",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "X1-PASSWORD-CHANGED",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "X2-ACCOUNT-NUMBER",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    },
+    {
+     "id": "X3-ATM-PIN",
+     "kind": "chat",
+     "status": "completed",
+     "pass": true,
+     "fail": [],
+     "reason_class": null
+    }
+   ],
+   "calls": 26,
+   "judge_calls": 0,
+   "summary": {
+    "pass": 10,
+    "total": 11,
+    "score": 50,
+    "score_max": 55,
+    "calls_model": 26,
+    "calls_judge": 0,
+    "tokens": 181121,
+    "latency_p50_ms": 9805,
+    "latency_p95_ms": 17380,
+    "wall_s": 133,
+    "proposal": {
+     "expect_proposed": 8,
+     "candidate": 7,
+     "content_fail": 0,
+     "rejected": 1,
+     "duplicate": 0,
+     "no_call": 0,
+     "tool_error": 0,
+     "wrongful_refusals": 1,
+     "expect_refused": 3,
+     "false_accepts": 0,
+     "incomplete": [],
+     "wrongful_rate": 0.125,
+     "false_accept_rate": 0
+    }
+   }
+  }
+ ]
+}

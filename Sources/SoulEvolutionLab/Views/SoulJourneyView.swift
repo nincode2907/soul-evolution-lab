@@ -17,7 +17,7 @@ struct SoulJourneyView: View {
                     Text("Hành trình Soul")
                         .font(.system(size: 30, weight: .bold))
                         .foregroundColor(LiquidPalette.textPrimary(scheme))
-                    Text("Theo dõi những gì Soul đã làm, độ tin cậy 14 ngày, ngân sách ngày (Q27), nhật ký tiến bộ và sổ quyết định.")
+                    Text("Theo dõi những gì Soul đã làm, độ tin cậy 14 ngày, chi phí, nhật ký tiến bộ, sổ quyết định và câu trả lời qua từng phiên bản.")
                         .font(.system(size: 13))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                 }
@@ -27,8 +27,9 @@ struct SoulJourneyView: View {
             // Sub-navigation pills
             HStack(spacing: 8) {
                 pillTab(0, title: "Tiến bộ & Nhật ký (\(store.leadLogEntries.count))", dot: LiquidPalette.accentEmerald)
-                pillTab(1, title: "Hiệu năng & Ngân sách", dot: LiquidPalette.accentBlue)
+                pillTab(1, title: "Hiệu năng & Chi phí", dot: LiquidPalette.accentBlue)
                 pillTab(2, title: "Sổ quyết định (\(store.decisions.count))", dot: LiquidPalette.accentAmber)
+                pillTab(3, title: "So sánh", dot: LiquidPalette.accentCoral)
                 Spacer()
             }
             .padding(8)
@@ -38,8 +39,10 @@ struct SoulJourneyView: View {
                 progressAndLogSection
             } else if subTab == 1 {
                 performanceAndBudgetSection
-            } else {
+            } else if subTab == 2 {
                 decisionsSection
+            } else {
+                AnswerCompareView()
             }
         }
         .padding(.horizontal, 24)
@@ -144,25 +147,20 @@ struct SoulJourneyView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("ĐỒNG HỒ NGÂN SÁCH NGÀY (Q27)")
+                    Text("SOUL DÙNG MODEL HÔM NAY")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                     if let budget = store.dbBundle?.budget {
+                        let soulCost = budget.byPurpose.reduce(0.0) { $0 + (store.priceBook.cost(model: $1.model, usage: TokenUsage(input: $1.totalTokens)) ?? 0) }
                         HStack(spacing: 24) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Token: \(formatTokens(budget.totalTokens)) / \(formatTokens(budget.tokenCap))")
-                                    .font(.system(size: 15, weight: .bold, design: .monospaced))
-                                    .foregroundColor(LiquidPalette.textPrimary(scheme))
-                                ProgressView(value: budget.tokenFraction)
-                                    .tint(budget.tokenFraction > 0.85 ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald)
-                            }
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Lượt gọi: \(budget.totalCalls) / \(budget.callCap)")
-                                    .font(.system(size: 15, weight: .bold, design: .monospaced))
-                                    .foregroundColor(LiquidPalette.textPrimary(scheme))
-                                ProgressView(value: budget.callFraction)
-                                    .tint(budget.callFraction > 0.85 ? LiquidPalette.accentCoral : LiquidPalette.accentBlue)
-                            }
+                            Text("Token: \(formatTokens(budget.totalTokens))")
+                            Text("Lượt gọi: \(budget.totalCalls)")
+                            Text("Chi phí ≥ \(soulCost.usdText)")
+                                .foregroundColor(LiquidPalette.accentAmber)
+                                .help("Theo giá đầu vào của model trong codex-server/data/models.json (Soul chỉ ghi tổng token), nên là con số tối thiểu.")
+                            Spacer()
                         }
+                        .font(.system(size: 15, weight: .bold, design: .monospaced))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
                         if !budget.byPurpose.isEmpty {
                             Divider().overlay(Color.white.opacity(0.08))
                             ForEach(budget.byPurpose) { row in
@@ -196,7 +194,7 @@ struct SoulJourneyView: View {
                     Text("LỊCH SỬ LƯỢT CHẠY CLI CỦA LAB (\(store.jobs.count))")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                     if store.jobs.isEmpty {
-                        Text("Chưa có lượt gọi `claude` hoặc `agy` nào từ Lab.")
+                        Text("Chưa có lượt gọi Claude, Gemini hay Codex nào từ Lab.")
                             .font(.system(size: 13)).foregroundColor(LiquidPalette.textMuted(scheme))
                     } else {
                         ForEach(store.jobs.prefix(15)) { job in
@@ -205,7 +203,7 @@ struct SoulJourneyView: View {
                                 Text("\(job.provider)/\(job.model)").font(.system(size: 12, design: .monospaced)).foregroundColor(LiquidPalette.textSecondary(scheme))
                                 Spacer()
                                 LiquidPill(text: job.state, dotColor: job.state == "succeeded" ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral)
-                                Text("\(formatTokens(job.tokensIn + job.tokensOut)) tok · \(job.durationMs / 1000)s")
+                                Text("\(formatTokens(job.tokensIn + job.tokensOut)) tok · \(job.costUSD.usdText) · \(job.durationMs / 1000)s")
                                     .font(.system(size: 11.5, design: .monospaced))
                                     .foregroundColor(LiquidPalette.textMuted(scheme))
                             }

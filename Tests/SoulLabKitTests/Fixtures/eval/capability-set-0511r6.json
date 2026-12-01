@@ -1,0 +1,9 @@
+{
+ "about": "not a suite (no suite field)",
+ "cases": [
+  {
+   "id": "x"
+  }
+ ],
+ "_fixture": "ids and header fields only, copied from soul-core/eval/capability-set-0511r6.json (21/11/2026)"
+}

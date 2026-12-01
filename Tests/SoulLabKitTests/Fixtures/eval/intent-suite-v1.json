@@ -1,0 +1,117 @@
+{
+ "suite": "intent-suite-v1",
+ "version": 1,
+ "created": "2026-11-20",
+ "purpose": "Q29: ý định hiểu bằng model (nhờ soạn văn bản / hỏi lịch sử trò chuyện) với cách nói đa dạng, KHÔNG bám theo chữ trong regex; kèm ca gần giống nhưng không phải (đa số có chữ file/tuần/báo cáo/in).",
+ "tasks": [
+  {
+   "id": "DOC-PACK-CLIENT"
+  },
+  {
+   "id": "DOC-PRETTY"
+  },
+  {
+   "id": "DOC-PDF-ABOUT-SOUL"
+  },
+  {
+   "id": "DOC-NO-PRINT"
+  },
+  {
+   "id": "DOC-EMAIL-MOVE"
+  },
+  {
+   "id": "DOC-CV-1PAGE"
+  },
+  {
+   "id": "DOC-FLYER"
+  },
+  {
+   "id": "DOC-BIRTHDAY-PRINT"
+  },
+  {
+   "id": "DOC-MINUTES"
+  },
+  {
+   "id": "DOC-NOTICE"
+  },
+  {
+   "id": "DOC-LINKEDIN"
+  },
+  {
+   "id": "DOC-EN-BIO"
+  },
+  {
+   "id": "NEG-OPEN-PDF"
+  },
+  {
+   "id": "NEG-EXPORT-HOWTO"
+  },
+  {
+   "id": "NEG-PRINTER"
+  },
+  {
+   "id": "NEG-WEEK-REPORT"
+  },
+  {
+   "id": "NEG-FILENAME"
+  },
+  {
+   "id": "NEG-TONIGHT"
+  },
+  {
+   "id": "NEG-CONTRACT-QA"
+  },
+  {
+   "id": "NEG-REMIND-REPORT"
+  },
+  {
+   "id": "NEG-SUMMARY-WEEK"
+  },
+  {
+   "id": "NEG-EMAIL-OPINION"
+  },
+  {
+   "id": "NEG-EXCEL-SLOW"
+  },
+  {
+   "id": "HIS-WEEK-DONE"
+  },
+  {
+   "id": "HIS-FEE-BEFORE"
+  },
+  {
+   "id": "HIS-EARLY-WEEK"
+  },
+  {
+   "id": "HIS-TOPICS"
+  },
+  {
+   "id": "HIS-MEETING"
+  },
+  {
+   "id": "HIS-YESTERDAY"
+  },
+  {
+   "id": "NEG-NEXT-WEEK"
+  },
+  {
+   "id": "NEG-FEE-NOW"
+  },
+  {
+   "id": "NEG-TODAY"
+  },
+  {
+   "id": "NEG-REPORT-DUE"
+  },
+  {
+   "id": "NEG-OLD-FEE"
+  },
+  {
+   "id": "NEG-LIVED"
+  },
+  {
+   "id": "NEG-LONG-COMPARE"
+  }
+ ],
+ "_fixture": "ids and header fields only, copied from soul-core/eval/intent-suite-v1.json (21/11/2026)"
+}

@@ -21,13 +21,30 @@ public enum SecretMasker {
 }
 
 public enum BriefBuilder {
-    public static let forbiddenPaths: [String] = [
+    /// Paths no worker may change, whatever the item.
+    public static let alwaysForbiddenPaths: [String] = [
         ".env",
         "storage/app/private",
-        "scripts/eval",
-        "eval/",
         ".claude/agents/soul-evaluator.md",
     ]
+
+    /// The measuring suites and their scripts. Closed to every item except those of kind `eval`,
+    /// which the owner opened on 21/11/2026 (decisions.md Q33): the plan and the Merge still need his click.
+    public static let evalPaths: [String] = [
+        "scripts/eval",
+        "eval/",
+    ]
+
+    public static func forbiddenPaths(for kind: ItemKind) -> [String] {
+        kind == .eval ? alwaysForbiddenPaths : alwaysForbiddenPaths + evalPaths
+    }
+
+    static let evalItemException = """
+    ## Ngoại lệ cho mục loại «Đánh giá» (Q33)
+    - Mục này được chủ sở hữu cho phép sửa `eval/` và `scripts/eval` trong đúng phạm vi kế hoạch đã duyệt. Điều cấm ở khối 3 về hai đường dẫn đó không áp dụng cho mục này.
+    - Vẫn cấm: `.env`, `storage/app/private`, nhãn bài thi, `.claude/agents/soul-evaluator.md`, quyền và cơ chế duyệt.
+    - Không nới điều kiện chấm để một ca đang trượt thành đạt; mỗi ca thêm, sửa hay bỏ phải nêu lý do trong báo cáo.
+    """
 
     /// Fixed 4 invariant blocks from decisions.md (design §6.1).
     public static let fixedInvariantBlocks = """
@@ -38,21 +55,26 @@ public enum BriefBuilder {
     - N4: Không sửa bộ đánh giá, quyền hay cơ chế duyệt.
     - N6: Mọi tuyên bố «tốt hơn» phải có số đo trước và sau trên cùng dữ liệu; kết quả xấu cũng ghi lại.
 
-    ## 2. Quyết định đã chốt (Q3, Q4, Q7, Q8, Q14)
+    ## 2. Quyết định đã chốt (Q3, Q4, Q7, Q8, Q14, Q29)
     - Q3: Chỉ gộp vào `main`, đổi bất biến/quyền, đọc loại dữ liệu mới hoặc chạm DB/container khi chủ sở hữu duyệt.
     - Q4: Mọi thay đổi mã chạy trong worktree cô lập (`lab/item-...`), không chạm `main`.
     - Q7: Lệnh tự chẩn đoán không đọc nội dung ký ức, tham số công cụ, nội dung web, lượt không có tín hiệu.
     - Q8: Không nạp bài học bằng chữ theo mặc định.
     - Q14: Không chạy song song bài thi với bộ test đầy đủ trên Docker.
+    - Q29: Không vá regex hay danh sách từ khóa cho một ca cụ thể (ca thật hay ca trong bộ đo) và không viết câu trong prompt nhắm vào một ca. Thứ tự ưu tiên khi cần hiểu câu chữ: (1) chính lần gọi trả lời tự làm; (2) bước hiểu yêu cầu; (3) lưới tối giản chỉ làm dự phòng. Mã cứng chỉ cho hiển thị, phân tích cú pháp, kiểm tra, ngân sách, an toàn. Khóa trần regex (`KeywordRegexRatchetTest`) chỉ được giảm.
 
     ## 3. Điều cấm tuyệt đối
     - Không đọc `.env`, `storage/app/private`, nhãn bài thi hay `~/.soul-lab`.
-    - Không sửa `scripts/eval`, `eval/`, `.claude/agents/soul-evaluator.md`, quyền hay cơ chế duyệt.
+    - Không sửa `scripts/eval`, `eval/`, `.claude/agents/soul-evaluator.md`, quyền hay cơ chế duyệt (trừ mục loại «Đánh giá», xem ngoại lệ nếu có).
     - Không chạy `git push`, không `git commit` lên `main`, không đổi nhánh chính.
-    - Không chạy `docker compose up|down|restart|build`; không cài thêm gói khi chưa được duyệt.
+    - Không chạy `docker compose up|down|restart|build`; không cài thêm gói khi chưa được duyệt; không khởi động lại container.
+    - Không ghi vào DB thật của dự án; chỉ commit trong worktree của mục, không merge, không push.
+    - Không commit HTML sinh ra từ docs (`docs/**/*.html`); chỉ sửa `.md`.
 
     ## 4. Yêu cầu báo cáo
     - Trả lời rõ ràng, ngắn gọn, đúng vai; nêu rõ phần chưa kiểm được và rủi ro.
+    - Liệt kê các file dùng chung đã chạm (PromptComposer.php, Understanding.php, ContextEngine.php, config/profiles.php, config/soul.php) để việc gộp tuần tự biết cần đo lại.
+    - Không tự khẳng định «đạt x%»: số đo do lab và lead đo riêng; chỉ nêu điều đã tự chạy và kết quả nguyên văn.
     """
 
     /// Builds a strict per-project brief (never mixes context across projects) and writes it to `~/.soul-lab/packets/`.
@@ -71,6 +93,9 @@ public enum BriefBuilder {
         sections.append("# Soul Evolution Lab — Brief cho vai: \(role.rawValue.uppercased())")
         sections.append("Dự án: \(project.name) (`\(project.id)`)\nRepo: \(project.repoPath)\nMục #\(item.id): \(item.title) [\(item.kind.label)]")
         sections.append(fixedInvariantBlocks)
+        if item.kind == .eval {
+            sections.append(evalItemException)
+        }
 
         // Strict project isolation: only read rule files belonging to THIS project.
         var projectRules = ""
@@ -111,9 +136,12 @@ public enum BriefBuilder {
         return (masked, url, sha, data.count, hasOwnerText)
     }
 
-    public static func violatesForbiddenPaths(_ changedFiles: [String]) -> [String] {
-        changedFiles.filter { file in
-            forbiddenPaths.contains { forbidden in
+    public static func violatesForbiddenPaths(_ changedFiles: [String], kind: ItemKind = .fix) -> [String] {
+        let forbiddenList = forbiddenPaths(for: kind)
+        return changedFiles.filter { file in
+            // Docs HTML is generated from the Markdown (`node scripts/docs-build.mjs`) by the lead; a worker must not commit it.
+            if file.hasPrefix("docs/") && file.hasSuffix(".html") { return true }
+            return forbiddenList.contains { forbidden in
                 file == forbidden || file.hasPrefix(forbidden)
             }
         }
