@@ -17,7 +17,7 @@ struct UsageAndGateTests {
         #expect(SoulDBSetup.randomPassword().count == 28)
     }
 
-    @Test("Usage scan: issues, sufficiency by turns OR issues, digest puts issues first and masks secrets")
+    @Test("Usage scan: flags, digest of every kept turn in time order, turns the owner left out are not sent, secrets masked")
     func scanAndDigest() {
         func turn(_ id: Int64, status: String = "completed", ms: Int = 4000, out: String = "ok") -> UsageTurn {
             UsageTurn(id: id, createdAt: Date(), input: "sếp hỏi \(id)", output: out, status: status, error: "", model: "gpt-6-luna", elapsedMs: ms)
@@ -29,16 +29,17 @@ struct UsageAndGateTests {
         let scan = UsageScan(from: Date().addingTimeInterval(-86_400), to: Date(), turns: turns, toolCounts: ["tra_cuu_web": 2])
         #expect(scan.issues.map(\.id) == [2, 3, 4])
         #expect(scan.successRate == 80)
-        #expect(scan.sufficiency(minTurns: 20, minIssues: 3).enough)        // 3 issues are enough
-        #expect(!scan.sufficiency(minTurns: 20, minIssues: 5).enough)
-        #expect(scan.sufficiency(minTurns: 5, minIssues: 50).enough)        // 5 turns are enough
         let d = scan.digest()
-        let first = d.range(of: "### Lượt 2")!.lowerBound, ok = d.range(of: "### Lượt 1 ")!.lowerBound
-        #expect(first < ok)
+        // Every turn, flagged or not, in the order it happened (owner 02/12: the review judges quality, not only problems).
+        let one = d.range(of: "### Lượt 1 ")!.lowerBound, two = d.range(of: "### Lượt 2 ")!.lowerBound
+        #expect(one < two)
         #expect(d.contains("ký ức bị từ chối: trích không nguyên văn"))
         #expect(d.contains("chậm 45s"))
         #expect(!d.contains("sk-1234567890abcdef12345"))
         #expect(scan.digest(maxChars: 600).contains("còn"))
+        let kept = scan.digest(excluding: [2, 4])
+        #expect(!kept.contains("### Lượt 2 ") && !kept.contains("### Lượt 4 ") && kept.contains("### Lượt 3 "))
+        #expect(kept.contains("sếp đã loại 2 lượt"))
     }
 
     @Test("Review answer: the json block is read, evidence given as strings still parses, commentary is the text before it")

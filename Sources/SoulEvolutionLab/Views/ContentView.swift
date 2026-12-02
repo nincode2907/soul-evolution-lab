@@ -17,9 +17,10 @@ struct ContentView: View {
         ZStack {
             LiquidCanvasBackground()
 
-            HStack(spacing: 16) {
+            // Owner 02/12/2026: less padding, more room for the work.
+            HStack(spacing: 8) {
                 sidebarPanel
-                    .frame(width: 248)
+                    .frame(width: 226)
 
                 VStack(spacing: 0) {
                     topRightUtilityBar
@@ -27,10 +28,10 @@ struct ContentView: View {
                     detailView
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .liquidGlassPanel(cornerRadius: 22, opacity: 0.50)
+                .liquidGlassPanel(cornerRadius: 18, opacity: 0.50)
             }
-            .padding(.top, 30)
-            .padding([.horizontal, .bottom], 18)
+            .padding(.top, 28)
+            .padding([.horizontal, .bottom], 8)
         }
         .alert(
             "Cho phép gửi mã tới model này?",
@@ -113,9 +114,9 @@ struct ContentView: View {
                   ? "Lab đang khoá: không lệnh AI hay lượt đo nào chạy được. Bấm để mở khoá."
                   : "Dừng khẩn cấp: giết ngay mọi lệnh AI và lượt đo đang chạy, rồi KHOÁ lab (tạo ~/.soul-lab/STOP) cho tới khi bấm «Gỡ STOP». Chỉ muốn dừng vòng đang chạy thì dùng «Tạm dừng vòng».")
         }
-        .padding(.horizontal, 22)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
     }
 
     /// The lab's logo (`MyLabLogo.png` in the app bundle); the old symbol when running outside the bundle.
@@ -236,8 +237,8 @@ struct ContentView: View {
                 .liquidGlassCard(cornerRadius: 11)
             }
         }
-        .padding(16)
-        .liquidGlassPanel(cornerRadius: 22, opacity: 0.56)
+        .padding(12)
+        .liquidGlassPanel(cornerRadius: 18, opacity: 0.56)
     }
 
     private func navRow(_ dest: SidebarDestination, title: String, icon: String, badge: Int = 0) -> some View {
@@ -312,8 +313,8 @@ struct ContentView: View {
                 .disabled(store.pauseRequested)
                 .help("Dừng lệnh AI hoặc lượt đo đang chạy. Không khoá lab: bấm lại bước đó là chạy tiếp.")
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
             .background(LiquidPalette.accentBlue.opacity(0.16))
         }
         if let err = store.bannerError {
@@ -326,8 +327,8 @@ struct ContentView: View {
                 }
                 Button("Đóng") { store.bannerError = nil }.buttonStyle(LiquidGlassButtonStyle())
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
             .background(LiquidPalette.accentCoral.opacity(0.16))
         }
         if let ok = store.bannerSuccess {
@@ -340,8 +341,8 @@ struct ContentView: View {
                 }
                 Button("Đóng") { store.bannerSuccess = nil }.buttonStyle(LiquidGlassButtonStyle())
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
             .background(LiquidPalette.accentEmerald.opacity(0.15))
         }
     }

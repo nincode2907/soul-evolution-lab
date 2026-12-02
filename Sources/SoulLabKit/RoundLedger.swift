@@ -22,7 +22,7 @@ public struct RoundConfig: Equatable, Sendable {
     /// Gates that apply to the project. Others show «không áp dụng» and never block (a project without suites cannot be asked for suite numbers).
     public var requiredGates: Set<String>
 
-    public static let allGates: Set<String> = ["verify", "fresh", "own_suite", "regression", "tests", "ratchet", "review", "lead_remeasure"]
+    public static let allGates: Set<String> = ["verify", "fresh", "own_suite", "regression", "tests", "ratchet", "review", "expect", "lead_remeasure"]
 
     public static let guardPromptSize = "prompt_size"
     public static let guardHeldOut = "held_out"
@@ -48,7 +48,9 @@ public struct RoundConfig: Equatable, Sendable {
 
     /// Same mounts as compose.yaml but pointed at the worktree, so the tests see the worktree's code, not `main`'s.
     /// A throwaway container with the eval label is NOT used: the owner's rule (Q14) is no full test run next to a measurement.
-    public static let soulCoreTestCommand = #"docker run --rm --label soulcore.lab-tests=1 -e DB_CONNECTION=sqlite -e DB_DATABASE=:memory: -v "{worktree}/app:/app/app:ro" -v "{worktree}/config:/app/config:ro" -v "{worktree}/database:/app/database:ro" -v "{worktree}/routes:/app/routes:ro" -v "{worktree}/resources:/app/resources:ro" -v "{worktree}/public:/app/public:ro" -v "{worktree}/tests:/app/tests:ro" -v "{worktree}/eval:/app/eval:ro" -v "{worktree}/phpunit.xml:/app/phpunit.xml:ro" -w /app soulcore-p0-app vendor/bin/phpunit --exclude-filter test_a_decompression_bomb_is_refused"#
+    /// Full PHPUnit of a worktree in a throwaway container of Soul's app image (owner 02/12/2026): the worktree's code read-only, no
+    /// network, sqlite in memory, a random APP_KEY made for this run only (never Soul's own key), removed when it ends.
+    public static let soulCoreTestCommand = #"KEY="base64:$(head -c 32 /dev/urandom | base64)"; docker run --rm --network none --label soulcore.lab-tests=1 -e APP_KEY="$KEY" -e DB_CONNECTION=sqlite -e DB_DATABASE=:memory: -v "{worktree}/app:/app/app:ro" -v "{worktree}/config:/app/config:ro" -v "{worktree}/database:/app/database:ro" -v "{worktree}/routes:/app/routes:ro" -v "{worktree}/resources:/app/resources:ro" -v "{worktree}/public:/app/public:ro" -v "{worktree}/tests:/app/tests:ro" -v "{worktree}/eval:/app/eval:ro" -v "{worktree}/sandbox:/app/sandbox:ro" -v "{worktree}/phpunit.xml:/app/phpunit.xml:ro" -w /app --entrypoint php soulcore-p0-app vendor/bin/phpunit --colors=never --exclude-filter test_a_decompression_bomb_is_refused"#
 
     public static let generic = RoundConfig(
         regressionSuites: [], flakyHistory: [], knownTestFailures: [],
@@ -130,7 +132,51 @@ public struct ReviewFinding: Codable, Equatable, Sendable, Identifiable {
     public var text: String
     public var disposition: Disposition = .open
     public var reason: String = ""
+    /// «Ý CHÍNH»: one sentence, what is wrong and what to do (owner 02/12/2026: decide from the gist, details in the tab).
+    public var gist: String = ""
+    /// «NÊN: có thể bỏ qua»: the reviewer says the point may be left as it is.
+    public var skippable: Bool = false
     public var id: String { "\(reviewId)#\(index)" }
+
+    enum CodingKeys: String, CodingKey { case reviewId, index, severity, location, text, disposition, reason, gist, skippable }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        reviewId = try c.decode(Int64.self, forKey: .reviewId)
+        index = try c.decode(Int.self, forKey: .index)
+        severity = (try? c.decode(Severity.self, forKey: .severity)) ?? .unknown
+        location = (try? c.decode(String.self, forKey: .location)) ?? ""
+        text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        disposition = (try? c.decode(Disposition.self, forKey: .disposition)) ?? .open
+        reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
+        gist = (try? c.decode(String.self, forKey: .gist)) ?? ""
+        skippable = (try? c.decode(Bool.self, forKey: .skippable)) ?? false
+    }
+
+    /// What the decision box shows: the reviewer's «Ý CHÍNH», else the first sentence of the finding without file names.
+    public var headline: String {
+        if !gist.isEmpty { return gist }
+        var t = displayText.replacingOccurrences(of: #"`[^`]*`"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"[A-Za-z0-9_./-]+\.(?:php|swift|md|json|js|ts|sh|py|yml)(?::\d+(?:-\d+)?)?"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\s+(và|,)\s+(?=(và|,|\.|theo))"#, with: " ", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\btheo mốc trong kế hoạch\.?"#, with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: #"\s{2,}"#, with: " ", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: " .,;—-"))
+        let first = t.components(separatedBy: ". ").first { $0.count > 12 } ?? t
+        return first.hasSuffix(".") ? first : first + "."
+    }
+
+    /// The finding as written, without its list number and its «**Vừa** —» head (the severity is shown as a tag);
+    /// a qualifier in that head («Vừa, chưa xác minh») is kept in front.
+    public var displayText: String {
+        var t = text.replacingOccurrences(of: #"^\s*\d{1,2}[.)]\s+"#, with: "", options: .regularExpression)
+        if let r = t.range(of: #"^\*\*([^*]{1,60})\*\*\s*[—–:-]\s*"#, options: .regularExpression) {
+            let head = String(t[r]).replacingOccurrences(of: "*", with: "")
+                .trimmingCharacters(in: CharacterSet(charactersIn: " —–:-"))
+            let qualifier = head.components(separatedBy: ",").dropFirst().map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ", ")
+            t = (qualifier.isEmpty ? "" : "_(\(qualifier))_ ") + String(t[r.upperBound...])
+        }
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     public init(reviewId: Int64, index: Int, severity: Severity, location: String, text: String) {
         self.reviewId = reviewId

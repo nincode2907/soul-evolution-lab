@@ -2,8 +2,8 @@ import SoulLabKit
 import SwiftUI
 
 /// «Quét dữ liệu sử dụng»: what the owner really asked Soul and what Soul really answered over a period, read through the
-/// read-only account. When there is enough, the owner can run a review round: one model reads the digest (seen first) and
-/// proposes improvement items, which become items of the current round when ticked.
+/// read-only account. A click on a message leaves it out of the review round; «Xem đủ» opens everything Soul did for it.
+/// The review round judges the quality of every message kept, then proposes tickets with expectations to re-test.
 struct UsageScanSheet: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dismiss) private var dismiss
@@ -15,21 +15,21 @@ struct UsageScanSheet: View {
     }
 
     enum TurnFilter: String, CaseIterable, Identifiable {
-        case all = "Tất cả", issues = "Có vấn đề", failed = "Lỗi", slow = "Chậm", memory = "Ký ức bị từ chối"
+        case all = "Tất cả", issues = "Có vấn đề", failed = "Lỗi", slow = "Chậm", memory = "Ký ức bị từ chối", excluded = "Đã loại"
         var id: String { rawValue }
     }
 
     @State private var period: Period = .week
     @State private var customFrom = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? Date()
     @State private var customTo = Date()
-    @State private var filter: TurnFilter = .issues
-    @State private var expanded: Set<Int64> = []
+    @State private var filter: TurnFilter = .all
     @State private var reviewProvider: WorkerProvider = .claude
     @State private var reviewModel = "claude-sonnet-5-5"
     @State private var reviewEffort: WorkerEffort = .medium
     @State private var showDigest = false
     @State private var digestSeen = false
     @State private var picked: Set<String> = []
+    @State private var detailTurn: UsageTurn?
 
     private var range: (from: Date, to: Date) {
         let cal = Calendar.current
@@ -67,8 +67,14 @@ struct UsageScanSheet: View {
                 }
             }
             .padding(22)
+
+            if let t = detailTurn {
+                TurnDetailOverlay(turn: t, close: { withAnimation(.easeOut(duration: 0.18)) { detailTurn = nil } })
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    .zIndex(10)
+            }
         }
-        .frame(width: 1040, height: 780)
+        .frame(width: 1080, height: 800)
         .onAppear {
             reviewProvider = store.defaultProposerProvider
             reviewModel = store.defaultProposerModel
@@ -83,7 +89,7 @@ struct UsageScanSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Quét dữ liệu sử dụng thật")
                     .font(.system(size: 22, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                Text("Đọc qua tài khoản chỉ đọc: sếp nhắn gì, Soul trả lời gì, lượt nào lỗi, chậm, công cụ lỗi hay ký ức bị từ chối. Chỉ hiện trên máy này.")
+                Text("Đọc qua tài khoản chỉ đọc: sếp nhắn gì, Soul làm gì và trả lời gì. Bấm vào một tin nhắn để loại nó khỏi vòng nhận xét; «Xem đủ» để mở chi tiết.")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
             }
             Spacer()
@@ -121,7 +127,7 @@ struct UsageScanSheet: View {
     private var idleView: some View {
         VStack(spacing: 14) {
             Spacer()
-            ScanIconsView(step: -1, active: false).frame(height: 120)
+            RadarView(active: false).frame(width: 190, height: 190)
             Text("Chọn khoảng thời gian rồi bấm Quét.")
                 .font(.system(size: 13.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
             Spacer()
@@ -130,9 +136,9 @@ struct UsageScanSheet: View {
     }
 
     private var scanningView: some View {
-        VStack(spacing: 36) {
+        HStack(spacing: 48) {
             Spacer()
-            ScanIconsView(step: store.scanStep, active: true).frame(height: 130)
+            RadarView(active: true).frame(width: 250, height: 250)
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(Array(SoulMySQLClient.scanSteps.enumerated()), id: \.offset) { i, title in
                     let done = i < store.scanStep, current = i == store.scanStep
@@ -175,23 +181,20 @@ struct UsageScanSheet: View {
 
     // MARK: Results
 
+    private func kept(_ scan: UsageScan) -> [UsageTurn] { scan.turns.filter { !store.excludedTurns.contains($0.id) } }
+
     private func summary(_ scan: UsageScan) -> some View {
-        let s = scan.sufficiency(minTurns: store.scanMinTurns, minIssues: store.scanMinIssues)
+        let keptCount = kept(scan).count
         return VStack(alignment: .leading, spacing: 12) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 6), spacing: 10) {
-                LiquidKPICard(label: "Lượt chat", value: "\(scan.turns.count)", subtitle: "\(scan.issues.count) lượt có vấn đề")
+                LiquidKPICard(label: "Lượt chat", value: "\(scan.turns.count)", subtitle: "\(scan.issues.count) có cờ vấn đề")
                 LiquidKPICard(label: "Thành công", value: String(format: "%.1f%%", scan.successRate), subtitle: "\(scan.failedCount) lỗi",
                               valueColor: scan.successRate >= 98 ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral)
                 LiquidKPICard(label: "Chậm ≥30s", value: "\(scan.slowCount)", subtitle: "p50 \(scan.p50Ms / 1000)s · p95 \(scan.p95Ms / 1000)s")
                 LiquidKPICard(label: "Đề xuất ký ức", value: "\(scan.memoryProposedCount)", subtitle: "\(scan.memoryRejectedCount) bị từ chối")
                 LiquidKPICard(label: "Công cụ", value: "\(scan.toolCounts.values.reduce(0, +))", subtitle: "\(scan.toolCounts.count) loại")
-                LiquidKPICard(label: "Độ đủ dữ liệu", value: "\(Int(s.fraction * 100))%", subtitle: s.enough ? "đủ để nhận xét" : "chưa đủ",
-                              valueColor: s.enough ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber)
-            }
-            VStack(alignment: .leading, spacing: 5) {
-                ProgressView(value: s.fraction).tint(s.enough ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber)
-                    .animation(.easeOut(duration: 0.8), value: s.fraction)
-                Text("\(s.text) (ngưỡng chỉnh trong Cài đặt)").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                LiquidKPICard(label: "Gửi nhận xét", value: "\(keptCount)", subtitle: "đã loại \(scan.turns.count - keptCount)",
+                              valueColor: keptCount > 0 ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber)
             }
             if !scan.toolCounts.isEmpty {
                 HStack(spacing: 6) {
@@ -205,41 +208,39 @@ struct UsageScanSheet: View {
 
     @ViewBuilder
     private func reviewSection(_ scan: UsageScan) -> some View {
-        let s = scan.sufficiency(minTurns: store.scanMinTurns, minIssues: store.scanMinIssues)
+        let keptCount = kept(scan).count
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("VÒNG NHẬN XÉT CẢI TIẾN")
                     .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                 Spacer()
-                if !s.enough {
-                    LiquidPill(text: "Chưa đủ dữ liệu: \(s.text)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber)
-                }
+                LiquidPill(text: "Gửi \(keptCount) lượt · AI nhận xét cả cách trả lời và chất lượng", dotColor: LiquidPalette.accentBlue)
             }
             if let review = store.usageReview {
                 reviewResult(review, scan: scan)
             } else {
                 HStack(alignment: .top, spacing: 10) {
-                    ModelPickerRow(provider: $reviewProvider, model: $reviewModel, effort: $reviewEffort, providerWidth: 96, modelWidth: 200, effortWidth: 96)
+                    ModelPickerRow(provider: $reviewProvider, model: $reviewModel, effort: $reviewEffort, providerWidth: 96, modelWidth: 200, effortWidth: 96, remember: "usage.review")
                     Button(showDigest ? "Ẩn gói gửi đi" : "Xem gói gửi đi") { showDigest.toggle(); digestSeen = true }
                         .buttonStyle(LiquidGlassButtonStyle())
                     Button {
-                        store.runUsageReview(scan: scan, digest: scan.digest(), provider: reviewProvider, model: reviewModel,
+                        store.runUsageReview(scan: scan, digest: scan.digest(excluding: store.excludedTurns), provider: reviewProvider, model: reviewModel,
                                              effort: reviewProvider == .agy ? nil : reviewEffort)
                     } label: {
                         Label(store.usageReviewRunning ? "Đang nhận xét…" : "Chạy vòng nhận xét cải tiến", systemImage: "sparkles")
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
-                    .disabled(!s.enough || !digestSeen || store.usageReviewRunning || store.isBusy || store.isStopped)
-                    .help(!digestSeen ? "Xem gói gửi đi trước khi gửi" : "Gửi gói này tới model đã chọn (chỉ đọc), nhận danh sách đề xuất")
+                    .disabled(keptCount == 0 || !digestSeen || store.usageReviewRunning || store.isBusy || store.isStopped)
+                    .help(!digestSeen ? "Xem gói gửi đi trước khi gửi" : "Gửi gói này tới model đã chọn (chỉ đọc), nhận nhận xét và đề xuất")
                     Spacer()
                 }
                 if !digestSeen {
-                    Text("Bắt buộc xem gói gửi đi trước: gói gồm thống kê và từng lượt chat (đã che khoá, token, mật khẩu), lượt có vấn đề trước.")
+                    Text("Bắt buộc xem gói gửi đi trước: thống kê và từng lượt chat còn giữ, theo thời gian (đã che khoá, token, mật khẩu).")
                         .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
                 }
                 if showDigest {
                     ScrollView {
-                        Text(scan.digest())
+                        Text(scan.digest(excluding: store.excludedTurns))
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(LiquidPalette.textPrimary(scheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -270,6 +271,12 @@ struct UsageScanSheet: View {
                         .toggleStyle(.checkbox).labelsHidden()
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
+                            if picked.count > 1, let n = review.proposals.filter({ picked.contains($0.title) }).firstIndex(where: { $0.title == p.title }) {
+                                Text("V\(n + 1)").font(.system(size: 11, weight: .heavy, design: .rounded)).foregroundColor(.white)
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(RoundedRectangle(cornerRadius: 5).fill(LiquidPalette.accentEmerald))
+                                    .help("Số thứ tự của vấn đề này trong ticket gộp")
+                            }
                             Text(p.title).font(.system(size: 13.5, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
                             LiquidPill(text: p.itemKind.label, tint: LiquidPalette.accentBlue)
                             if !p.gate.isEmpty { LiquidPill(text: p.gate, tint: LiquidPalette.accentAmber) }
@@ -277,6 +284,12 @@ struct UsageScanSheet: View {
                         }
                         MarkdownText("**Vấn đề:** \(p.problem)").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
                         MarkdownText("**Hướng sửa:** \(p.fix)").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        if !p.expectations.isEmpty {
+                            Text("Kỳ vọng (test lại sau khi sửa):").font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                            ForEach(p.expectations, id: \.self) { e in
+                                MarkdownText("• \(e)").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                            }
+                        }
                     }
                 }
                 .padding(10)
@@ -294,10 +307,19 @@ struct UsageScanSheet: View {
                         dismiss()
                         store.destination = .improvement
                     } label: {
-                        Label("Tạo \(picked.count) mục cho Vòng \(store.currentCycleNumber)", systemImage: "plus.circle.fill")
+                        Label(picked.count > 1 ? "Gộp \(picked.count) vấn đề thành 1 ticket" : "Tạo ticket", systemImage: "square.stack.3d.up.fill")
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
                     .disabled(picked.isEmpty)
+                    .help("Một ticket, một worktree, một lần lập kế hoạch và đo cho mọi vấn đề đã chọn; mỗi vấn đề giữ kỳ vọng riêng")
+                    Button("Tách riêng từng ticket") {
+                        store.createItems(from: review.proposals.filter { picked.contains($0.title) }, scan: scan, separate: true)
+                        dismiss()
+                        store.destination = .improvement
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                    .disabled(picked.count < 2)
+                    .help("Cách cũ: mỗi vấn đề một ticket và một worktree")
                 }
                 Spacer()
                 Button("Chạy lại vòng nhận xét") { store.usageReview = nil; picked = [] }.buttonStyle(LiquidGlassButtonStyle())
@@ -313,18 +335,25 @@ struct UsageScanSheet: View {
             case .failed: return scan.turns.filter(\.failed).reversed()
             case .slow: return scan.turns.filter(\.slow).reversed()
             case .memory: return scan.turns.filter(\.memoryRejected).reversed()
+            case .excluded: return scan.turns.filter { store.excludedTurns.contains($0.id) }.reversed()
             }
         }()
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("TỪNG LƯỢT (\(turns.count))")
                     .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                Button("Loại hết các lượt đang lọc") { store.setExcluded(turns.map(\.id), excluded: true) }
+                    .buttonStyle(LiquidGlassButtonStyle()).controlSize(.small)
+                    .disabled(turns.isEmpty || filter == .excluded)
+                Button("Đưa lại tất cả") { store.setExcluded(scan.turns.map(\.id), excluded: false) }
+                    .buttonStyle(LiquidGlassButtonStyle()).controlSize(.small)
+                    .disabled(!scan.turns.contains { store.excludedTurns.contains($0.id) })
                 Spacer()
                 Picker("", selection: $filter) {
                     ForEach(TurnFilter.allCases) { f in Text(f.rawValue).tag(f) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 460)
+                .frame(width: 520)
             }
             if turns.isEmpty {
                 Text("Không có lượt nào khớp bộ lọc.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme)).padding(8)
@@ -335,99 +364,298 @@ struct UsageScanSheet: View {
         }
     }
 
+    /// A click anywhere on the card (but «Xem đủ») leaves the message out of the review round, or brings it back.
+    /// Selecting text is a drag, not a click, so copying does not toggle it.
     private func turnCard(_ t: UsageTurn) -> some View {
-        let open = expanded.contains(t.id)
+        let out = store.excludedTurns.contains(t.id)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("Lượt \(t.id)").font(.system(size: 11.5, weight: .semibold, design: .monospaced)).foregroundColor(LiquidPalette.accentBlue)
                 Text([t.createdAt.map { AnswerCompareView.dateText($0) }, t.model, "\(t.elapsedMs / 1000)s"].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                if out {
+                    Text("ĐÃ LOẠI").font(.system(size: 10, weight: .bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill(LiquidPalette.textMuted(scheme).opacity(0.2))).foregroundColor(LiquidPalette.textSecondary(scheme))
+                }
                 ForEach(t.issueLabels, id: \.self) { l in LiquidPill(text: l, tint: LiquidPalette.accentCoral) }
                 if !t.tools.isEmpty { LiquidPill(text: t.tools.joined(separator: ", "), tint: LiquidPalette.accentBlue) }
                 Spacer()
-                Button(open ? "Thu gọn" : "Xem đủ") { if open { expanded.remove(t.id) } else { expanded.insert(t.id) } }
-                    .buttonStyle(.plain).font(.system(size: 11)).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
+                Button("Xem đủ") {
+                    store.loadTurnDetail(t.id)
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) { detailTurn = t }
+                }
+                .buttonStyle(LiquidGlassButtonStyle())
+                .controlSize(.small)
             }
             HStack(alignment: .top, spacing: 6) {
                 Text("Sếp:").font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.textMuted(scheme)).frame(width: 36, alignment: .leading)
                 Text(t.input).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                    .lineLimit(open ? nil : 2).textSelection(.enabled)
+                    .lineLimit(2).textSelection(.enabled)
             }
             HStack(alignment: .top, spacing: 6) {
                 Text("Soul:").font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue).frame(width: 36, alignment: .leading)
-                if open {
-                    MarkdownDocument(t.output.isEmpty ? "_(không trả lời)_" : t.output, baseSize: 12.5)
-                } else {
-                    MarkdownText(t.output.isEmpty ? "_(không trả lời)_" : t.output)
-                        .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).lineLimit(3)
-                }
+                MarkdownText(t.output.isEmpty ? "_(không trả lời)_" : t.output)
+                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).lineLimit(3)
+                    .textSelection(.enabled)
             }
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 11)
+        .opacity(out ? 0.42 : 1)
+        .saturation(out ? 0 : 1)
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { store.toggleExcluded(t.id) } }
+        .help(out ? "Bấm để đưa lại vào vòng nhận xét" : "Bấm để loại khỏi vòng nhận xét")
     }
 }
 
-/// The scan as a row of icons that pop up one by one with its steps: the database, the owner's messages, Soul (bot) answering,
-/// the tools, the memories, then the chip that sums it up. The current icon pulses; finished ones get a check.
-struct ScanIconsView: View {
-    let step: Int
-    let active: Bool
-    @State private var pulse = false
-
-    /// (icon, step it belongs to, is an emoji)
-    private let tokens: [(String, Int, Bool)] = [
-        ("cylinder.split.1x2.fill", 0, false),
-        ("message.fill", 1, false),
-        ("🤖", 1, true),
-        ("wrench.and.screwdriver.fill", 2, false),
-        ("brain", 3, false),
-        ("cpu", 4, false),
-    ]
+/// «Xem đủ»: the message enlarged in the middle; a click outside (or Esc) closes it.
+struct TurnDetailOverlay: View {
+    @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject var store: LabStore
+    let turn: UsageTurn
+    let close: () -> Void
 
     var body: some View {
-        HStack(spacing: 18) {
-            ForEach(Array(tokens.enumerated()), id: \.offset) { i, t in
-                let shown = !active || step >= t.1
-                let done = active && step > t.1
-                let current = active && step == t.1
-                ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        Circle()
-                            .fill(LiquidPalette.accentBlue.opacity(current ? 0.22 : (done ? 0.14 : 0.08)))
-                            .frame(width: 66, height: 66)
-                        if current {
-                            Circle()
-                                .stroke(LiquidPalette.accentBlue.opacity(pulse ? 0 : 0.55), lineWidth: 2)
-                                .frame(width: 66, height: 66)
-                                .scaleEffect(pulse ? 1.45 : 1)
-                        }
-                        if t.2 {
-                            Text(t.0).font(.system(size: 30))
-                        } else {
-                            Image(systemName: t.0)
-                                .font(.system(size: 26, weight: .semibold))
-                                .foregroundColor(done ? LiquidPalette.accentEmerald : LiquidPalette.accentBlue)
-                        }
-                    }
-                    if done {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 17))
-                            .foregroundColor(LiquidPalette.accentEmerald)
-                            .background(Circle().fill(Color.white).frame(width: 14, height: 14))
-                            .transition(.scale)
-                    }
+        ZStack {
+            Color.black.opacity(0.38)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { close() }
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                Divider()
+                ScrollView {
+                    content.padding(18)
                 }
-                .scaleEffect(shown ? (current && pulse ? 1.08 : 1) : 0.3)
-                .opacity(shown ? (active ? 1 : 0.45) : 0)
-                .offset(y: shown ? 0 : 18)
-                // The bot answers a beat after the message appears.
-                .animation(.spring(response: 0.45, dampingFraction: 0.6).delay(t.2 ? 0.35 : 0), value: step)
-                .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: pulse)
+            }
+            .frame(width: 900, height: 660)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(scheme == .dark ? Color(white: 0.13) : Color(white: 0.985)))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(LiquidPalette.accentBlue.opacity(0.25), lineWidth: 1))
+            .shadow(color: .black.opacity(0.35), radius: 30, y: 10)
+        }
+        .background(Button("") { close() }.keyboardShortcut(.cancelAction).opacity(0))
+    }
+
+    private var detail: TurnDetail? { store.turnDetails[turn.id] }
+
+    private var headerLine: String {
+        var parts: [String] = []
+        if let at = turn.createdAt { parts.append(AnswerCompareView.dateText(at)) }
+        parts.append(detail?.model ?? turn.model)
+        parts.append("\(turn.elapsedMs / 1000)s")
+        if let d = detail {
+            if !d.path.isEmpty { parts.append("đường \(d.path)") }
+            if d.totalCost > 0 { parts.append(d.totalCost.usdText) }
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var header: some View {
+        let out = store.excludedTurns.contains(turn.id)
+        return HStack(spacing: 10) {
+            Text("Lượt \(turn.id)").font(.system(size: 16, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.accentBlue)
+            Text(headerLine)
+                .font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
+            ForEach(turn.issueLabels, id: \.self) { l in LiquidPill(text: l, tint: LiquidPalette.accentCoral) }
+            Spacer()
+            Button(out ? "Đưa lại vào vòng nhận xét" : "Loại khỏi vòng nhận xét") { store.toggleExcluded(turn.id) }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: !out, tint: out ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral))
+            Button { close() } label: { Image(systemName: "xmark") }.buttonStyle(LiquidGlassButtonStyle())
+        }
+        .padding(14)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let d = detail, !d.before.isEmpty {
+                section("NGỮ CẢNH: CÁC LƯỢT TRƯỚC TRONG CÙNG HỘI THOẠI") {
+                    ForEach(d.before) { c in contextRow(c) }
+                }
+            }
+            section("SẾP GỬI") {
+                Text(detail?.input ?? turn.input).font(.system(size: 14)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            section("SOUL LÀM GÌ") {
+                if let d = detail {
+                    steps(d)
+                } else if let err = store.turnDetailErrors[turn.id] {
+                    Text("Không đọc được chi tiết: \(err)").font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentCoral)
+                } else {
+                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Đang đọc từ DB chỉ đọc…").font(.system(size: 12.5)) }
+                }
+            }
+            section("SOUL TRẢ LỜI") {
+                MarkdownDocument((detail?.output ?? turn.output).isEmpty ? "_(không trả lời)_" : (detail?.output ?? turn.output), baseSize: 13.5)
+                if let d = detail, !d.error.isEmpty {
+                    Text("Lỗi: \(d.error)").font(.system(size: 12)).foregroundColor(LiquidPalette.accentCoral)
+                }
+            }
+            if let d = detail, !d.after.isEmpty {
+                section("LƯỢT KẾ TIẾP") {
+                    ForEach(d.after) { c in contextRow(c) }
+                }
             }
         }
-        .onAppear { if active { pulse = true } }
-        .onChange(of: active) { pulse = $0 }
+    }
+
+    private func section<C: View>(_ title: String, @ViewBuilder _ body: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+            body()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassCard(cornerRadius: 12)
+    }
+
+    private func contextRow(_ c: ContextTurn) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("Lượt \(c.id)\(c.createdAt.map { " · \(AnswerCompareView.dateText($0))" } ?? "")").font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+            Text("Sếp: \(c.input)").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).lineLimit(3).textSelection(.enabled)
+            MarkdownText("**Soul:** \(c.output)").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).lineLimit(4).textSelection(.enabled)
+        }
+    }
+
+    @ViewBuilder
+    private func steps(_ d: TurnDetail) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !d.timings.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "timer").foregroundColor(LiquidPalette.accentBlue)
+                    Text(d.timings.map { "\($0.step) \(String(format: "%.1f", Double($0.ms) / 1000))s" }.joined(separator: " · "))
+                        .font(.system(size: 11.5, design: .monospaced)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                }
+            }
+            ForEach(d.modelCalls) { m in
+                stepRow(icon: "cpu", tint: LiquidPalette.accentBlue,
+                        title: "Gọi model · \(m.purpose.isEmpty ? "?" : m.purpose)",
+                        line: "\(m.model)\(m.effort.isEmpty ? "" : " · \(m.effort)") · \(m.promptTokens) vào (\(m.cachedTokens) cache) · \(m.completionTokens) ra · \(m.latencyMs / 1000)s\(m.cost > 0 ? " · \(m.cost.usdText)" : "")",
+                        ok: m.status.isEmpty || m.status == "ok" || m.status == "success", error: m.error)
+            }
+            ForEach(d.tools) { t in
+                stepRow(icon: "wrench.and.screwdriver.fill", tint: LiquidPalette.accentAmber,
+                        title: "Công cụ · \(t.tool)\(t.round > 0 ? " (vòng \(t.round))" : "")",
+                        line: "\(t.args)\(t.records > 0 ? " · \(t.records) kết quả" : "") · \(t.latencyMs) ms · \(t.status)",
+                        ok: ["ok", "proposed", "duplicate"].contains(t.status), error: t.error)
+            }
+            ForEach(d.research) { r in
+                stepRow(icon: "globe", tint: LiquidPalette.accentEmerald,
+                        title: "Tra web · \(r.driver)",
+                        line: "«\(r.query)»\(r.why.isEmpty ? "" : " — vì \(r.why)") · \(r.sources) nguồn · \(r.latencyMs / 1000)s · \(r.status)",
+                        ok: r.status == "ok", error: r.error, extra: r.answer)
+            }
+            if d.modelCalls.isEmpty && d.tools.isEmpty && d.research.isEmpty {
+                Text("DB không ghi bước nào cho lượt này.").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
+            }
+        }
+    }
+
+    private func stepRow(icon: String, tint: Color, title: String, line: String, ok: Bool, error: String, extra: String = "") -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: icon).font(.system(size: 13)).foregroundColor(tint).frame(width: 18)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                    if !ok { Text("lỗi").font(.system(size: 10.5, weight: .bold)).foregroundColor(LiquidPalette.accentCoral) }
+                }
+                Text(line).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
+                if !error.isEmpty { Text(error).font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentCoral) }
+                if !extra.isEmpty { Text(extra).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(4).textSelection(.enabled) }
+            }
+        }
+    }
+}
+
+/// The radar of the scan: rings, a rotating beam and a pulse, and — while scanning — small icons (a message, the bot, a chip,
+/// a tool, a memory, the database) popping up at random spots inside it and fading out. A fast scan shows only a few.
+struct RadarView: View {
+    let active: Bool
+    @State private var angle: Double = 0
+    @State private var pulse = false
+    @State private var blips: [Blip] = []
+
+    struct Blip: Identifiable {
+        let id = UUID()
+        let symbol: String
+        let emoji: Bool
+        let x: CGFloat
+        let y: CGFloat
+    }
+
+    private static let symbols: [(String, Bool)] = [
+        ("message.fill", false), ("🤖", true), ("cpu", false), ("bubble.left.and.bubble.right.fill", false),
+        ("wrench.and.screwdriver.fill", false), ("brain", false), ("cylinder.split.1x2.fill", false), ("🤖", true),
+    ]
+
+    private let timer = Timer.publish(every: 0.45, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            ZStack {
+                ForEach(0..<3) { i in
+                    Circle()
+                        .stroke(LiquidPalette.accentBlue.opacity(0.25 - Double(i) * 0.06), lineWidth: 1.2)
+                        .scaleEffect(CGFloat(1 - Double(i) * 0.28))
+                }
+                if active {
+                    Circle()
+                        .stroke(LiquidPalette.accentBlue.opacity(pulse ? 0 : 0.5), lineWidth: 2)
+                        .scaleEffect(pulse ? 1.05 : 0.15)
+                        .animation(.easeOut(duration: 1.6).repeatForever(autoreverses: false), value: pulse)
+                    Circle()
+                        .fill(AngularGradient(
+                            gradient: Gradient(colors: [LiquidPalette.accentBlue.opacity(0.55), LiquidPalette.accentBlue.opacity(0.0)]),
+                            center: .center, startAngle: .degrees(0), endAngle: .degrees(90)
+                        ))
+                        .rotationEffect(.degrees(angle))
+                        .animation(.linear(duration: 1.8).repeatForever(autoreverses: false), value: angle)
+                }
+                ForEach(blips) { b in
+                    Group {
+                        if b.emoji {
+                            Text(b.symbol).font(.system(size: side * 0.09))
+                        } else {
+                            Image(systemName: b.symbol)
+                                .font(.system(size: side * 0.075, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(side * 0.03)
+                                .background(Circle().fill(LiquidPalette.accentBlue.opacity(0.85)))
+                        }
+                    }
+                    .shadow(color: LiquidPalette.accentBlue.opacity(0.6), radius: 6)
+                    .offset(x: b.x * side / 2, y: b.y * side / 2)
+                    .transition(.scale(scale: 0.2).combined(with: .opacity))
+                }
+                Circle().fill(LiquidPalette.accentBlue).frame(width: 10, height: 10)
+            }
+            .frame(width: side, height: side)
+            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+        }
+        .onAppear {
+            guard active else { return }
+            angle = 360
+            pulse = true
+        }
+        .onChange(of: active) { on in
+            angle = on ? 360 : 0
+            pulse = on
+            if !on { blips = [] }
+        }
+        .onReceive(timer) { _ in
+            guard active else { return }
+            // A random spot inside the inner part of the radar (polar, so it stays inside the circle).
+            let r = CGFloat.random(in: 0.25...0.78), a = CGFloat.random(in: 0..<(2 * .pi))
+            let pick = Self.symbols.randomElement()!
+            let blip = Blip(symbol: pick.0, emoji: pick.1, x: r * cos(a), y: r * sin(a))
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.55)) { blips.append(blip) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                withAnimation(.easeOut(duration: 0.4)) { blips.removeAll { $0.id == blip.id } }
+            }
+        }
     }
 }

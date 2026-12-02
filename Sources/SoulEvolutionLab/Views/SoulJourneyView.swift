@@ -45,7 +45,7 @@ struct SoulJourneyView: View {
                 AnswerCompareView()
             }
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 14)
         .padding(.bottom, 24)
         .sheet(isPresented: $showDecisionDraft) {
             decisionDraftSheet

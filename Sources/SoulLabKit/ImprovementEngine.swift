@@ -158,7 +158,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         let implPacket = try BriefBuilder.buildAndWritePacket(
             paths: paths, project: project, item: item, role: .implement, evidence: evidence,
             previousPlanText: plan.cardText,
-            extraInstruction: "Thực hiện đúng kế hoạch đã được duyệt trong worktree hiện tại và commit vào nhánh `\(branchName)`. Không chạm nhánh chính, không sửa đường dẫn cấm."
+            extraInstruction: "Thực hiện đúng kế hoạch đã được duyệt trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay; đừng dừng lại để hỏi). Không chạm nhánh chính, không sửa đường dẫn cấm."
         )
 
         let runRes = try WorkerAdapter.run(
@@ -171,35 +171,59 @@ public final class ImprovementEngine: @unchecked Sendable {
             throw WorkerError.executionFailed("Worker thất bại (xem log: \(runRes.logPath))")
         }
 
-        try db.transitionItem(id: item.id, to: .measuring, actor: "engine", note: "Đang kiểm diff và chạy lệnh kiểm")
-        let diff = try GitInspector.diffSummary(worktreePath: wtURL.path, baseRef: baseCommit)
+        return try finishCode(project: project, item: item, worktreePath: wtURL.path, baseCommit: baseCommit,
+                              note: "Đang kiểm diff và chạy lệnh kiểm", doneNote: "Kết quả sẵn sàng",
+                              workerReport: runRes.text, by: "\(workerProvider.displayName) · \(workerModel)")
+    }
+
+    /// After a worker run, or «Kiểm lại kết quả»: what the worker left uncommitted is committed by the lab, then the diff is
+    /// checked (forbidden paths, empty), the project's verify commands run, and the result card is made.
+    func finishCode(project: Project, item: ImprovementItem, worktreePath: String, baseCommit: String, note: String, doneNote: String,
+                    workerReport: String? = nil, by: String = "") throws -> ResultCard {
+        try db.transitionItem(id: item.id, to: .measuring, actor: "engine", note: note)
+        let sub = (try? db.getItem(id: item.id).subRound) ?? item.subRound
+
+        var reasons: [String] = []
+        var verifyLines: [String] = []
+        do {
+            if let c = try GitInspector.commitPending(worktreePath: worktreePath,
+                                                     message: "Vòng \(sub + 1): \(item.title)\n\nMy Lab commit thay worker (worker không được chạy git).") {
+                verifyLines.append("lab commit thay worker: \(c.files) file → \(c.commit)")
+                try? db.addEvent(projectId: project.id, itemId: item.id, from: ItemState.measuring.rawValue, to: ItemState.measuring.rawValue,
+                                 actor: "engine", note: "Worker để lại \(c.files) file chưa commit: lab commit thay (\(c.commit))")
+            }
+        } catch {
+            reasons.append("Lab không commit được phần worker để lại: \(error.localizedDescription)")
+        }
+
+        if let workerReport, !workerReport.isEmpty {
+            var r = WorkerReport(subRound: sub, by: by, text: workerReport)
+            r.commit = GitInspector.headCommit(repoPath: worktreePath) ?? ""
+            WorkerReports.save(db: db, projectId: project.id, itemId: item.id, r)
+        }
+        let diff = try GitInspector.diffSummary(worktreePath: worktreePath, baseRef: baseCommit)
         let patchURL = paths.artifactsDir.appendingPathComponent("item-\(item.id).patch")
         try diff.patch.write(to: patchURL, atomically: true, encoding: .utf8)
 
         let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles, kind: item.kind)
-        var reasons: [String] = []
         if !violations.isEmpty {
             reasons.append("Chạm đường dẫn cấm: \(violations.joined(separator: ", "))")
         }
         if diff.changedFiles.isEmpty {
-            reasons.append("Diff rỗng (không có commit thay đổi nào trong worktree).")
+            reasons.append("Diff rỗng (worker không sửa file nào).")
         }
 
-        // Run project's verify commands if configured (non-Docker quick commands or owner-defined)
-        var verifyLines: [String] = []
         // Files that many items touch: the lead needs to know, because a merge of another item makes the measurements of this one stale.
         let hotTouched = RoundPlanner.hotFiles(in: diff.changedFiles, hot: roundConfig(for: project).hotFiles)
         if !hotTouched.isEmpty { verifyLines.append("file dùng chung đã chạm: \(hotTouched.joined(separator: ", "))") }
         var allVerifyPassed = true
         for (name, cmd) in project.verifyCommands.sorted(by: { $0.key < $1.key }) {
-            let out = try? ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", cmd], cwd: wtURL.path, timeoutSeconds: 600)
+            let out = try? ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", cmd], cwd: worktreePath, timeoutSeconds: 600)
             let ok = (out?.exitCode ?? 1) == 0
             if !ok { allVerifyPassed = false }
             verifyLines.append("\(name): \(ok ? "ĐẠT" : "TRƯỢT (exit \(out?.exitCode ?? -1))")")
         }
-        if !allVerifyPassed {
-            reasons.append("Có lệnh kiểm trượt.")
-        }
+        if !allVerifyPassed { reasons.append("Có lệnh kiểm trượt.") }
 
         let verdict = reasons.isEmpty ? "offer" : "not_offered"
         let card = try db.saveResultCard(
@@ -211,8 +235,20 @@ public final class ImprovementEngine: @unchecked Sendable {
             verdict: verdict,
             reasons: reasons.joined(separator: "; ")
         )
-        try db.transitionItem(id: item.id, to: .resultReady, actor: "engine", note: "Kết quả sẵn sàng (verdict: \(verdict))")
+        try db.transitionItem(id: item.id, to: .resultReady, actor: "engine", note: "\(doneNote) (verdict: \(verdict))")
         return card
+    }
+
+    /// «Kiểm lại kết quả»: no worker call. Commits what is left in the worktree and makes the result card again.
+    public func recheckResult(project: Project, item: ImprovementItem) throws -> ResultCard {
+        guard item.state == .resultReady || item.state == .failed else {
+            throw LabDBError.invalidTransition("Chỉ kiểm lại khi ticket đang chờ duyệt kết quả hoặc bị lỗi.")
+        }
+        guard let wt = item.worktreePath, let base = item.baseCommit, FileManager.default.fileExists(atPath: wt) else {
+            throw LabDBError.invalidTransition("Ticket chưa có worktree.")
+        }
+        return try finishCode(project: project, item: item, worktreePath: wt, baseCommit: base,
+                              note: "Sếp bấm «Kiểm lại kết quả»", doneNote: "Kiểm lại xong")
     }
 
     /// Step 5a: Owner merges result card. Allowed only when every gate before the merge is green or waived with a reason
@@ -265,7 +301,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             throw LabDBError.invalidTransition("Mục chưa có worktree để code lại.")
         }
         let nextSub = try db.incrementSubRound(itemId: item.id)
-        try db.transitionItem(id: item.id, to: .working, actor: "owner", note: "Vòng \(item.cycleNumber).\(nextSub) — Code lại theo góp ý: \(String(feedback.prefix(120)))")
+        try db.transitionItem(id: item.id, to: .working, actor: "owner", note: "Vòng \(nextSub + 1) — Code lại theo góp ý: \(String(feedback.prefix(120)))")
 
         let evidence = try db.listEvidence(itemId: item.id)
         let prevDiff = (try? GitInspector.diffSummary(worktreePath: wtPath, baseRef: baseCommit).stat) ?? ""
@@ -276,7 +312,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             role: .implement,
             evidence: evidence,
             previousPlanText: plan.cardText,
-            extraInstruction: "Đây là vòng nhỏ Vòng \(item.cycleNumber).\(nextSub) (CODE LẠI sau khi chủ sở hữu review).\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)`."
+            extraInstruction: "Đây là vòng code thứ \(nextSub + 1) của ticket (CODE LẠI sau review, sếp đã duyệt).\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay)."
         )
 
         let runRes = try WorkerAdapter.run(
@@ -289,45 +325,9 @@ public final class ImprovementEngine: @unchecked Sendable {
             throw WorkerError.executionFailed("Worker code lại thất bại (xem log: \(runRes.logPath))")
         }
 
-        try db.transitionItem(id: item.id, to: .measuring, actor: "engine", note: "Đang đo kiểm lại sau khi code lại")
-        let diff = try GitInspector.diffSummary(worktreePath: wtPath, baseRef: baseCommit)
-        let patchURL = paths.artifactsDir.appendingPathComponent("item-\(item.id).patch")
-        try diff.patch.write(to: patchURL, atomically: true, encoding: .utf8)
-
-        let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles, kind: item.kind)
-        var reasons: [String] = []
-        if !violations.isEmpty {
-            reasons.append("Chạm đường dẫn cấm: \(violations.joined(separator: ", "))")
-        }
-        if diff.changedFiles.isEmpty {
-            reasons.append("Diff rỗng.")
-        }
-
-        var verifyLines: [String] = []
-        // Files that many items touch: the lead needs to know, because a merge of another item makes the measurements of this one stale.
-        let hotTouched = RoundPlanner.hotFiles(in: diff.changedFiles, hot: roundConfig(for: project).hotFiles)
-        if !hotTouched.isEmpty { verifyLines.append("file dùng chung đã chạm: \(hotTouched.joined(separator: ", "))") }
-        var allVerifyPassed = true
-        for (name, cmd) in project.verifyCommands.sorted(by: { $0.key < $1.key }) {
-            let out = try? ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", cmd], cwd: wtPath, timeoutSeconds: 600)
-            let ok = (out?.exitCode ?? 1) == 0
-            if !ok { allVerifyPassed = false }
-            verifyLines.append("\(name): \(ok ? "ĐẠT" : "TRƯỢT (exit \(out?.exitCode ?? -1))")")
-        }
-        if !allVerifyPassed { reasons.append("Có lệnh kiểm trượt.") }
-
-        let verdict = reasons.isEmpty ? "offer" : "not_offered"
-        let card = try db.saveResultCard(
-            projectId: project.id,
-            itemId: item.id,
-            diffStat: diff.stat.isEmpty ? "(không có thay đổi)" : diff.stat,
-            patchPath: patchURL.path,
-            verifySummary: verifyLines.isEmpty ? "Chưa cấu hình lệnh kiểm." : verifyLines.joined(separator: "\n"),
-            verdict: verdict,
-            reasons: reasons.joined(separator: "; ")
-        )
-        try db.transitionItem(id: item.id, to: .resultReady, actor: "engine", note: "Kết quả sau code lại sẵn sàng (verdict: \(verdict))")
-        return card
+        return try finishCode(project: project, item: item, worktreePath: wtPath, baseCommit: baseCommit,
+                              note: "Đang kiểm lại sau khi code lại", doneNote: "Kết quả sau code lại sẵn sàng",
+                              workerReport: runRes.text, by: "\(workerProvider.displayName) · \(workerModel)")
     }
 
     /// Reasons Merge is locked, one line per blocking gate. Empty means Merge may proceed.
@@ -356,7 +356,8 @@ public final class ImprovementEngine: @unchecked Sendable {
 
     static let reviewPatchLimit = 80_000
 
-    static func reviewInstruction(card: ResultCard, patch: String, comparisons: [SuiteComparison], diffFile: String? = nil, diffBytes: Int = 0) -> String {
+    static func reviewInstruction(card: ResultCard, patch: String, comparisons: [SuiteComparison], diffFile: String? = nil, diffBytes: Int = 0,
+                                  testEvidence: String = "") -> String {
         var measured = comparisons.map { c -> String in
             let b = c.before.map { "\($0.score)/\($0.total) ở \($0.commit)" } ?? "chưa đo"
             let a = c.after.map { "\($0.score)/\($0.total) ở \($0.commit)" } ?? "chưa đo"
@@ -380,7 +381,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             """
         }
         return """
-        Bạn là người review độc lập, không phải người viết bản vá này. Thư mục làm việc hiện tại là worktree đã có bản vá: hãy đọc các file liên quan để kiểm, đừng chỉ dựa vào diff. Bạn không sửa file và không chạy lệnh.
+        Bạn là người review độc lập, không phải người viết bản vá này. Thư mục làm việc hiện tại là worktree đã có bản vá: hãy đọc các file liên quan để kiểm, đừng chỉ dựa vào diff. Bạn không sửa file và không chạy lệnh ghi. Được dùng lệnh hoặc công cụ CHỈ ĐỌC để đọc mã (cat, sed -n, rg, grep, ls, git diff, git show, git log): phiên đã khoá chỉ đọc nên không cần xin phép. Đây là phiên tự động, không có ai trả lời câu hỏi: đừng hỏi lại, cứ đọc rồi kết luận.
 
         Kiểm theo thứ tự:
         1. Bản vá có làm đúng kế hoạch đã duyệt không; phần nào của kế hoạch chưa làm.
@@ -392,6 +393,7 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         Kết quả lệnh kiểm:
         \(card.verifySummary)
+        \(testEvidence.isEmpty ? "" : "\nKết quả test của lab trên worktree (PHPUnit, kỳ vọng trên tin nhắn thật):\n\(testEvidence)\n")
 
         Số đo trước/sau:
         \(measured)
@@ -401,7 +403,11 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         \(patchBlock)
 
-        Trả lời bằng tiếng Việt: liệt kê từng phát hiện kèm `đường/dẫn/file:dòng`, mức độ (nặng / vừa / nhẹ) và cách sửa đề nghị; nêu rõ phần bạn không kiểm được. Dòng cuối cùng của câu trả lời phải đúng một trong ba dạng:
+        Trả lời bằng tiếng Việt. Mỗi phát hiện là một mục đánh số, đúng khung sau (sếp quyết từ dòng Ý CHÍNH, nên dòng đó phải tự đủ nghĩa):
+        1. [nặng|vừa|nhẹ] Ý CHÍNH: <một câu dưới 25 chữ: lỗi gì và nên làm gì; không ghi tên file>
+           NÊN: sửa | có thể bỏ qua
+           Chi tiết: <`đường/dẫn/file:dòng`, lập luận, cách sửa đề nghị>
+        Sau các phát hiện, nêu rõ phần bạn không kiểm được. Dòng cuối cùng của câu trả lời phải đúng một trong ba dạng:
         PHÁN QUYẾT: accept
         PHÁN QUYẾT: revise
         PHÁN QUYẾT: reject
@@ -440,5 +446,43 @@ public final class ImprovementEngine: @unchecked Sendable {
             let list = ids.stdout.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
             if !list.isEmpty { _ = try? ProcessRunner.run(executable: docker, arguments: ["kill"] + list, timeoutSeconds: 20) }
         }
+    }
+}
+
+/// What the coder said at the end of a code round (what it did, what is left): shown in the ticket as its report to the owner.
+public struct WorkerReport: Codable, Equatable, Sendable {
+    public let subRound: Int
+    public let by: String
+    public let text: String
+    public var at: String = ISO8601DateFormatter().string(from: Date())
+    /// The worktree's commit at the end of the round (the code the round's tests and review are about).
+    public var commit: String = ""
+
+    public init(subRound: Int, by: String, text: String) {
+        self.subRound = subRound; self.by = by; self.text = text
+    }
+
+    enum CodingKeys: String, CodingKey { case subRound, by, text, at, commit }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        subRound = try c.decode(Int.self, forKey: .subRound)
+        by = (try? c.decode(String.self, forKey: .by)) ?? ""
+        text = (try? c.decode(String.self, forKey: .text)) ?? ""
+        at = (try? c.decode(String.self, forKey: .at)) ?? ""
+        commit = (try? c.decode(String.self, forKey: .commit)) ?? ""
+    }
+}
+
+public enum WorkerReports {
+    public static let recordKind = "worker_report"
+
+    public static func save(db: LabDatabase, projectId: String, itemId: Int64, _ r: WorkerReport) {
+        guard let data = try? JSONEncoder().encode(r) else { return }
+        _ = try? db.appendRecord(projectId: projectId, itemId: itemId, kind: recordKind, payloadJSON: String(decoding: data, as: UTF8.self))
+    }
+
+    public static func all(db: LabDatabase, itemId: Int64) -> [WorkerReport] {
+        ((try? db.records(kind: recordKind, itemId: itemId)) ?? []).compactMap { try? JSONDecoder().decode(WorkerReport.self, from: Data($0.payloadJSON.utf8)) }
     }
 }

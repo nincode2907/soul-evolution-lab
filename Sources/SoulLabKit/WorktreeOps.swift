@@ -99,27 +99,44 @@ public enum WorktreeOps {
         """
     }
 
-    public enum ReviewPurpose: Sendable { case status, delete }
+    /// Disk space of a worktree folder in bytes (`du -sk`), nil when it cannot be read.
+    public static func diskBytes(path: String) -> Int64? {
+        guard let out = try? ProcessRunner.run(executable: "/usr/bin/du", arguments: ["-sk", path], timeoutSeconds: 120), out.exitCode == 0,
+              let kb = Int64(out.stdout.split(whereSeparator: { $0 == "\t" || $0 == " " }).first ?? "") else { return nil }
+        return kb * 1024
+    }
 
-    public static func reviewPrompt(facts: String, purpose: ReviewPurpose) -> String {
-        let task: String
-        switch purpose {
-        case .status:
-            task = "Cho sếp biết: nhánh này đang làm việc gì, đã xong chưa, còn gì dở, và còn gì cần sếp quyết."
-        case .delete:
-            task = """
-            Sếp đang định XOÁ worktree này. Cho sếp biết trước khi quyết: xoá thì mất gì (commit chưa gộp, file chưa commit — nêu cụ thể
-            file nào quan trọng nếu đọc được), có nên giữ lại phần nào không, có nên xoá cả nhánh không. Kết thúc bằng đúng một dòng:
-            KHUYÊN: xoá | xoá worktree, giữ nhánh | giữ lại
-            """
-        }
-        return """
+    public static func sizeText(_ bytes: Int64) -> String {
+        let mb = Double(bytes) / 1_048_576
+        if mb >= 1024 { return String(format: "%.1f GB", mb / 1024) }
+        if mb >= 10 { return String(format: "%.0f MB", mb) }
+        return String(format: "%.1f MB", mb)
+    }
+
+    /// «Xem tình trạng» (owner 02/12/2026): what the branch does, what deleting it would lose, and what to do next.
+    /// Deleting needs no model: the owner just confirms.
+    public static func reviewPrompt(facts: String) -> String {
+        """
         Em là trợ lý quản lý mã cho sếp. Chỉ đọc, không sửa, không chạy lệnh ghi. Được đọc file trong thư mục worktree này nếu cần.
-        \(task)
-        Trả lời ngắn gọn bằng tiếng Việt, có tiêu đề nhỏ và gạch đầu dòng.
+        Phân tích worktree này cho sếp:
+        - Nhánh đang làm việc gì, đã xong chưa, còn gì dở (nêu file / phần cụ thể nếu đọc được).
+        - Nếu xoá thì mất gì: commit chưa gộp, file chưa commit, phần nào đáng giữ.
+        - Sếp nên làm gì tiếp, vì sao.
+        Trả lời ngắn gọn bằng tiếng Việt, có tiêu đề nhỏ và gạch đầu dòng. Kết thúc bằng đúng các dòng sau:
+        KHUYÊN: làm tiếp | gộp vào main | xoá | xoá worktree, giữ nhánh | giữ lại
+        LỆNH LÀM TIẾP: <một câu lệnh giao cho AI code nếu khuyên làm tiếp, không thì để trống>
 
         \(facts)
         """
+    }
+
+    /// The model's «LỆNH LÀM TIẾP: …» line, to prefill «Làm tiếp».
+    public static func nextInstruction(from text: String) -> String? {
+        guard let line = text.components(separatedBy: .newlines).reversed()
+            .first(where: { $0.trimmingCharacters(in: .whitespaces).uppercased().hasPrefix("LỆNH LÀM TIẾP") }),
+              let colon = line.firstIndex(of: ":") else { return nil }
+        let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+        return v.isEmpty || v.hasPrefix("<") ? nil : v
     }
 
     /// The model's last «KHUYÊN: …» line.

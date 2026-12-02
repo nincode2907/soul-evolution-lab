@@ -39,7 +39,7 @@ struct OverviewView: View {
                     DisclosureGroup {
                         LevelGatesView(level: evo.level).padding(.top, 8)
                     } label: {
-                        Text("Từng cửa: bằng chứng và cái gì làm nó tiến (vòng cải tiến, thời gian, hay sếp dùng thật)")
+                        Text("Từng cửa: bằng chứng và cái gì làm nó tiến (đợt cải tiến, thời gian, hay sếp dùng thật)")
                             .font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.textSecondary(scheme))
                     }
                     waitingAndNextSection(evo)
@@ -49,7 +49,7 @@ struct OverviewView: View {
                     gitCard(git)
                 }
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 14)
             .padding(.bottom, 24)
         }
         .background(MeasurementSheetHost(round: store.round, allowUnknown: $allowUnknownOwner))
@@ -60,7 +60,7 @@ struct OverviewView: View {
             aiProvider = store.defaultAIProvider
             aiModel = store.defaultAIModel
             aiEffort = store.defaultAIEffort
-            if gateSoulModel.isEmpty { gateSoulModel = store.soulModelOptions.first?.id ?? "" }
+            if gateSoulModel.isEmpty { gateSoulModel = store.rememberedModel("gate.soul") ?? store.soulModelOptions.first?.id ?? "" }
         }
     }
 
@@ -305,7 +305,11 @@ struct OverviewView: View {
         }
         .padding(12)
         .liquidGlassCard(cornerRadius: 12)
-        .onAppear { if gateSoulModel.isEmpty { gateSoulModel = store.soulModelOptions.first?.id ?? "" } }
+        .onAppear {
+            if let saved = store.rememberedModel("gate.soul"), store.soulModelOptions.contains(where: { $0.id == saved }) { gateSoulModel = saved }
+            if gateSoulModel.isEmpty { gateSoulModel = store.rememberedModel("gate.soul") ?? store.soulModelOptions.first?.id ?? "" }
+        }
+        .onChange(of: gateSoulModel) { store.rememberModel("gate.soul", $0) }
     }
 
     private func waitingAndNextSection(_ evo: EvolutionStateSnapshot) -> some View {
@@ -397,7 +401,8 @@ struct OverviewView: View {
                     ModelPickerRow(
                         provider: $aiProvider, model: $aiModel, effort: $aiEffort,
                         providerWidth: 86, modelWidth: nil, effortWidth: 84,
-                        onVerified: { store.saveDefaultAI(provider: aiProvider, model: aiModel, effort: aiShowsEffort ? aiEffort : nil) }
+                        onVerified: { store.saveDefaultAI(provider: aiProvider, model: aiModel, effort: aiShowsEffort ? aiEffort : nil) },
+                        remember: "overview.command"
                     )
 
                     if store.checkState(aiProvider, aiModel) == nil {
@@ -429,7 +434,7 @@ struct OverviewView: View {
                     } label: {
                         HStack {
                             Image(systemName: "paperplane.fill")
-                            Text("Giao AI chạy Vòng \(store.currentCycleNumber)")
+                            Text("Giao AI chạy Đợt \(store.currentCycleNumber)")
                         }
                         .frame(maxWidth: .infinity)
                     }

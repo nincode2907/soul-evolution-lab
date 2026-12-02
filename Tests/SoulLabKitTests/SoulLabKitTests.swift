@@ -121,11 +121,12 @@ struct SoulLabKitTests {
         // Next cycle auto-increments after merge, and sub-round increments cleanly
         #expect(db.nextCycleNumber(projectId: "soulcore") == 2)
         let item2 = try db.createItem(projectId: "soulcore", title: "Vòng 2", summary: "Test", kind: .fix)
-        #expect(item2.cycleLabel == "Vòng 2")
+        // Owner 02/12/2026: the lab's batch is «Đợt», a code → review round of a ticket is «Vòng 1, 2, 3».
+        #expect(item2.cycleLabel == "Đợt 2" && item2.codeRoundLabel == "Vòng 1")
         let sub = try db.incrementSubRound(itemId: item2.id)
         #expect(sub == 1)
         let reloaded = try db.getItem(id: item2.id)
-        #expect(reloaded.cycleLabel == "Vòng 2.1")
+        #expect(reloaded.cycleLabel == "Đợt 2" && reloaded.codeRoundLabel == "Vòng 2")
         #expect(WorkerProvider.claude.displayName == "Claude")
         #expect(WorkerProvider.agy.displayName == "Gemini")
     }

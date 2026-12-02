@@ -473,6 +473,20 @@ public final class LabDatabase: @unchecked Sendable {
         return out
     }
 
+    /// The description of a ticket that holds several issues is rebuilt when one of them is moved to a later ticket.
+    public func updateItemSummary(id: Int64, summary: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "UPDATE item SET summary = ?, updated_at = ? WHERE id = ?;", -1, &stmt, nil) == SQLITE_OK else {
+            throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
+        }
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, summary)
+        bindText(stmt, 2, nowISO())
+        sqlite3_bind_int64(stmt, 3, id)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db))) }
+    }
+
     public func createItem(projectId: String, title: String, summary: String, kind: ItemKind, baseCommit: String? = nil, cycleNumber: Int? = nil) throws -> ImprovementItem {
         let cycle = cycleNumber ?? nextCycleNumber(projectId: projectId)
         lock.lock(); defer { lock.unlock() }
@@ -500,7 +514,7 @@ public final class LabDatabase: @unchecked Sendable {
             throw LabDBError.execFailed(String(cString: sqlite3_errmsg(db)))
         }
         let id = sqlite3_last_insert_rowid(db)
-        try insertEventUnlocked(projectId: projectId, itemId: id, from: "none", to: ItemState.draft.rawValue, actor: "owner", note: "Tạo mục cải tiến (Vòng \(cycle))", payloadHash: nil)
+        try insertEventUnlocked(projectId: projectId, itemId: id, from: "none", to: ItemState.draft.rawValue, actor: "owner", note: "Tạo mục cải tiến (Đợt \(cycle))", payloadHash: nil)
         return ImprovementItem(
             id: id,
             projectId: projectId,
@@ -515,6 +529,12 @@ public final class LabDatabase: @unchecked Sendable {
             createdAt: now,
             updatedAt: now
         )
+    }
+
+    /// A note in a ticket's history that does not change its state.
+    public func addEvent(projectId: String, itemId: Int64, from: String, to: String, actor: String, note: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        try insertEventUnlocked(projectId: projectId, itemId: itemId, from: from, to: to, actor: actor, note: note, payloadHash: nil)
     }
 
     private func insertEventUnlocked(projectId: String, itemId: Int64, from: String, to: String, actor: String, note: String, payloadHash: String?) throws {

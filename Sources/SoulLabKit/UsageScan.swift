@@ -12,6 +12,7 @@ public struct UsageTurn: Identifiable, Equatable, Sendable {
     public let error: String
     public let model: String
     public let elapsedMs: Int
+    public var conversationId: Int64 = 0
     public var tools: [String] = []
     public var toolErrors: Int = 0
     public var memoryProposed = false
@@ -50,42 +51,32 @@ public struct UsageScan: Equatable, Sendable {
     public var p50Ms: Int { SoulMySQLClient.percentile(turns.map(\.elapsedMs).sorted(), 0.5) }
     public var p95Ms: Int { SoulMySQLClient.percentile(turns.map(\.elapsedMs).sorted(), 0.95) }
 
-    /// Enough real data for a review round: owner's rule 02/12/2026, editable in Settings.
-    public func sufficiency(minTurns: Int, minIssues: Int) -> (enough: Bool, fraction: Double, text: String) {
-        let byTurns = Double(turns.count) / Double(max(minTurns, 1))
-        let byIssues = Double(issues.count) / Double(max(minIssues, 1))
-        let fraction = min(1, max(byTurns, byIssues))
-        let enough = turns.count >= minTurns || issues.count >= minIssues
-        return (enough, fraction, "\(turns.count)/\(minTurns) lượt chat · \(issues.count)/\(minIssues) lượt có vấn đề")
-    }
-
-    /// What is sent to the reviewing model: issues first, then the other turns, every text through `SecretMasker`,
-    /// cut at `maxChars`. The owner sees exactly this text before anything is sent.
-    public func digest(maxChars: Int = 60_000, perText: Int = 700) -> String {
+    /// What is sent to the reviewing model: every turn the owner kept (not `excluded`), in the order they happened, with its
+    /// flags; every text through `SecretMasker`, cut at `maxChars`. The owner sees exactly this text before anything is sent.
+    public func digest(excluding excluded: Set<Int64> = [], maxChars: Int = 80_000, perText: Int = 900) -> String {
+        let kept = turns.filter { !excluded.contains($0.id) }
         let f = DateFormatter()
         f.dateFormat = "dd/MM HH:mm"
         var out = """
         # Dữ liệu dùng thật của Soul (\(f.string(from: from)) → \(f.string(from: to)))
 
-        - Lượt chat: \(turns.count) · thành công \(String(format: "%.1f", successRate))% · lỗi \(failedCount) · chậm (≥30s) \(slowCount)
-        - Độ trễ p50 \(p50Ms / 1000)s · p95 \(p95Ms / 1000)s
-        - Đề xuất ký ức: \(memoryProposedCount) · bị từ chối \(memoryRejectedCount)
+        - Lượt chat gửi kèm: \(kept.count)\(excluded.isEmpty ? "" : " (sếp đã loại \(turns.count - kept.count) lượt)") · có cờ vấn đề \(kept.filter(\.hasIssue).count)
+        - Độ trễ p50 \(p50Ms / 1000)s · p95 \(p95Ms / 1000)s (cả kỳ)
         - Công cụ đã gọi: \(toolCounts.sorted { $0.value > $1.value }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
 
-        ## Từng lượt (lượt có vấn đề trước)
+        ## Từng lượt, theo thời gian
 
         """
         func clip(_ s: String) -> String {
             let t = SecretMasker.mask(s).replacingOccurrences(of: "\n", with: " ")
             return t.count > perText ? String(t.prefix(perText)) + "…" : t
         }
-        let ordered = issues + turns.filter { !$0.hasIssue }
         var included = 0
-        for t in ordered {
+        for t in kept {
             let flags = t.issueLabels.isEmpty ? "" : " · " + t.issueLabels.joined(separator: " · ")
             let tools = t.tools.isEmpty ? "" : " · công cụ: \(t.tools.joined(separator: ", "))"
             let block = """
-            ### Lượt \(t.id) (\(t.createdAt.map { f.string(from: $0) } ?? "?"), \(t.model), \(t.elapsedMs / 1000)s\(flags)\(tools))
+            ### Lượt \(t.id) (hội thoại \(t.conversationId), \(t.createdAt.map { f.string(from: $0) } ?? "?"), \(t.model), \(t.elapsedMs / 1000)s\(flags)\(tools))
             Sếp: \(clip(t.input))
             Soul: \(t.output.isEmpty ? "(không trả lời)" : clip(t.output))
 
@@ -95,7 +86,7 @@ public struct UsageScan: Equatable, Sendable {
             out += block
             included += 1
         }
-        if included < ordered.count { out += "_(còn \(ordered.count - included) lượt không đưa vào vì giới hạn độ dài)_\n" }
+        if included < kept.count { out += "_(còn \(kept.count - included) lượt không đưa vào vì giới hạn độ dài)_\n" }
         return out
     }
 }
@@ -119,14 +110,16 @@ public extension SoulMySQLClient {
         SELECT id, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s'), COALESCE(status, ''), REPLACE(REPLACE(COALESCE(error, ''), '\\t', ' '), '\\n', ' '),
                COALESCE(model, ''), COALESCE(elapsed_ms, 0),
                REPLACE(TO_BASE64(LEFT(COALESCE(input, ''), 3000)), '\\n', ''),
-               REPLACE(TO_BASE64(LEFT(COALESCE(output, ''), 3000)), '\\n', '')
+               REPLACE(TO_BASE64(LEFT(COALESCE(output, ''), 3000)), '\\n', ''), COALESCE(conversation_id, 0)
         FROM conversation_turns WHERE \(range) ORDER BY id LIMIT \(limit);
         """)
         func b64(_ s: String) -> String { Data(base64Encoded: s).flatMap { String(data: $0, encoding: .utf8) } ?? "" }
         var turns: [UsageTurn] = turnRows.compactMap { r in
-            guard r.count >= 8, let id = Int64(r[0]) else { return nil }
-            return UsageTurn(id: id, createdAt: utc.date(from: r[1]), input: b64(r[6]), output: b64(r[7]), status: r[2], error: r[3],
-                             model: r[4], elapsedMs: Int(r[5]) ?? 0)
+            guard r.count >= 9, let id = Int64(r[0]) else { return nil }
+            var t = UsageTurn(id: id, createdAt: utc.date(from: r[1]), input: b64(r[6]), output: b64(r[7]), status: r[2], error: r[3],
+                              model: r[4], elapsedMs: Int(r[5]) ?? 0)
+            t.conversationId = Int64(r[8]) ?? 0
+            return t
         }
         var index: [Int64: Int] = [:]
         for (i, t) in turns.enumerated() { index[t.id] = i }
@@ -181,13 +174,16 @@ public struct UsageProposal: Identifiable, Equatable, Sendable, Codable {
     public let gate: String
     public let fix: String
     public let kind: String
+    /// What a good answer must do, written so a judge can check it (the ticket re-tests against these).
+    public let expectations: [String]
 
     public var itemKind: ItemKind { ItemKind(rawValue: kind) ?? .fix }
 
-    enum CodingKeys: String, CodingKey { case title, problem, evidence, gate, fix, kind }
+    enum CodingKeys: String, CodingKey { case title, problem, evidence, gate, fix, kind, expectations }
 
-    public init(title: String, problem: String, evidence: [Int64], gate: String, fix: String, kind: String) {
+    public init(title: String, problem: String, evidence: [Int64], gate: String, fix: String, kind: String, expectations: [String] = []) {
         self.title = title; self.problem = problem; self.evidence = evidence; self.gate = gate; self.fix = fix; self.kind = kind
+        self.expectations = expectations
     }
 
     public init(from decoder: Decoder) throws {
@@ -197,6 +193,7 @@ public struct UsageProposal: Identifiable, Equatable, Sendable, Codable {
         gate = (try? c.decode(String.self, forKey: .gate)) ?? ""
         fix = (try? c.decode(String.self, forKey: .fix)) ?? ""
         kind = (try? c.decode(String.self, forKey: .kind)) ?? "fix"
+        expectations = (try? c.decode([String].self, forKey: .expectations)) ?? []
         // Models write turn numbers as numbers, as «Lượt 12», or mix both in one list.
         var ids: [Int64] = []
         if var list = try? c.nestedUnkeyedContainer(forKey: .evidence) {
@@ -216,16 +213,29 @@ public enum UsageReview {
     public static func prompt(digest: String, gates: [LevelGateRow], level: Int) -> String {
         let gateLines = gates.filter { $0.level == level }.map { "- \($0.name): \($0.threshold)" }.joined(separator: "\n")
         return """
-        Em là người nhận xét cải tiến cho Soul (trợ lý AI cá nhân của sếp). Dưới đây là dữ liệu dùng thật: sếp nhắn gì, Soul trả lời gì,
-        lượt nào lỗi, chậm, công cụ lỗi hay đề xuất ký ức bị từ chối. Soul đang ở cấp \(level), các cửa cần qua:
+        Em là người nhận xét chất lượng cho Soul (trợ lý AI cá nhân của sếp). Dưới đây là các lượt chat thật sếp chọn gửi: sếp nhắn gì,
+        Soul trả lời gì, kèm cờ lỗi / chậm / công cụ lỗi / ký ức bị từ chối nếu có. Soul đang ở cấp \(level), các cửa cần qua:
         \(gateLines)
 
-        Việc của em: đọc kỹ từng lượt, tìm các vấn đề lặp lại hoặc nghiêm trọng nhất trong cách Soul hiểu và trả lời sếp, rồi đề xuất
-        tối đa 8 mục cải tiến. Mỗi mục phải dựa trên lượt cụ thể (ghi số lượt), nói rõ vấn đề, cửa nào sẽ tiến, và hướng sửa.
-        Chỉ đọc, không sửa file nào. Không bịa số liệu ngoài dữ liệu dưới đây.
+        Đọc TỪNG lượt, kể cả lượt không có cờ nào, và đánh giá cách trả lời:
+        - Hiểu đúng ý sếp chưa (kể cả ý ngầm, ngữ cảnh các lượt trước trong cùng hội thoại).
+        - Thông tin đúng hay bịa; có nói rõ khi không biết.
+        - Đủ ý hay thừa, dài dòng; trình bày dễ đọc chưa.
+        - Giọng văn, xưng «em» gọi «sếp», tự nhiên chưa.
+        - Có dùng đúng công cụ khi cần (tra web, đồng hồ, lịch sử, ký ức…), có gọi thừa không.
+        - Tốc độ: lượt nào chậm mà không đáng.
 
-        Trả lời bằng tiếng Việt: vài dòng nhận xét chung, rồi ĐÚNG MỘT khối ```json là mảng các mục, mỗi mục:
-        {"title": "tên ngắn", "problem": "vấn đề thấy được", "evidence": [số lượt], "gate": "tên cửa", "fix": "hướng sửa", "kind": "fix|capability|data|eval|doc"}
+        Trả lời bằng tiếng Việt, ngắn gọn:
+        1. Điểm từng tiêu chí trên thang 1–5 kèm một câu lý do, dẫn số lượt.
+        2. Những điểm tốt nên giữ.
+        3. Tối đa 8 đề xuất cải tiến, mỗi đề xuất dựa trên lượt cụ thể.
+        Không bịa số liệu ngoài dữ liệu dưới đây. Chỉ đọc, không sửa file.
+
+        Cuối cùng ĐÚNG MỘT khối ```json là mảng đề xuất, mỗi mục:
+        {"title": "tên ngắn", "problem": "vấn đề thấy được", "evidence": [số lượt], "gate": "tên cửa hoặc «chất lượng»",
+         "fix": "hướng sửa", "kind": "fix|capability|data|eval|doc",
+         "expectations": ["điều câu trả lời đúng PHẢI làm, viết để người chấm kiểm được từng ý", "…"]}
+        «expectations» là 2–5 ý; sau khi sửa, lab gửi lại đúng các tin nhắn ở «evidence» cho Soul và nhờ người chấm kiểm từng ý.
 
         \(digest)
         """

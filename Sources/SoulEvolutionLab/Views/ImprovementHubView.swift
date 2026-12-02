@@ -55,6 +55,21 @@ struct ImprovementHubView: View {
     @State private var showUsageScan = false
     @State private var deletingItem: ImprovementItem?
     @State private var showFullReview = false
+    @State private var mergeMode = false
+    @State private var showResolved = false
+    @State private var nextRoundNotes = ""
+    @State private var showOldReports = false
+    @State private var ticketTabs: [Int64: TicketTab] = [:]
+    @State private var openRounds: Set<Int> = []
+    @State private var showPlanCard: Set<Int64> = []
+    @State private var diffFile: [Int64: String] = [:]
+    @State private var skippingFinding: ReviewFinding?
+    @State private var skipReason = ""
+    @State private var testSuitesPick: [Int64: Set<String>] = [:]
+    @State private var testExpectPick: [Int64: Bool] = [:]
+    @State private var testSoulModel = ""
+    @State private var testJudgeModel = "claude-sonnet-5-5"
+    @State private var mergePicked: Set<Int64> = []
 
     private var stageFilteredItems: [ImprovementItem] {
         let base = store.selectedProjectItems
@@ -80,6 +95,8 @@ struct ImprovementHubView: View {
         stage = .all
         searchText = ""
         selectedItemId = id
+        if let tab = store.focusTab { ticketTabs[id] = tab; store.focusTab = nil }
+        if store.selectedProjectItems.first(where: { $0.id == id })?.state.isTerminal == true { showResolved = true }
         store.focusItemId = nil
     }
 
@@ -97,7 +114,7 @@ struct ImprovementHubView: View {
                             .font(.system(size: 30, weight: .bold))
                             .foregroundColor(LiquidPalette.textPrimary(scheme))
                         LiquidPill(
-                            text: "Đang ở Vòng \(store.currentCycleNumber)",
+                            text: "Đang ở Đợt \(store.currentCycleNumber)",
                             dotColor: LiquidPalette.accentBlue,
                             tint: LiquidPalette.accentBlue,
                             filled: true
@@ -117,7 +134,7 @@ struct ImprovementHubView: View {
                 Button {
                     showCreateSheet = true
                 } label: {
-                    Label("Tạo mục Vòng \(store.currentCycleNumber)", systemImage: "plus")
+                    Label("Tạo mục Đợt \(store.currentCycleNumber)", systemImage: "plus")
                 }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: true))
             }
@@ -137,9 +154,21 @@ struct ImprovementHubView: View {
                 itemsPipelineWorkspace
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.bottom, 20)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 10)
         .onChange(of: store.focusItemId) { _ in focusRequestedItem() }
+        .alert("Bỏ qua ý này?", isPresented: Binding(get: { skippingFinding != nil }, set: { if !$0 { skippingFinding = nil } })) {
+            TextField("Lý do (ngắn)", text: $skipReason)
+            Button("Bỏ qua") {
+                if let f = skippingFinding, let item = store.selectedProjectItems.first(where: { $0.id == selectedItemId }) ?? selectedItem {
+                    store.setFindingChoice(item: item, finding: f, fix: false, reason: skipReason.trimmingCharacters(in: .whitespaces))
+                }
+                skippingFinding = nil
+            }
+            Button("Huỷ", role: .cancel) { skippingFinding = nil }
+        } message: {
+            Text(skippingFinding?.headline ?? "")
+        }
         .alert(
             "Xoá ticket này?",
             isPresented: Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } }),
@@ -478,6 +507,7 @@ struct ImprovementHubView: View {
             // Left list
             VStack(alignment: .leading, spacing: 10) {
                 LiquidSearchField(placeholder: "Tìm mục cải tiến...", text: $searchText)
+                mergeBar
                 if stageFilteredItems.isEmpty {
                     VStack(spacing: 6) {
                         Text("Chưa có mục nào ở chặng này").font(.system(size: 13.5, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
@@ -487,42 +517,37 @@ struct ImprovementHubView: View {
                 } else {
                     ScrollView(showsIndicators: false) {
                         VStack(spacing: 8) {
-                            ForEach(stageFilteredItems) { item in
-                                let active = item.id == selectedItem?.id
+                            ForEach(stageFilteredItems.filter { !$0.state.isTerminal }) { item in itemRow(item) }
+                            let resolved = stageFilteredItems.filter { $0.state.isTerminal }
+                                .sorted { ($0.closedAt ?? $0.updatedAt) > ($1.closedAt ?? $1.updatedAt) }
+                            if !resolved.isEmpty {
                                 Button {
-                                    selectedItemId = item.id
+                                    withAnimation(.easeInOut(duration: 0.15)) { showResolved.toggle() }
                                 } label: {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        HStack {
-                                            Text("\(item.cycleLabel.uppercased()) · #\(item.id)")
-                                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                                .foregroundColor(LiquidPalette.accentBlue)
-                                            Spacer()
-                                            statePill(item.state, item: item)
+                                    HStack(spacing: 6) {
+                                        Image(systemName: showResolved ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold))
+                                        Text("ĐÃ GIẢI QUYẾT (\(resolved.filter { $0.state == .merged }.count))")
+                                            .font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
+                                        if resolved.count > resolved.filter({ $0.state == .merged }).count {
+                                            Text("· đã bỏ / gộp \(resolved.count - resolved.filter { $0.state == .merged }.count)")
+                                                .font(.system(size: 10.5))
                                         }
-                                        Text(item.title)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(LiquidPalette.textPrimary(scheme))
-                                            .lineLimit(2)
-                                        let cost = store.ticketCost(itemId: item.id)
-                                        if cost > 0 {
-                                            Text(cost.usdText)
-                                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                                .foregroundColor(LiquidPalette.accentAmber)
-                                        }
+                                        Spacer()
                                     }
-                                    .padding(12)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .liquidGlassCard(cornerRadius: 13, highlighted: active)
+                                    .foregroundColor(LiquidPalette.textMuted(scheme))
+                                    .padding(.top, 8)
                                 }
                                 .buttonStyle(.plain)
                                 .pointerCursor()
+                                if showResolved {
+                                    ForEach(resolved) { item in itemRow(item) }
+                                }
                             }
                         }
                     }
                 }
             }
-            .frame(width: 295)
+            .frame(width: 270)
 
             // Right detail inspector
             if let item = selectedItem {
@@ -535,263 +560,550 @@ struct ImprovementHubView: View {
         }
     }
 
+    /// One ticket in the list. Resolved ones (merged, dropped, merged into another) say when and why.
+    @ViewBuilder
+    private func itemRow(_ item: ImprovementItem) -> some View {
+        let active = item.id == selectedItem?.id
+        let mergeable = mergeMode && store.canMergeDraft(item)
+        let issueCount = store.expectationSpec(itemId: item.id)?.issues.filter(\.active).count ?? 0
+        Button {
+            if mergeMode {
+                guard mergeable else { return }
+                if mergePicked.contains(item.id) { mergePicked.remove(item.id) } else { mergePicked.insert(item.id) }
+            } else {
+                selectedItemId = item.id
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    if mergeMode {
+                        Image(systemName: mergePicked.contains(item.id) ? "checkmark.square.fill" : "square")
+                            .foregroundColor(mergeable ? LiquidPalette.accentBlue : LiquidPalette.textMuted(scheme))
+                    }
+                    Text("\(item.cycleLabel.uppercased()) · #\(item.id)")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(LiquidPalette.accentBlue)
+                    if issueCount > 1 {
+                        Text("\(issueCount) vấn đề").font(.system(size: 10, weight: .bold))
+                            .foregroundColor(.white).padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(LiquidPalette.accentEmerald))
+                    }
+                    Spacer()
+                    statePill(item.state, item: item)
+                }
+                Text(item.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(LiquidPalette.textPrimary(scheme))
+                    .lineLimit(2)
+                let cost = store.ticketCost(itemId: item.id)
+                if item.state.isTerminal {
+                    Text(resolvedLine(item) + (cost > 0 ? " · \(cost.usdText)" : ""))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(item.state == .merged ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
+                } else if cost > 0 {
+                    Text(cost.usdText)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(LiquidPalette.accentAmber)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 13, highlighted: mergeMode ? mergePicked.contains(item.id) : active)
+            .opacity(mergeMode && !mergeable ? 0.4 : 1)
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+        .help(mergeMode && !mergeable ? "Chỉ gộp được ticket nháp chưa có worktree và chưa đo" : "")
+    }
+
+    /// «Giải quyết 02/12 · 3 vòng» / «Đã bỏ 02/12» / «Gộp vào #9».
+    private func resolvedLine(_ item: ImprovementItem) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "dd/MM"
+        let day = ISO8601DateFormatter().date(from: item.closedAt ?? item.updatedAt).map { f.string(from: $0) } ?? ""
+        switch item.state {
+        case .merged: return "Giải quyết \(day) · \(item.subRound + 1) vòng code"
+        case .discarded: return "Đã bỏ \(day)"
+        default:
+            let note = ((try? store.db.listItemEvents(itemId: item.id)) ?? []).last?.note ?? ""
+            return note.hasPrefix("Đã gộp vào") ? note.replacingOccurrences(of: "Đã gộp vào ticket", with: "Gộp vào") : "Đã dừng \(day)"
+        }
+    }
+
+    /// «Gộp các ticket nháp»: pick drafts without a worktree, they become one ticket (the old ones are closed, not deleted).
+    private var mergeBar: some View {
+        let candidates = store.selectedProjectItems.filter { store.canMergeDraft($0) }
+        return Group {
+            if mergeMode {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Chọn các ticket nháp chưa có worktree để gộp thành một ticket nhiều vấn đề. Ticket cũ được đóng với ghi chú «đã gộp vào #…», không xoá.")
+                        .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    HStack(spacing: 8) {
+                        Button {
+                            store.mergeDraftItems(Array(mergePicked))
+                            mergePicked = []
+                            mergeMode = false
+                        } label: { Label("Gộp \(mergePicked.count) ticket", systemImage: "arrow.triangle.merge") }
+                            .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
+                            .disabled(mergePicked.count < 2)
+                        Button("Huỷ") { mergePicked = []; mergeMode = false }
+                            .buttonStyle(LiquidGlassButtonStyle())
+                        Spacer()
+                    }
+                }
+                .padding(10)
+                .liquidGlassCard(cornerRadius: 11, highlighted: true)
+            } else if candidates.count >= 2 {
+                Button {
+                    stage = .all
+                    mergeMode = true
+                } label: { Label("Gộp các ticket nháp (\(candidates.count))", systemImage: "arrow.triangle.merge") }
+                    .buttonStyle(LiquidGlassButtonStyle())
+            }
+        }
+    }
+
     private func itemDetailInspector(_ item: ImprovementItem) -> some View {
         let plan = try? store.db.latestPlan(itemId: item.id)
         let card = try? store.db.latestResultCard(itemId: item.id)
-        let evidence = (try? store.db.listEvidence(itemId: item.id)) ?? []
-        let events = (try? store.db.listItemEvents(itemId: item.id)) ?? []
         let measurements = (try? store.db.listMeasurements(itemId: item.id)) ?? []
-        let comparisons = BaseSuiteComparator.compareBySuite(measurements)
         let gateReport = item.state == .resultReady ? store.round.gates[item.id] : nil
         let mergeBlockers = gateReport?.blockers ?? []
-        let mergeLockedByRegression = gateReport.map { !$0.canMerge } ?? false
         let reviews = (try? store.db.listReviews(itemId: item.id)) ?? []
-        let latestReview = reviews.last
-        let reviewIsStale = latestReview.map { $0.subRound != item.subRound } ?? false
+        let gateTest = item.title.hasPrefix(LabStore.gateTestPrefix)
+        let tab = Binding<TicketTab>(get: { ticketTabs[item.id] ?? TicketTab.natural(for: item) }, set: { ticketTabs[item.id] = $0 })
 
-        return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            LiquidPill(text: "\(item.cycleLabel) · #\(item.id)", tint: LiquidPalette.accentBlue, filled: true)
-                            statePill(item.state, item: item)
-                            if let branch = item.branch {
-                                LiquidPill(text: branch)
-                            }
+        return VStack(alignment: .leading, spacing: 12) {
+            ticketHeader(item)
+            if gateTest {
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        MeasurementResultsPanel(item: item, measurements: measurements)
+                        if !measurements.isEmpty || store.reportRunning.contains(item.id) {
+                            MeasurementReportSection(item: item, measurements: measurements)
                         }
-                        Text(item.title)
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundColor(LiquidPalette.textPrimary(scheme))
+                        ItemHistoryView(events: (try? store.db.listItemEvents(itemId: item.id)) ?? [], jobs: store.jobsByItem[item.id] ?? [],
+                                        measurements: measurements, gateTest: true)
+                    }
+                }
+            } else {
+                decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+                TicketTabBar(selection: tab, badges: tabBadges(item: item, card: card, reviews: reviews, mergeBlockers: mergeBlockers))
+                ScrollView(showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        switch tab.wrappedValue {
+                        case .overview: overviewTab(item: item, plan: plan)
+                        case .codeReview: codeReviewTab(item: item, plan: plan, card: card, reviews: reviews)
+                        case .diff: diffTab(item: item, card: card)
+                        case .measure: measureTab(item: item, card: card, measurements: measurements)
+                        case .history:
+                            ItemHistoryView(events: (try? store.db.listItemEvents(itemId: item.id)) ?? [], jobs: store.jobsByItem[item.id] ?? [],
+                                            measurements: measurements, gateTest: false)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+
+    private func ticketHeader(_ item: ImprovementItem) -> some View {
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    LiquidPill(text: "\(item.cycleLabel) · #\(item.id)", tint: LiquidPalette.accentBlue, filled: true)
+                    statePill(item.state, item: item)
+                    if item.worktreePath != nil {
+                        LiquidPill(text: item.codeRoundLabel, tint: LiquidPalette.accentBlue)
+                            .help("Mỗi lần code → review là một vòng của ticket")
+                    }
+                    if let branch = item.branch {
+                        Text(branch).font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
+                    }
+                }
+                Text(item.title)
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundColor(LiquidPalette.textPrimary(scheme))
+            }
+            Spacer()
+            HStack(spacing: 6) {
+                let cost = store.ticketCost(itemId: item.id)
+                if cost > 0 {
+                    LiquidPill(text: "Chi phí \(cost.usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber)
+                        .help("Gọi AI và đo trên model thật của riêng ticket này (chi tiết: tab Lịch sử → Model & chi phí)")
+                }
+                if let wt = item.worktreePath {
+                    Button("VS Code") { GitInspector.openInVSCode(path: wt) }.buttonStyle(LiquidGlassButtonStyle())
+                    Button("Terminal") { GitInspector.openInTerminal(path: wt) }.buttonStyle(LiquidGlassButtonStyle())
+                }
+                Button {
+                    deletingItem = item
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentCoral))
+                .help("Xoá ticket (hỏi lại trước khi xoá)")
+                .disabled(item.state.isActive && store.isRunningSomething)
+            }
+        }
+    }
+
+    /// Always on top: only what waits for the owner now.
+    private func decisionPanel(item: ImprovementItem, plan: PlanRecord?, card: ResultCard?, reviews: [ReviewRecord], mergeBlockers: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("SẾP CẦN QUYẾT").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                Spacer()
+                if item.state.isActive {
+                    ProgressView().controlSize(.small)
+                    Text(item.state.label).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+            }
+
+            if item.state == .draft || item.state == .failed || item.state == .planReady {
+                HStack(spacing: 10) {
+                    Button {
+                        showPlanRoom = true
+                    } label: {
+                        Label(plan == nil ? "Phân tích & lập kế hoạch" : "Lập lại kế hoạch", systemImage: "sparkles")
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: item.state != .planReady))
+                    .disabled(store.isBusy || store.isStopped)
+
+                    if item.state == .planReady, let plan {
+                        Button {
+                            store.approvePlan(item: item, plan: plan)
+                        } label: {
+                            Label("Duyệt kế hoạch v\(plan.version)", systemImage: "checkmark.seal.fill")
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
+                        Text("Kế hoạch ở tab Tổng quan.").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
                     }
                     Spacer()
-                    HStack(spacing: 6) {
-                        let cost = store.ticketCost(itemId: item.id)
-                        if cost > 0 {
-                            LiquidPill(text: "Chi phí ticket \(cost.usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber)
-                                .help("Gọi AI và đo trên model thật của riêng ticket này (chi tiết: Lịch sử → Model & chi phí)")
-                        }
-                        if let wt = item.worktreePath {
-                            Button("VS Code") { GitInspector.openInVSCode(path: wt) }.buttonStyle(LiquidGlassButtonStyle())
-                            Button("Terminal") { GitInspector.openInTerminal(path: wt) }.buttonStyle(LiquidGlassButtonStyle())
-                        }
-                        Button {
-                            deletingItem = item
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentCoral))
-                        .help("Xoá ticket (hỏi lại trước khi xoá)")
-                        .disabled(item.state.isActive && store.isRunningSomething)
-                    }
                 }
+            }
 
-                if item.title.hasPrefix(LabStore.gateTestPrefix) {
-                    MeasurementResultsPanel(item: item, measurements: measurements)
-                    if !measurements.isEmpty || store.reportRunning.contains(item.id) {
-                        MeasurementReportSection(item: item, measurements: measurements)
+            if item.state == .planApproved, let plan {
+                HStack(spacing: 8) {
+                    inlineCodeModelPickers
+                    Button {
+                        store.executeItemAsync(item: item, plan: plan, provider: codeProvider, model: codeModel, effort: codeEffort)
+                    } label: {
+                        Label("Ra lệnh code vòng 1", systemImage: "play.fill")
                     }
-                } else {
-                // Action Bar matching current stage (with inline model + effort selection for Code)
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("KHUNG DUYỆT & RA LỆNH CODE (\(item.cycleLabel.uppercased()))")
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .disabled(store.isBusy || store.isStopped)
+                    Spacer()
+                }
+            }
+
+            if let step = store.pipelineStep[item.id] {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(step).font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue)
+                    if store.round.running, store.round.runningItemId == item.id, !store.round.progressText.isEmpty {
+                        Text(store.round.progressText).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
+                    }
+                    Spacer()
+                }
+            }
+
+            if !item.state.isTerminal, plan != nil, [.planApproved, .working, .measuring, .resultReady, .failed].contains(item.state) {
+                testPlanSection(item: item)
+            }
+
+            if item.state == .resultReady, let card {
+                codeReviewLoop(item: item, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+            }
+
+            if item.state == .failed, item.worktreePath != nil {
+                HStack(spacing: 8) {
+                    Button { store.recheckResult(item: item) } label: { Label("Kiểm lại kết quả", systemImage: "arrow.clockwise") }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                        .disabled(store.isBusy)
+                        .help("Không gọi AI: commit phần worker đã sửa trong worktree, kiểm diff và lập lại thẻ kết quả")
+                    Text("Worker dừng giữa chừng nhưng có thể đã sửa file.").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    Spacer()
+                }
+            }
+
+            if item.state.isActive {
+                Text(item.state == .planning ? "AI đang lập kế hoạch." : "\(item.codeRoundLabel) đang chạy: xong thì review tự chạy, kết quả ở tab Code & Review.")
+                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+            }
+
+            if item.state.isTerminal {
+                Text(resolvedLine(item)).font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(item.state == .merged ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassCard(cornerRadius: 14, highlighted: item.state.needsOwnerAttention)
+    }
+
+    /// Where something waits: findings to fix, files changed, gates not green.
+    private func tabBadges(item: ImprovementItem, card: ResultCard?, reviews: [ReviewRecord], mergeBlockers: [String]) -> [TicketTab: (text: String, alert: Bool)] {
+        var out: [TicketTab: (text: String, alert: Bool)] = [:]
+        let issues = store.expectationSpec(itemId: item.id)?.issues.filter(\.active).count ?? 0
+        if issues > 1 { out[.overview] = ("\(issues) vấn đề", false) }
+        if let r = reviews.last, r.subRound == item.subRound {
+            let open = RoundLedger(db: store.db).findings(itemId: item.id).filter { $0.reviewId == r.id && $0.disposition == .open }.count
+            if open > 0 { out[.codeReview] = ("\(open) ý", r.verdict != "accept") }
+        } else if item.state == .resultReady {
+            out[.codeReview] = ("chưa review", true)
+        }
+        if let card, card.diffStat != "(không có thay đổi)" {
+            let files = PatchFile.split((try? String(contentsOfFile: card.patchPath, encoding: .utf8)) ?? "").count
+            if files > 0 { out[.diff] = ("\(files) file", false) }
+        }
+        if !mergeBlockers.isEmpty { out[.measure] = ("\(mergeBlockers.count) chưa xanh", true) }
+        return out
+    }
+
+    // MARK: Tabs
+
+    @ViewBuilder
+    private func overviewTab(item: ImprovementItem, plan: PlanRecord?) -> some View {
+        let spec = store.expectationSpec(itemId: item.id)
+        if !item.summary.isEmpty, (spec?.issues.count ?? 0) < 2 {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("MÔ TẢ").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                MarkdownDocument(item.summary)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 14)
+        }
+        if let spec, spec.issues.count > 1 {
+            ExpectationPanel(item: item, spec: spec, measurements: (try? store.db.listMeasurements(itemId: item.id)) ?? [], part: .issues)
+        }
+        if let plan {
+            let open = item.state == .planReady || showPlanCard.contains(item.id)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("THẺ KẾ HOẠCH v\(plan.version) (\(plan.mode.label.uppercased()))")
                         .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                    Spacer()
+                    if item.state != .planReady {
+                        Button(open ? "Thu gọn" : "Xem kế hoạch") {
+                            if open { showPlanCard.remove(item.id) } else { showPlanCard.insert(item.id) }
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                    }
+                }
+                if open { MarkdownDocument(plan.cardText) }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 14)
+        }
+        let evidence = (try? store.db.listEvidence(itemId: item.id)) ?? []
+        if !evidence.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("BẰNG CHỨNG ĐÍNH KÈM (\(evidence.count))")
+                    .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                ForEach(evidence) { ev in
+                    Text("[\(ev.ref)] \(ev.snapshotText)").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 14)
+        }
+    }
 
-                    if item.state == .draft || item.state == .failed || item.state == .planReady {
-                        HStack(spacing: 10) {
-                            Button {
-                                showPlanRoom = true
-                            } label: {
-                                Label(plan == nil ? "2. Phân tích & Lập kế hoạch" : "Lập lại kế hoạch", systemImage: "sparkles")
+    /// One block per round, newest first and open: what the coder reported, then what the reviewer said and how each point was handled.
+    @ViewBuilder
+    private func codeReviewTab(item: ImprovementItem, plan: PlanRecord?, card: ResultCard?, reviews: [ReviewRecord]) -> some View {
+        let reports = WorkerReports.all(db: store.db, itemId: item.id)
+        if let card, item.state == .resultReady {
+            VStack(alignment: .leading, spacing: 8) {
+                reviewSection(item: item, plan: plan, card: card, latestReview: nil, reviewIsStale: false, reviewCount: reviews.count)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 12)
+        }
+        if reports.isEmpty && reviews.isEmpty {
+            Text(item.worktreePath == nil ? "Chưa code: duyệt kế hoạch rồi ra lệnh code vòng 1." : "Chưa có báo cáo của vòng nào.")
+                .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+        }
+        let rounds = Array(Set(reports.map(\.subRound) + reviews.map(\.subRound) + (item.worktreePath != nil ? [item.subRound] : []))).sorted(by: >)
+        ForEach(rounds, id: \.self) { sub in
+            let open = sub == rounds.first || openRounds.contains(sub)
+            let roundReviews = reviews.filter { $0.subRound == sub }
+            let report = reports.last { $0.subRound == sub }
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    if sub != rounds.first { if openRounds.contains(sub) { openRounds.remove(sub) } else { openRounds.insert(sub) } }
+                } label: {
+                    HStack(spacing: 8) {
+                        if sub != rounds.first { Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .bold)) }
+                        Text("VÒNG \(sub + 1)").font(.system(size: 12, weight: .heavy, design: .rounded)).foregroundColor(LiquidPalette.accentBlue)
+                        if let report { Text("code: \(report.by)").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)) }
+                        if let r = roundReviews.last {
+                            Text("review: \(verdictText(r.verdict))").font(.system(size: 11.5, weight: .semibold)).foregroundColor(reviewVerdictColor(r.verdict))
+                        }
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if open {
+                    if let report {
+                        Text("BÁO CÁO CỦA NGƯỜI CODE · \(StateTimelineView.timeText(report.at))").font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundColor(LiquidPalette.textMuted(scheme))
+                        MarkdownDocument(report.text, baseSize: 12.5)
+                    }
+                    let tests = store.roundTestLines(item: item, commit: report?.commit)
+                    if !tests.isEmpty {
+                        Divider().overlay(Color.white.opacity(0.08))
+                        Text("TEST VÒNG \(sub + 1) · \(report?.commit ?? "")").font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundColor(LiquidPalette.textMuted(scheme))
+                        ForEach(Array(tests.enumerated()), id: \.offset) { _, l in
+                            HStack(spacing: 5) {
+                                Image(systemName: l.ok == true ? "checkmark.circle.fill" : (l.ok == false ? "xmark.circle.fill" : "minus.circle"))
+                                    .font(.system(size: 11))
+                                    .foregroundColor(l.ok == true ? LiquidPalette.accentEmerald : (l.ok == false ? LiquidPalette.accentCoral : LiquidPalette.textMuted(scheme)))
+                                Text(l.text).font(.system(size: 12))
                             }
-                            .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                            .disabled(store.isBusy || store.isStopped)
-
-                            if item.state == .planReady, let plan {
-                                Button {
-                                    store.approvePlan(item: item, plan: plan)
-                                } label: {
-                                    Label("Duyệt kế hoạch v\(plan.version)", systemImage: "checkmark.seal.fill")
-                                }
-                                .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
-                            }
-                            Spacer()
                         }
                     }
-
-                    if item.state == .planApproved, let plan {
+                    ForEach(roundReviews) { r in
+                        Divider().overlay(Color.white.opacity(0.08))
                         HStack(spacing: 8) {
-                            inlineCodeModelPickers
-                            Button {
-                                store.executeItemAsync(
-                                    item: item,
-                                    plan: plan,
-                                    provider: codeProvider,
-                                    model: codeModel,
-                                    effort: codeEffort
-                                )
-                            } label: {
-                                Label("3. Ra lệnh Code (worktree)", systemImage: "play.fill")
-                            }
-                            .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                            .disabled(store.isBusy || store.isStopped)
+                            Text("REVIEW · \(r.provider)/\(r.model) · \(r.commit)").font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundColor(LiquidPalette.textMuted(scheme))
+                            LiquidPill(text: verdictText(r.verdict), tint: reviewVerdictColor(r.verdict), filled: true)
                             Spacer()
                         }
-                    }
-
-                    if item.state == .resultReady, let card {
-                        HStack(spacing: 10) {
-                            Button {
-                                showReworkSheet = true
-                            } label: {
-                                Label("Code lại (vòng nhỏ \(item.cycleNumber).\(item.subRound + 1))", systemImage: "arrow.uturn.backward.circle.fill")
-                            }
-                            .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
-                            .disabled(store.isBusy || store.isStopped)
-
-                            Button {
-                                store.mergeItem(item: item, card: card)
-                            } label: {
-                                Label(
-                                    mergeLockedByRegression
-                                        ? "Khoá Merge (xem «Cửa Merge»)"
-                                        : "Chốt Vòng \(item.cycleNumber) & Lên Vòng \(item.cycleNumber + 1) (Merge)",
-                                    systemImage: mergeLockedByRegression ? "lock.fill" : "arrow.triangle.merge"
-                                )
-                            }
-                            .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: mergeLockedByRegression ? LiquidPalette.accentCoral : LiquidPalette.accentEmerald))
-                            .disabled(card.verdict != "offer" || mergeLockedByRegression)
-
-                            Button {
-                                store.discardItem(item: item, card: card)
-                            } label: {
-                                Label("Discard", systemImage: "trash")
-                            }
-                            .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentCoral))
-                            Spacer()
+                        if r.id == reviews.last?.id {
+                            FindingsPanel(round: store.round, item: item, latestReviewId: r.id)
                         }
+                        DisclosureGroup("Toàn văn review") {
+                            MarkdownDocument(r.text, baseSize: 12.5).padding(.top, 6)
+                        }
+                        .font(.system(size: 12, weight: .semibold))
                     }
                 }
-                .padding(14)
-                .liquidGlassCard(cornerRadius: 14)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 14, highlighted: sub == rounds.first)
+        }
+    }
+
+    private func verdictText(_ v: String) -> String {
+        switch v {
+        case "accept": return "ưng"
+        case "reject": return "bác"
+        case "revise": return "chưa ưng"
+        default: return "không rõ"
+        }
+    }
+
+    /// Files changed, one at a time; the checks the lab ran on them.
+    @ViewBuilder
+    private func diffTab(item: ImprovementItem, card: ResultCard?) -> some View {
+        if let card {
+            let files = PatchFile.split((try? String(contentsOfFile: card.patchPath, encoding: .utf8)) ?? "")
+            let picked = files.first { $0.path == diffFile[item.id] } ?? files.first
+            VStack(alignment: .leading, spacing: 8) {
+                Text("KIỂM TRA CỦA LAB").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                if !card.reasons.isEmpty {
+                    Text(card.reasons).font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.accentCoral)
                 }
-
-                if !item.summary.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("MÔ TẢ").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                        MarkdownDocument(item.summary)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .liquidGlassCard(cornerRadius: 14)
+                Text(card.verifySummary).font(.system(size: 12, design: .monospaced)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
+                if item.kind == .eval {
+                    Text("Mục loại Đánh giá: bản vá được sửa eval/ và scripts/eval (Q33), nên bộ đo «sau» có thể khác bộ đo «trước». Đọc kỹ diff của bộ đo trước khi Merge.")
+                        .font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber)
                 }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 14)
 
-                if let plan {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("THẺ KẾ HOẠCH v\(plan.version) (\(plan.mode.label.uppercased()))")
-                                .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                            Spacer()
-                            Text("SHA \(String(plan.cardHash.prefix(12)))")
-                                .font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
-                        }
-                        MarkdownDocument(plan.cardText)
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .liquidGlassCard(cornerRadius: 14)
-                }
-
-                if let card {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("THẺ KẾT QUẢ & REVIEW").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                            Spacer()
-                            LiquidPill(
-                                text: mergeLockedByRegression ? "KHOÁ MERGE" : card.verdict.uppercased(),
-                                dotColor: (card.verdict == "offer" && !mergeLockedByRegression) ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral,
-                                tint: (card.verdict == "offer" && !mergeLockedByRegression) ? LiquidPalette.accentEmerald : LiquidPalette.accentCoral,
-                                filled: true
-                            )
-                        }
-                        if store.selectedProject?.hasEvolutionPlugin == true {
-                            MeasurePanel(round: store.round, item: item)
-                        }
-                        if !card.reasons.isEmpty {
-                            Text("Lý do: \(card.reasons)").font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.accentCoral)
-                        }
-                        if item.state == .resultReady {
-                            GatePanel(round: store.round, item: item)
-                        }
-                        Text(card.verifySummary).font(.system(size: 12, design: .monospaced)).foregroundColor(LiquidPalette.textSecondary(scheme))
-                        if item.kind == .eval {
-                            Text("Mục loại Đánh giá: bản vá được sửa eval/ và scripts/eval (Q33), nên bộ đo «sau» có thể khác bộ đo «trước». Đọc kỹ diff của bộ đo trước khi Merge.")
-                                .font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber)
-                        }
-
-                        // Before -> After comparison, one table per measured suite (Q11 / N6)
-                        ForEach(comparisons) { cmp in
-                            suiteComparisonTable(cmp)
-                        }
-
-                        // Independent review by a model other than the one that wrote the patch (N4, Q28, Q30)
-                        Divider().overlay(Color.white.opacity(0.08))
-                        reviewSection(item: item, plan: plan, card: card, latestReview: latestReview, reviewIsStale: reviewIsStale, reviewCount: reviews.count)
-
-                        // Diff Stat + Colorized Patch Viewer
-                        Divider().overlay(Color.white.opacity(0.08))
-                        HStack {
-                            Text("DIFF STAT & PATCH").font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundColor(LiquidPalette.textMuted(scheme))
-                            Spacer()
-                            Button(showFullPatch ? "Ẩn patch chi tiết" : "Xem patch có màu") {
-                                withAnimation(.easeInOut(duration: 0.15)) { showFullPatch.toggle() }
-                            }
-                            .buttonStyle(LiquidGlassButtonStyle())
-                        }
-                        Text(card.diffStat).font(.system(size: 11.5, design: .monospaced)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
-
-                        if showFullPatch, let patchText = try? String(contentsOfFile: card.patchPath, encoding: .utf8), !patchText.isEmpty {
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 1) {
-                                    ForEach(Array(patchText.components(separatedBy: .newlines).prefix(400).enumerated()), id: \.offset) { _, line in
-                                        Text(line.isEmpty ? " " : line)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundColor(diffLineColor(line))
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .padding(.horizontal, 6)
-                                            .background(diffLineBg(line))
+            if files.isEmpty {
+                Text("Chưa có thay đổi nào so với điểm tách nhánh.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(files) { f in
+                            Button { diffFile[item.id] = f.path } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text((f.path as NSString).lastPathComponent).font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text((f.path as NSString).deletingLastPathComponent).font(.system(size: 10)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
+                                        Spacer()
+                                        Text("+\(f.added)").font(.system(size: 10.5, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.accentEmerald)
+                                        Text("−\(f.removed)").font(.system(size: 10.5, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.accentCoral)
                                     }
                                 }
+                                .padding(.horizontal, 8).padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .foregroundColor(LiquidPalette.textPrimary(scheme))
+                                .background(RoundedRectangle(cornerRadius: 8).fill(picked?.path == f.path ? LiquidPalette.accentBlue.opacity(0.16) : Color.clear))
                             }
-                            .frame(height: 240)
-                            .padding(6)
-                            .liquidGlassCard(cornerRadius: 10)
+                            .buttonStyle(.plain)
+                            .pointerCursor()
                         }
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .liquidGlassCard(cornerRadius: 14)
-                }
+                    .frame(width: 230)
+                    .padding(6)
+                    .liquidGlassCard(cornerRadius: 12)
 
-                if !evidence.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("BẰNG CHỨNG ĐÍNH KÈM (\(evidence.count))")
-                            .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                        ForEach(evidence) { ev in
-                            Text("[\(ev.ref)] \(ev.snapshotText)").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
+                    if let picked {
+                        ScrollView([.vertical, .horizontal]) {
+                            LazyVStack(alignment: .leading, spacing: 1) {
+                                ForEach(Array(picked.lines.prefix(2000).enumerated()), id: \.offset) { _, line in
+                                    Text(line.isEmpty ? " " : line)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(diffLineColor(line))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 6)
+                                        .background(diffLineBg(line))
+                                        .textSelection(.enabled)
+                                }
+                            }
                         }
+                        .frame(minHeight: 420)
+                        .padding(6)
+                        .liquidGlassCard(cornerRadius: 12)
                     }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .liquidGlassCard(cornerRadius: 14)
                 }
-
-                if !item.title.hasPrefix(LabStore.gateTestPrefix), !measurements.isEmpty {
-                    MeasurementReportSection(item: item, measurements: measurements)
-                }
-
-                ItemHistoryView(events: events, jobs: store.jobsByItem[item.id] ?? [], measurements: measurements, gateTest: item.title.hasPrefix(LabStore.gateTestPrefix))
             }
+        } else {
+            Text("Chưa có thay đổi: ticket chưa code.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+        }
+    }
+
+    /// Measurements before / after, the expectation re-test, the report, and every Merge gate.
+    @ViewBuilder
+    private func measureTab(item: ImprovementItem, card: ResultCard?, measurements: [BaseSuiteRun]) -> some View {
+        if item.state == .resultReady {
+            GatePanel(round: store.round, item: item)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .liquidGlassCard(cornerRadius: 14)
+        }
+        if card != nil, store.selectedProject?.hasEvolutionPlugin == true {
+            VStack(alignment: .leading, spacing: 10) {
+                MeasurePanel(round: store.round, item: item)
+                ForEach(BaseSuiteComparator.compareBySuite(measurements)) { cmp in
+                    suiteComparisonTable(cmp)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 14)
+        }
+        if let spec = store.expectationSpec(itemId: item.id), !spec.activeTests.isEmpty {
+            ExpectationPanel(item: item, spec: spec, measurements: measurements, part: .tests)
+        }
+        if !measurements.isEmpty {
+            MeasurementReportSection(item: item, measurements: measurements)
+        }
+        if card == nil, measurements.isEmpty {
+            Text("Chưa đo: đo trước / sau và các cửa Merge hiện ở đây sau khi code.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
         }
     }
 
@@ -854,59 +1166,282 @@ struct ImprovementHubView: View {
         .liquidGlassCard(cornerRadius: 10)
     }
 
+    /// Reviewer picker and «Review độc lập / Review lại» for the current code (the review also runs by itself after each code round).
     @ViewBuilder
     private func reviewSection(item: ImprovementItem, plan: PlanRecord?, card: ResultCard, latestReview: ReviewRecord?, reviewIsStale: Bool, reviewCount: Int) -> some View {
+        Text("NGƯỜI REVIEW ĐỘC LẬP (khác model code)")
+            .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundColor(LiquidPalette.textMuted(scheme))
         HStack(spacing: 8) {
-            Text("REVIEW ĐỘC LẬP (N4 · Q30)")
-                .font(.system(size: 10.5, weight: .semibold)).tracking(0.7).foregroundColor(LiquidPalette.textMuted(scheme))
-            if let r = latestReview {
-                LiquidPill(
-                    text: "\(r.verdict.uppercased()) · \(r.provider)/\(r.model) · \(r.commit)",
-                    tint: reviewVerdictColor(r.verdict), filled: true
-                )
-                if reviewIsStale {
-                    LiquidPill(text: "Của vòng nhỏ \(item.cycleNumber).\(r.subRound), mã đã đổi", tint: LiquidPalette.accentAmber, filled: true)
-                }
-            } else {
-                LiquidPill(text: "Chưa review", tint: LiquidPalette.accentAmber, filled: true)
+            ModelPickerRow(provider: $reviewProvider, model: $reviewModel, effort: $reviewEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100, remember: "ticket.review")
+            Button {
+                store.runReviewAsync(item: item, plan: plan, card: card, provider: reviewProvider, model: reviewModel, effort: reviewProvider == .agy ? nil : reviewEffort)
+            } label: {
+                Label(reviewCount == 0 ? "Review độc lập" : "Review lại bản hiện tại", systemImage: "eye.fill")
             }
+            .buttonStyle(LiquidGlassButtonStyle(prominent: reviewCount == 0, tint: LiquidPalette.accentBlue))
+            .disabled(store.isBusy || store.isStopped || reviewModel.trimmingCharacters(in: .whitespaces).isEmpty)
             Spacer()
         }
-        if item.state == .resultReady {
-            HStack(spacing: 8) {
-                ModelPickerRow(provider: $reviewProvider, model: $reviewModel, effort: $reviewEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100)
-                Button {
-                    store.runReviewAsync(item: item, plan: plan, card: card, provider: reviewProvider, model: reviewModel, effort: reviewProvider == .agy ? nil : reviewEffort)
-                } label: {
-                    Label(reviewCount == 0 ? "Review độc lập" : "Review lại", systemImage: "eye.fill")
+    }
+
+    /// Owner 02/12/2026: a ticket goes round code → review until it is solved. Each round in one line; then what the owner can
+    /// decide now: another round (the reviewer is not satisfied, or the owner wants more) or «Duyệt xong» (Merge, gates apply).
+    @ViewBuilder
+    private func codeReviewLoop(item: ImprovementItem, card: ResultCard, reviews: [ReviewRecord], mergeBlockers: [String]) -> some View {
+        let reports = WorkerReports.all(db: store.db, itemId: item.id)
+        let current = reviews.last.flatMap { $0.subRound == item.subRound ? $0 : nil }
+        let ledger = RoundLedger(db: store.db)
+        let openFindings = current.map { r in ledger.findings(itemId: item.id).filter { $0.reviewId == r.id && $0.disposition == .open } } ?? []
+        let reviewing = store.isBusy && store.activeItemId == item.id
+        let nextLabel = "\(item.subRound + 2)"
+        VStack(alignment: .leading, spacing: 10) {
+            // One line per round: who coded, what the reviewer said.
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(0...item.subRound, id: \.self) { sub in
+                    let by = reports.last { $0.subRound == sub }?.by
+                    let r = reviews.last { $0.subRound == sub }
+                    let n = r.map { rv in ledger.findings(itemId: item.id).filter { $0.reviewId == rv.id }.count } ?? 0
+                    HStack(spacing: 8) {
+                        Text("Vòng \(sub + 1)").font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(sub == item.subRound ? LiquidPalette.accentBlue : LiquidPalette.textMuted(scheme))
+                        Text("code\(by.map { " (\($0))" } ?? "")").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        Image(systemName: "arrow.right").font(.system(size: 9)).foregroundColor(LiquidPalette.textMuted(scheme))
+                        if let r {
+                            Text("review \(r.verdict == "accept" ? "ưng" : (r.verdict == "reject" ? "bác" : "chưa ưng"))\(n > 0 ? " · \(n) ý" : "")")
+                                .font(.system(size: 12, weight: .semibold)).foregroundColor(reviewVerdictColor(r.verdict))
+                        } else if sub == item.subRound {
+                            Text(reviewing ? "đang review…" : "chưa review").font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber)
+                        } else {
+                            Text("không review").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
+                        }
+                    }
                 }
-                .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentBlue))
-                .disabled(store.isBusy || store.isStopped || reviewModel.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+
+            roundTestSummary(item: item)
+
+            if card.verdict != "offer" {
+                HStack(spacing: 8) {
+                    Text(card.reasons.isEmpty ? "Thẻ kết quả chưa đạt." : card.reasons).font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.accentCoral)
+                    Button { store.recheckResult(item: item) } label: { Label("Kiểm lại kết quả", systemImage: "arrow.clockwise") }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                        .disabled(store.isBusy)
+                        .help("Không gọi AI: commit phần worker để lại trong worktree, kiểm diff và lập lại thẻ kết quả")
+                    Spacer()
+                }
+            }
+
+            if let r = current, r.verdict == "accept" {
+                Text("Người review (\(r.provider)/\(r.model)) đã ưng bản hiện tại\(openFindings.isEmpty ? "." : ", còn \(openFindings.count) ý nhỏ: «Duyệt xong» sẽ ghi là sếp không sửa thêm.")")
+                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentEmerald)
+            } else if let r = current {
+                Text("Người review (\(r.provider)/\(r.model)) \(r.verdict == "reject" ? "bác bản này" : "chưa ưng")\(openFindings.isEmpty ? "" : ": \(openFindings.count) phát hiện chưa xử lý"). Sếp duyệt thì vòng \(nextLabel) sửa theo các ý đó rồi review lại.")
+                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentAmber)
+            } else if card.verdict == "offer" {
+                Text(reviewing ? "Đang review độc lập bản hiện tại…" : "Bản hiện tại chưa có review: bấm «Review độc lập» bên dưới.")
+                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentAmber)
+            }
+
+            let shown = current.map { r in ledger.findings(itemId: item.id).filter { $0.reviewId == r.id && $0.disposition != .fixed } } ?? []
+            if !shown.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(shown) { f in findingDecisionRow(item: item, f) }
+                    Button("Chi tiết từng ý (file, lập luận, cách sửa) →") { ticketTabs[item.id] = .codeReview }
+                        .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .liquidGlassCard(cornerRadius: 10)
+            }
+
+            TextField("Ý của sếp cho vòng tiếp (không bắt buộc)", text: $nextRoundNotes, axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(1...4)
+            HStack(spacing: 8) {
+                inlineCodeModelPickers
                 Spacer()
+            }
+            HStack(spacing: 10) {
+                let accepted = current?.verdict == "accept"
+                Button {
+                    store.approveNextRound(item: item, notes: nextRoundNotes, provider: codeProvider, model: codeModel, effort: codeEffort)
+                    nextRoundNotes = ""
+                } label: {
+                    Label("Duyệt làm vòng \(nextLabel)", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: !accepted, tint: LiquidPalette.accentAmber))
+                .disabled(store.isBusy || store.isStopped || (current == nil && nextRoundNotes.trimmingCharacters(in: .whitespaces).isEmpty && card.verdict == "offer"))
+                .help("Code lại theo các ý của người review (và ý của sếp), xong thì review lại tự chạy")
+
+                Button {
+                    store.approveDone(item: item, card: card)
+                } label: {
+                    Label("Duyệt xong (Merge)", systemImage: "checkmark.seal.fill")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: accepted, tint: LiquidPalette.accentEmerald))
+                .disabled(store.isBusy || card.verdict != "offer" || !accepted)
+                .help(accepted ? "Merge vào main; các cửa Merge vẫn áp dụng" : "Chờ người review ưng bản hiện tại")
+
+                Button {
+                    store.discardItem(item: item, card: card)
+                } label: {
+                    Label("Bỏ ticket", systemImage: "trash")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentCoral))
+                Spacer()
+            }
+            let others = mergeBlockers.filter { !$0.lowercased().contains("review") }
+            if current?.verdict == "accept", !others.isEmpty {
+                Text("Merge còn chờ \(others.count) cửa: \(others.prefix(3).joined(separator: "; "))\(others.count > 3 ? "…" : "") (xem «Cửa Merge»).")
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
             }
         }
-        if let r = latestReview {
-            MarkdownDocument(showFullReview || r.text.count <= 1200 ? r.text : String(r.text.prefix(1200)) + "…", baseSize: 12.5)
-                .padding(10)
-                .liquidGlassCard(cornerRadius: 10)
-            FindingsPanel(round: store.round, item: item, latestReviewId: r.id)
-            HStack(spacing: 8) {
-                if r.text.count > 1200 {
-                    Button(showFullReview ? "Thu gọn" : "Xem hết review") {
-                        withAnimation(.easeInOut(duration: 0.15)) { showFullReview.toggle() }
-                    }
-                    .buttonStyle(LiquidGlassButtonStyle())
+    }
+
+    /// One review point in «Sếp cần quyết»: its gist in full, the reviewer's advice, and the owner's choice (fix it / leave it).
+    private func findingDecisionRow(item: ImprovementItem, _ f: ReviewFinding) -> some View {
+        let skipped = f.disposition == .rejected
+        return HStack(alignment: .top, spacing: 8) {
+            Text(f.severity.rawValue.uppercased()).font(.system(size: 9.5, weight: .heavy))
+                .foregroundColor(.white).padding(.horizontal, 5).padding(.vertical, 2)
+                .background(RoundedRectangle(cornerRadius: 4).fill(f.severity == .major ? LiquidPalette.accentCoral : (f.severity == .medium ? LiquidPalette.accentAmber : LiquidPalette.textMuted(scheme))))
+            VStack(alignment: .leading, spacing: 2) {
+                MarkdownText(f.headline).font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(skipped ? LiquidPalette.textMuted(scheme) : LiquidPalette.textPrimary(scheme))
+                    .strikethrough(skipped)
+                    .fixedSize(horizontal: false, vertical: true)
+                if f.skippable || skipped {
+                    Text(skipped ? "Bỏ qua: \(f.reason)" : "Người review: có thể bỏ qua")
+                        .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
                 }
-                if item.state == .resultReady {
-                    Button("Đưa review vào góp ý Code lại") {
-                        reworkFeedback = r.text
-                        showReworkSheet = true
-                    }
-                    .buttonStyle(LiquidGlassButtonStyle())
-                    .disabled(store.isBusy || store.isStopped)
-                }
-                Spacer()
             }
+            Spacer(minLength: 8)
+            HStack(spacing: 0) {
+                choiceButton("Sửa", on: !skipped, tint: LiquidPalette.accentAmber) {
+                    if skipped { store.setFindingChoice(item: item, finding: f, fix: true) }
+                }
+                choiceButton("Bỏ qua", on: skipped, tint: LiquidPalette.textMuted(scheme)) {
+                    if !skipped { skippingFinding = f; skipReason = "" }
+                }
+            }
+            .background(Capsule().stroke(LiquidPalette.textMuted(scheme).opacity(0.3)))
+        }
+    }
+
+    private func choiceButton(_ title: String, on: Bool, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 11.5, weight: on ? .bold : .medium))
+                .padding(.horizontal, 10).padding(.vertical, 4)
+                .foregroundColor(on ? .white : LiquidPalette.textSecondary(scheme))
+                .background(Capsule().fill(on ? tint : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+    }
+
+    /// The ticket's real-model test plan: approved once, then every code round runs it (owner 02/12/2026).
+    @ViewBuilder
+    private func testPlanSection(item: ImprovementItem) -> some View {
+        if let p = store.testPlan(itemId: item.id) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.seal.fill").foregroundColor(LiquidPalette.accentEmerald)
+                Text("Kế hoạch test: \(p.line)").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme)).lineLimit(2)
+                Spacer()
+                Button("Đổi") { store.withdrawTestPlan(item: item) }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                    .disabled(store.round.running)
+                    .help("Bỏ kế hoạch này rồi duyệt kế hoạch mới")
+            }
+        } else {
+            let spec = store.expectationSpec(itemId: item.id)
+            let expectCount = spec?.activeTests.count ?? 0
+            let suites = store.round.suites.filter { !$0.id.hasPrefix("lab-expect") }
+            let picked = testSuitesPick[item.id] ?? Set(store.defaultTestSuites(item: item))
+            let expect = testExpectPick[item.id] ?? (expectCount > 0)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("KẾ HOẠCH TEST BẰNG MODEL THẬT · duyệt 1 lần, mỗi vòng code tự chạy (sau PHPUnit, trước review)")
+                    .font(.system(size: 10.5, weight: .semibold)).tracking(0.5).foregroundColor(LiquidPalette.accentAmber)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), alignment: .leading)], alignment: .leading, spacing: 4) {
+                    ForEach(suites, id: \.id) { su in
+                        Toggle(isOn: Binding(get: { picked.contains(su.id) }, set: { on in
+                            var x = picked
+                            if on { x.insert(su.id) } else { x.remove(su.id) }
+                            testSuitesPick[item.id] = x
+                        })) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(su.id).font(.system(size: 12, weight: .semibold))
+                                Text("\(su.taskIds.count) ca · \(store.round.costLines[su.id] ?? "")").font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                }
+                if expectCount > 0 {
+                    Toggle(isOn: Binding(get: { expect }, set: { testExpectPick[item.id] = $0 })) {
+                        Text("Kỳ vọng trên tin nhắn thật (\(expectCount) tin, có người chấm)").font(.system(size: 12, weight: .semibold))
+                    }
+                    .toggleStyle(.checkbox)
+                }
+                HStack(spacing: 8) {
+                    Text("Soul trả lời bằng").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    Picker("", selection: $testSoulModel) { ForEach(store.soulModelOptions, id: \.id) { Text($0.label).tag($0.id) } }
+                        .labelsHidden().frame(width: 180)
+                    if expect {
+                        Text("người chấm").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        Picker("", selection: $testJudgeModel) { ForEach(store.soulModelOptions, id: \.id) { Text($0.label).tag($0.id) } }
+                            .labelsHidden().frame(width: 180)
+                    }
+                    Spacer()
+                    Button {
+                        store.approveTestPlan(item: item, plan: TicketTestPlan(suites: suites.map(\.id).filter { picked.contains($0) }, expectations: expect,
+                                                                               soulModel: testSoulModel, judgeModel: testJudgeModel))
+                    } label: { Label("Duyệt kế hoạch test", systemImage: "checkmark.seal") }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
+                        .disabled(testSoulModel.isEmpty || (picked.isEmpty && !expect) || (expect && testJudgeModel == testSoulModel) || store.round.running)
+                }
+                Text("Duyệt xong: lab đo bản trước sửa trên main một lần; mỗi vòng code sau đó tự đo bản sau sửa rồi mới review. Chi phí hiện ở ticket.")
+                    .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .liquidGlassCard(cornerRadius: 10, highlighted: true)
+            .onAppear {
+                let ids = Set(store.soulModelOptions.map(\.id))
+                if testSoulModel.isEmpty || !ids.contains(testSoulModel) {
+                    testSoulModel = store.rememberedModel("test.soul").flatMap { ids.contains($0) ? $0 : nil } ?? store.soulModelOptions.first?.id ?? ""
+                }
+                if let j = store.rememberedModel("test.judge"), ids.contains(j) { testJudgeModel = j }
+                if testJudgeModel == testSoulModel { testJudgeModel = store.soulModelOptions.first { $0.id != testSoulModel }?.id ?? testJudgeModel }
+            }
+            .onChange(of: testSoulModel) { store.rememberModel("test.soul", $0) }
+            .onChange(of: testJudgeModel) { store.rememberModel("test.judge", $0) }
+        }
+    }
+
+    /// «Test vòng 2: PHPUnit 472/472 · base-suite-v1 18/20 (trước 17/20) · kỳ vọng 3/3» for the code of the current round.
+    @ViewBuilder
+    private func roundTestSummary(item: ImprovementItem) -> some View {
+        let commit = WorkerReports.all(db: store.db, itemId: item.id).last { $0.subRound == item.subRound }?.commit
+            ?? item.worktreePath.flatMap { GitInspector.headCommit(repoPath: $0) }
+        let lines = store.roundTestLines(item: item, commit: commit)
+        HStack(alignment: .top, spacing: 8) {
+            Text("TEST \(item.codeRoundLabel.uppercased())").font(.system(size: 10.5, weight: .heavy)).foregroundColor(LiquidPalette.textMuted(scheme))
+                .padding(.top, 2)
+            if lines.isEmpty {
+                Text(store.testPlan(itemId: item.id) == nil ? "Chưa test bằng model thật: duyệt kế hoạch test bên dưới." : "Chưa có kết quả test cho bản này.")
+                    .font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber)
+            } else {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                        HStack(spacing: 5) {
+                            Image(systemName: l.ok == true ? "checkmark.circle.fill" : (l.ok == false ? "xmark.circle.fill" : "minus.circle"))
+                                .font(.system(size: 11))
+                                .foregroundColor(l.ok == true ? LiquidPalette.accentEmerald : (l.ok == false ? LiquidPalette.accentCoral : LiquidPalette.textMuted(scheme)))
+                            Text(l.text).font(.system(size: 12)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                        }
+                    }
+                }
+            }
+            Spacer()
         }
     }
 
@@ -919,14 +1454,14 @@ struct ImprovementHubView: View {
     }
 
     private var inlineCodeModelPickers: some View {
-        ModelPickerRow(provider: $codeProvider, model: $codeModel, effort: $codeEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100)
+        ModelPickerRow(provider: $codeProvider, model: $codeModel, effort: $codeEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100, remember: "ticket.code")
     }
 
     private func reworkFeedbackSheet(item: ImprovementItem) -> some View {
         ZStack {
             LiquidCanvasBackground()
             VStack(alignment: .leading, spacing: 14) {
-                Text("Review → Vòng nhỏ \(item.cycleNumber).\(item.subRound + 1) (Code lại)")
+                Text("Review → Vòng \(item.subRound + 2) (code lại)")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundColor(LiquidPalette.textPrimary(scheme))
                 Text("Nhập góp ý review cụ thể và chọn model nếu muốn đổi. Worker sẽ sửa tiếp trong đúng worktree hiện tại rồi đo kiểm lại.")
@@ -946,7 +1481,7 @@ struct ImprovementHubView: View {
                 HStack {
                     Spacer()
                     Button("Huỷ") { showReworkSheet = false }.buttonStyle(LiquidGlassButtonStyle())
-                    Button("Chạy Vòng nhỏ \(item.cycleNumber).\(item.subRound + 1)") {
+                    Button("Chạy vòng \(item.subRound + 2)") {
                         if let plan = try? store.db.latestPlan(itemId: item.id) {
                             store.reworkItemAsync(
                                 item: item,

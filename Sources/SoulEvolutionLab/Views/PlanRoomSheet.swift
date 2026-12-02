@@ -42,13 +42,13 @@ struct PlanRoomSheet: View {
                     Text("MODEL THEO VAI (MẶC ĐỊNH TỪ CÀI ĐẶT)").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                     HStack(alignment: .top) {
                         Text("Đề xuất / Tổng hợp:").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).frame(width: 140, alignment: .leading).padding(.top, 3)
-                        ModelPickerRow(provider: $proposerProvider, model: $proposerModel, effort: $proposerEffort, providerWidth: 105, modelWidth: nil, effortWidth: 105)
+                        ModelPickerRow(provider: $proposerProvider, model: $proposerModel, effort: $proposerEffort, providerWidth: 105, modelWidth: nil, effortWidth: 105, remember: "plan.proposer")
                     }
 
                     if mode == .threeRound {
                         HStack(alignment: .top) {
                             Text("Phản biện (vòng 2):").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).frame(width: 140, alignment: .leading).padding(.top, 3)
-                            ModelPickerRow(provider: $criticProvider, model: $criticModel, effort: $criticEffort, providerWidth: 105, modelWidth: nil, effortWidth: 105)
+                            ModelPickerRow(provider: $criticProvider, model: $criticModel, effort: $criticEffort, providerWidth: 105, modelWidth: nil, effortWidth: 105, remember: "plan.critic")
                         }
                     }
                 }

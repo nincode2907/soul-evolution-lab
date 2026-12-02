@@ -14,6 +14,9 @@ struct ModelPickerRow: View {
     var modelWidth: CGFloat? = 220
     var effortWidth: CGFloat = 92
     var onVerified: (() -> Void)?
+    /// Where this picker is (e.g. «worktree»): the last choice made here comes back next time, over the parent's default.
+    var remember: String? = nil
+    @State private var restored = false
 
     private var options: [ModelOption] { store.models(for: provider) }
 
@@ -66,12 +69,28 @@ struct ModelPickerRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .onChange(of: provider) { _ in fixModel() }
+        .onChange(of: provider) { _ in fixModel(); save() }
+        .onChange(of: model) { _ in save() }
+        .onChange(of: effort?.wrappedValue) { _ in save() }
         .task {
-            // After the parent's onAppear has set provider and model together, repair a model saved for another provider.
+            // After the parent's onAppear has set its default: bring back the last choice made here, then repair a model
+            // saved for another provider.
             await Task.yield()
+            if let key = remember, let c = store.rememberedChoice(key) {
+                provider = c.provider
+                model = c.model
+                if let e = c.effort { effort?.wrappedValue = e }
+            }
             fixModel()
+            restored = true
+            save()
         }
+    }
+
+    /// Saved only after the last choice was restored, so the parent's default never overwrites it.
+    private func save() {
+        guard restored, let key = remember else { return }
+        store.rememberChoice(key, provider: provider, model: model, effort: effort?.wrappedValue)
     }
 
     private var checkButton: some View {

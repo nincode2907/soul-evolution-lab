@@ -101,7 +101,7 @@ extension ImprovementEngine {
         let reviews = (try? db.listReviews(itemId: item.id)) ?? []
         let heldOut = config.heldOutSuites.filter { name in comps.contains { $0.suite == name && $0.before != nil && $0.after != nil } }
         var waivers: [String: String] = [:]
-        for id in ["verify", "fresh", "own_suite", "regression", "tests", "ratchet", "review", "guard_prompt_size", "guard_held_out", "guard_criteria_party"] {
+        for id in ["verify", "fresh", "own_suite", "regression", "tests", "ratchet", "review", "expect", "guard_prompt_size", "guard_held_out", "guard_criteria_party"] {
             if let r = ledger.waiver(itemId: item.id, checkId: id) { waivers[id] = r }
         }
         return GateContext(
@@ -111,8 +111,29 @@ extension ImprovementEngine {
             ratchet: ledger.latestEvidence(itemId: item.id, type: "ratchet"), reviews: reviews, findings: ledger.findings(itemId: item.id),
             leadRemeasure: ledger.latestEvidence(itemId: item.id, type: "lead_remeasure"), agentClaim: ledger.latestEvidence(itemId: item.id, type: "agent_claim"),
             promptSize: ledger.latestEvidence(itemId: item.id, type: "prompt_size"), criteriaAck: ledger.latestEvidence(itemId: item.id, type: "criteria_ack"),
-            diffTouchesEval: diffTouchesEval, waivers: waivers, heldOutMeasured: heldOut
+            diffTouchesEval: diffTouchesEval, waivers: waivers, heldOutMeasured: heldOut,
+            expectation: expectationGate(item: item, head: head)
         )
+    }
+
+    /// The latest «after» run of the ticket's expectation suite, judged: how many messages met the expectations of the issues
+    /// still in the ticket, and which issues are not met yet.
+    func expectationGate(item: ImprovementItem, head: String?) -> ExpectationGateInput? {
+        guard let spec = Expectations.spec(db: db, itemId: item.id) else { return nil }
+        let tests = spec.activeTests
+        let suite = Expectations.suiteId(itemId: item.id)
+        let after = ((try? db.listMeasurements(itemId: item.id)) ?? []).filter { $0.suite == suite && $0.phase == "after" }.max { $0.recordedAt < $1.recordedAt }
+        guard let run = after else { return ExpectationGateInput(total: tests.count, passed: 0, judged: 0, commit: nil, worktreeHead: head) }
+        let v = Expectations.verdicts(run: run, spec: spec)
+        let marks = tests.map { Expectations.meets($0, spec: spec, verdict: v[Expectations.taskId($0)]) }
+        let byIssue = Dictionary(uniqueKeysWithValues: Expectations.issueResults(spec: spec, verdicts: v).map { ($0.number, $0) })
+        let several = spec.issues.count > 1
+        let unmet: [String] = spec.numberedIssues.compactMap { n in
+            guard n.issue.active, !n.issue.expectations.isEmpty, let r = byIssue[n.number], r.total > 0, r.passed < r.total else { return nil }
+            return (several ? "V\(n.number) \(n.issue.title)" : "kỳ vọng") + ": \(r.passed)/\(r.total) tin đạt"
+        }
+        return ExpectationGateInput(total: tests.count, passed: marks.filter { $0 == true }.count, judged: marks.filter { $0 != nil }.count,
+                                    commit: run.commit, worktreeHead: head, unmetIssues: unmet)
     }
 
     public func gateReport(project: Project, item: ImprovementItem) -> GateReport {
@@ -123,7 +144,7 @@ extension ImprovementEngine {
 
     public func planMeasurement(
         project: Project, item: ImprovementItem, phase: String, requests: [SuiteRequest], allowUnknownOwnerActivity: Bool = false,
-        soulModel: String? = nil
+        soulModel: String? = nil, judgeModel: String? = nil
     ) throws -> (plan: MeasurementPlan, spend: MeasurementSpend, commands: [String]) {
         let config = roundConfig(for: project)
         let suites = suiteRegistry(for: project)
@@ -133,7 +154,7 @@ extension ImprovementEngine {
         let plan = try MeasurementPlanner.makePlan(
             project: project, item: item, phase: phase, commit: commit, requests: requests, suites: suites,
             ownerIdleSeconds: config.ownerIdleMinutes * 60, stored: storedSuiteCosts(for: project), allowUnknownOwnerActivity: allowUnknownOwnerActivity,
-            soulModel: soulModel
+            soulModel: soulModel, judgeModel: judgeModel
         )
         let ledger = RoundLedger(db: db)
         let spend = MeasurementPlanner.spend(plan: plan, ledger: ledger)
@@ -313,7 +334,8 @@ extension ImprovementEngine {
         let diff = try GitInspector.diffSummary(worktreePath: wt, baseRef: item.baseCommit ?? project.defaultBranch)
         let diffFile = try ReviewAdapter.writeDiffFile(worktreePath: wt, patch: diff.patch, itemId: item.id, subRound: item.subRound)
         let comps = comparisons(item: item, project: project)
-        let instruction = Self.reviewInstruction(card: card, patch: "", comparisons: comps, diffFile: diffFile, diffBytes: diff.patch.utf8.count)
+        let instruction = Self.reviewInstruction(card: card, patch: "", comparisons: comps, diffFile: diffFile, diffBytes: diff.patch.utf8.count,
+                                                 testEvidence: testEvidenceText(item: item, head: GitInspector.headCommit(repoPath: wt)))
         let built = try BriefBuilder.buildAndWritePacket(paths: paths, project: project, item: item, role: .review, evidence: try db.listEvidence(itemId: item.id), previousPlanText: plan?.cardText, extraInstruction: instruction)
         let commit = GitInspector.headCommit(repoPath: wt) ?? "-"
 
@@ -339,7 +361,33 @@ extension ImprovementEngine {
         }
         let review = try db.saveReview(projectId: project.id, itemId: item.id, subRound: item.subRound, provider: reviewerProvider.rawValue, model: reviewerModel, commit: commit, verdict: ReviewAdapter.verdict(text), text: text)
         let findings = ReviewAdapter.parseFindings(text, reviewId: review.id)
-        try RoundLedger(db: db).saveFindings(projectId: project.id, itemId: item.id, findings)
-        return (review, findings)
+        let ledger = RoundLedger(db: db)
+        try ledger.saveFindings(projectId: project.id, itemId: item.id, findings)
+        // «NÊN: có thể bỏ qua» starts as left aside, with the reviewer's word as the reason; the owner can bring it back («Sửa»).
+        for f in findings where f.skippable {
+            try? ledger.setDisposition(projectId: project.id, itemId: item.id, findingId: f.id, .rejected, reason: "Người review khuyên có thể bỏ qua.")
+        }
+        return (review, ledger.findings(itemId: item.id).filter { $0.reviewId == review.id })
+    }
+
+    /// What the lab measured on the worktree, for the reviewer: the PHPUnit run and the expectation re-test, with their commit.
+    func testEvidenceText(item: ImprovementItem, head: String?) -> String {
+        var lines: [String] = []
+        let ledger = RoundLedger(db: db)
+        if let t = ledger.latestEvidence(itemId: item.id, type: "tests") {
+            let stale = head.map { !GateEvaluator.sameCommit(t.commit, $0) } ?? false
+            lines.append("- PHPUnit ở \(t.commit)\(stale ? " (mã đã đổi sau lần chạy này)" : ""): \(t.summary)")
+            lines += t.details.prefix(8).map { "  - \($0)" }
+        } else {
+            lines.append("- PHPUnit: chưa chạy trên worktree.")
+        }
+        if let e = expectationGate(item: item, head: head), e.total > 0 {
+            if e.commit == nil {
+                lines.append("- Kỳ vọng trên tin nhắn thật: chưa test bản sau sửa (\(e.total) tin).")
+            } else {
+                lines.append("- Kỳ vọng trên tin nhắn thật ở \(e.commit ?? "-"): \(e.passed)/\(e.total) tin đạt\(e.unmetIssues.isEmpty ? "" : "; chưa đạt: " + e.unmetIssues.joined(separator: "; ")).")
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 }

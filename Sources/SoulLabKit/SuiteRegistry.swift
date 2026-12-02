@@ -95,13 +95,14 @@ public enum SuiteRegistry {
 
     /// The full argument list of one script call for one chunk (without the script path and without the code flag).
     /// `model`: the model Soul answers with in this run (`--model=`, every script takes it); nil = the one in the project's `.env`.
-    public static func chunkArguments(suite: SuiteInfo, taskIds: [String], allTaskCount: Int, repeatCount: Int, model: String? = nil) -> (args: [String], env: [String: String], minutes: Int) {
+    public static func chunkArguments(suite: SuiteInfo, taskIds: [String], allTaskCount: Int, repeatCount: Int, model: String? = nil, judgeModel: String? = nil) -> (args: [String], env: [String: String], minutes: Int) {
         var args: [String] = []
         if let model, !model.isEmpty { args.append("--model=\(model)") }
         if let f = suite.suiteFlag { args.append(f) }
         if taskIds.count < suite.taskCount { args.append("--only=\(taskIds.joined(separator: ","))") }
         if repeatCount > 1 { args.append("--repeat=\(repeatCount)") }
-        args.append("--judge=off")
+        // The judge (a model other than Soul's) only scores rubric items, never the pass/fail; on only when asked for.
+        if let judgeModel, !judgeModel.isEmpty { args += ["--judge=on", "--judge-model=\(judgeModel)"] } else { args.append("--judge=off") }
         let limits = suite.script.limits(taskCount: taskIds.count, repeatCount: repeatCount)
         args += limits.flags
         return (args, limits.env, limits.minutes)

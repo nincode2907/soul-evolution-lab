@@ -361,7 +361,7 @@ struct MeasurementConfirmSheet: View {
                     }
                     .toggleStyle(.checkbox)
                     if summarize {
-                        ModelPickerRow(provider: $sumProvider, model: $sumModel, effort: $sumEffort, providerWidth: 96, modelWidth: 200, effortWidth: 96)
+                        ModelPickerRow(provider: $sumProvider, model: $sumModel, effort: $sumEffort, providerWidth: 96, modelWidth: 200, effortWidth: 96, remember: "round.summary")
                     }
                 }
                 .padding(10)
@@ -473,9 +473,15 @@ struct FindingsPanel: View {
                 }
             }
             .buttonStyle(LiquidGlassButtonStyle())
-            Text(isOpen || f.text.count < 220 ? f.text : String(f.text.prefix(220)) + "…")
-                .font(.system(size: 12)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
-            if f.text.count >= 220 {
+            MarkdownText(f.headline)
+                .font(.system(size: 13, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if f.skippable { Text("Người review: có thể bỏ qua").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme)) }
+            MarkdownText(f.displayText)
+                .font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
+                .lineLimit(isOpen ? nil : 3)
+                .fixedSize(horizontal: false, vertical: true)
+            if f.displayText.count >= 220 {
                 Button(isOpen ? "Thu gọn" : "Xem đủ") { withAnimation(.easeInOut(duration: 0.15)) { if isOpen { expanded.remove(f.id) } else { expanded.insert(f.id) } } }
                     .buttonStyle(.plain).font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentBlue)
             }

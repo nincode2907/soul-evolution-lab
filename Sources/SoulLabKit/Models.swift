@@ -159,9 +159,11 @@ public struct ImprovementItem: Codable, Identifiable, Equatable, Sendable {
     public var updatedAt: String
     public var closedAt: String?
 
-    public var cycleLabel: String {
-        subRound > 0 ? "Vòng \(cycleNumber).\(subRound)" : "Vòng \(cycleNumber)"
-    }
+    /// The lab's improvement batch («Đợt»), owner 02/12/2026; «Vòng» is a code → review round inside a ticket.
+    public var cycleLabel: String { "Đợt \(cycleNumber)" }
+
+    /// «Vòng 2»: the code → review round the ticket is at (1-based).
+    public var codeRoundLabel: String { "Vòng \(subRound + 1)" }
 
     public init(
         id: Int64,

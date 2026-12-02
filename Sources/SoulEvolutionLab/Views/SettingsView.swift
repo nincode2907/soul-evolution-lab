@@ -54,11 +54,6 @@ struct SettingsView: View {
                     )
 
                     HStack(spacing: 10) {
-                        Button("Lưu AI mặc định") {
-                            store.saveModelSettings()
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-
                         Button("Áp dụng cho vai Đề xuất & Code") {
                             store.applyDefaultAIToAllRoles()
                         }
@@ -109,15 +104,11 @@ struct SettingsView: View {
                     )
 
                     HStack(spacing: 10) {
-                        Button("Lưu cấu hình các vai") {
-                            store.saveModelSettings()
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-
                         Button("Quét lại danh sách model") {
                             store.refreshAll()
                         }
                         .buttonStyle(LiquidGlassButtonStyle())
+                        Text("Chọn xong là tự lưu.").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
                         Spacer()
                     }
                 }
@@ -208,26 +199,23 @@ struct SettingsView: View {
                         if store.dbSetupBusy { ProgressView().controlSize(.small) }
                         Spacer()
                     }
-
-                    Divider().overlay(Color.white.opacity(0.08))
-
-                    HStack(spacing: 14) {
-                        Text("Đủ dữ liệu để chạy vòng nhận xét khi có:").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
-                        Stepper("\(store.scanMinTurns) lượt chat", value: $store.scanMinTurns, in: 5...500, step: 5).font(.system(size: 12.5))
-                        Text("hoặc").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
-                        Stepper("\(store.scanMinIssues) lượt có vấn đề", value: $store.scanMinIssues, in: 1...100).font(.system(size: 12.5))
-                        Spacer()
-                    }
-                    .onChange(of: store.scanMinTurns) { _ in store.saveScanThresholds() }
-                    .onChange(of: store.scanMinIssues) { _ in store.saveScanThresholds() }
                 }
                 .padding(16)
                 .liquidGlassCard(cornerRadius: 15)
             }
-            .padding(.horizontal, 24)
+            .padding(.horizontal, 14)
             .padding(.bottom, 24)
         }
         .onAppear { store.diagnoseDB() }
+        // Every pick here is saved at once (owner 02/12/2026: a model set once stays set).
+        .onChange(of: modelSettingsKey) { _ in store.saveModelSettings(quiet: true) }
+    }
+
+    private var modelSettingsKey: String {
+        [store.defaultAIProvider.rawValue, store.defaultAIModel, store.defaultAIEffort.rawValue, store.defaultPlanMode.rawValue,
+         store.defaultProposerProvider.rawValue, store.defaultProposerModel, store.defaultProposerEffort.rawValue,
+         store.defaultCriticProvider.rawValue, store.defaultCriticModel, store.defaultCriticEffort.rawValue,
+         store.defaultWorkerProvider.rawValue, store.defaultWorkerModel, store.defaultWorkerEffort.rawValue].joined(separator: "|")
     }
 
     private func rolePickerRow(

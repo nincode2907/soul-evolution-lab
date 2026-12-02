@@ -9,7 +9,7 @@ public enum GateDriver: String, Codable, Sendable, CaseIterable {
 
     public var label: String {
         switch self {
-        case .round: return "vòng cải tiến"
+        case .round: return "đợt cải tiến"
         case .calendar: return "thời gian"
         case .ownerUse: return "sếp dùng thật"
         case .unclassified: return "chưa rõ"
@@ -113,7 +113,7 @@ public enum LevelTracking {
     /// points a round is worth, so any such number would be invented.
     public static func moverSummary(_ rows: [LevelGateRow]) -> String {
         func count(_ d: GateDriver) -> Int { rows.filter { $0.drivers.contains(d) }.count }
-        return "\(rows.count) cửa: \(count(.round)) cần vòng cải tiến, \(count(.calendar)) cần thời gian trôi qua, \(count(.ownerUse)) cần sếp dùng thật. Lab không ước lượng số vòng còn lại vì levels.md không ghi một vòng đáng bao nhiêu điểm."
+        return "\(rows.count) cửa: \(count(.round)) cần đợt cải tiến, \(count(.calendar)) cần thời gian trôi qua, \(count(.ownerUse)) cần sếp dùng thật. Lab không ước lượng số vòng còn lại vì levels.md không ghi một vòng đáng bao nhiêu điểm."
     }
 }
 

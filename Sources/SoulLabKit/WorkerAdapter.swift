@@ -27,6 +27,8 @@ public struct WorkerRunResult: Sendable {
     public let exitCode: Int32
     public let logPath: String
     public let limitSuspected: Bool
+    /// Tokens × the model's price (0 when the price is unknown).
+    public var costUSD: Double = 0
 }
 
 public enum WorkerAdapter {
@@ -246,7 +248,9 @@ public enum WorkerAdapter {
             // --ignore-user-config keeps the user's MCP servers, hooks and plugins out of lab runs (auth still loads).
             // Implement runs in the isolated worktree with workspace-write; NEVER --dangerously-bypass-approvals-and-sandbox.
             var args = ["--model", model, "--json", "--color", "never", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
-                        "--sandbox", role.isReadOnly ? "read-only" : "workspace-write"]
+                        "--sandbox", role.isReadOnly ? "read-only" : "workspace-write",
+                        // soul-core's AGENTS.md is ~38 KB: above Codex's 32 KB default it is cut and the run starts with an error.
+                        "-c", "project_doc_max_bytes=131072"]
             if let effort, !effort.isEmpty {
                 args += ["-c", "model_reasoning_effort=\"\(effort)\""]
             }
@@ -332,7 +336,8 @@ public enum WorkerAdapter {
             durationMs: out.durationMs,
             exitCode: out.exitCode,
             logPath: logURL.path,
-            limitSuspected: false
+            limitSuspected: false,
+            costUSD: cost ?? 0
         )
     }
 

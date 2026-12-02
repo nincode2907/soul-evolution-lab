@@ -66,12 +66,15 @@ public struct GateContext: Sendable {
     public var diffTouchesEval: Bool
     public var waivers: [String: String]
     public var heldOutMeasured: [String]
+    /// Ticket made from a review round with expectations: its latest judged re-test.
+    public var expectation: ExpectationGateInput?
 
     public init(
         item: ImprovementItem, config: RoundConfig, card: ResultCard? = nil, comparisons: [SuiteComparison] = [], ownSuites: [String] = [],
         worktreeHead: String? = nil, tests: EvidenceNote? = nil, knownFailures: KnownFailureList = KnownFailureList(), ratchet: EvidenceNote? = nil,
         reviews: [ReviewRecord] = [], findings: [ReviewFinding] = [], leadRemeasure: EvidenceNote? = nil, agentClaim: EvidenceNote? = nil,
-        promptSize: EvidenceNote? = nil, criteriaAck: EvidenceNote? = nil, diffTouchesEval: Bool = false, waivers: [String: String] = [:], heldOutMeasured: [String] = []
+        promptSize: EvidenceNote? = nil, criteriaAck: EvidenceNote? = nil, diffTouchesEval: Bool = false, waivers: [String: String] = [:], heldOutMeasured: [String] = [],
+        expectation: ExpectationGateInput? = nil
     ) {
         self.item = item
         self.config = config
@@ -91,13 +94,30 @@ public struct GateContext: Sendable {
         self.diffTouchesEval = diffTouchesEval
         self.waivers = waivers
         self.heldOutMeasured = heldOutMeasured
+        self.expectation = expectation
+    }
+}
+
+public struct ExpectationGateInput: Equatable, Sendable {
+    public let total: Int
+    public let passed: Int
+    public let judged: Int
+    /// Commit of the «after» run; nil when there is none.
+    public let commit: String?
+    public let worktreeHead: String?
+    /// Issues of the ticket not met yet, one line each («V2 Trích ký ức: 1/3 tin đạt»).
+    public let unmetIssues: [String]
+
+    public init(total: Int, passed: Int, judged: Int, commit: String?, worktreeHead: String?, unmetIssues: [String] = []) {
+        self.total = total; self.passed = passed; self.judged = judged; self.commit = commit; self.worktreeHead = worktreeHead
+        self.unmetIssues = unmetIssues
     }
 }
 
 public enum GateEvaluator {
     public static func evaluate(_ c: GateContext) -> GateReport {
         var checks: [GateCheck] = [
-            verify(c), freshness(c), ownSuite(c), regression(c), tests(c), ratchet(c), review(c),
+            verify(c), freshness(c), ownSuite(c), regression(c), tests(c), ratchet(c), review(c), expectations(c),
         ]
         checks.append(contentsOf: guards(c))
         checks.append(leadRemeasure(c))
@@ -116,7 +136,25 @@ public enum GateEvaluator {
         return GateReport(checks: checks)
     }
 
-    static func sameCommit(_ a: String?, _ b: String?) -> Bool {
+    /// Owner 02/12/2026: a ticket made from real chats is merged only when its messages, sent again, meet the expectations
+    /// (or the owner waives it with a reason). Tickets without expectations are not concerned.
+    static func expectations(_ c: GateContext) -> GateCheck {
+        let title = "Kỳ vọng trên tin nhắn thật"
+        guard let e = c.expectation, e.total > 0 else { return GateCheck(id: "expect", title: title, status: .off, detail: "ticket không có kỳ vọng") }
+        guard let commit = e.commit else { return GateCheck(id: "expect", title: title, status: .pending, detail: "Chưa test lại kỳ vọng trên worktree (\(e.total) tin nhắn).") }
+        if let head = e.worktreeHead, !sameCommit(commit, head) {
+            return GateCheck(id: "expect", title: title, status: .pending, detail: "Lần test ở \(commit), worktree nay ở \(head): test lại.")
+        }
+        if e.judged < e.total {
+            return GateCheck(id: "expect", title: title, status: .pending, detail: "Người chấm mới chấm \(e.judged)/\(e.total) tin nhắn.")
+        }
+        if e.passed == e.total { return GateCheck(id: "expect", title: title, status: .pass, detail: "\(e.passed)/\(e.total) tin nhắn đạt mọi kỳ vọng.") }
+        let which = e.unmetIssues.isEmpty ? "" : " Chưa đạt: " + e.unmetIssues.joined(separator: "; ") + "."
+        return GateCheck(id: "expect", title: title, status: .needsDecision,
+                         detail: "\(e.passed)/\(e.total) tin nhắn đạt mọi kỳ vọng.\(which) Sửa tiếp, tách vấn đề chưa đạt ra ticket sau, hoặc bỏ qua kèm lý do.")
+    }
+
+    public static func sameCommit(_ a: String?, _ b: String?) -> Bool {
         guard let a, let b, !a.isEmpty, !b.isEmpty, a != "-", b != "-" else { return false }
         return a.hasPrefix(b) || b.hasPrefix(a)
     }

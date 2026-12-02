@@ -126,7 +126,8 @@ public struct SetupStep: Identifiable, Equatable, Sendable {
 
 public enum SoulDBSetup {
     /// Columns of `conversation_turns` the account may read: everything except `context` (Q16, L7) and the hashes.
-    public static let turnColumns = "id, conversation_id, request_id, input, output, status, provider, model, error, elapsed_ms, created_at, finished_at"
+    /// `path` and `timings` (owner 02/12/2026) show which way Soul answered and how long each step took.
+    public static let turnColumns = "id, conversation_id, request_id, input, output, status, provider, model, error, elapsed_ms, created_at, finished_at, path, timings"
     public static let tables = ["model_usage", "tool_calls", "research_calls", "memory_candidates", "evolution_entries"]
 
     public static func dockerBinary() -> String? {

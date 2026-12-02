@@ -57,9 +57,25 @@ public enum ReviewAdapter {
             let severity = severityOf(String(body.prefix(240)))
             let location = locationOf(body)
             guard severity != .unknown || !location.isEmpty else { continue }
-            out.append(ReviewFinding(reviewId: reviewId, index: out.count + 1, severity: severity, location: location, text: String(body.prefix(4000))))
+            var f = ReviewFinding(reviewId: reviewId, index: out.count + 1, severity: severity, location: location, text: String(body.prefix(4000)))
+            f.gist = field("Ý CHÍNH", in: body)
+            let should = field("NÊN", in: body).lowercased()
+            f.skippable = should.contains("bỏ qua") && !should.hasPrefix("sửa")
+            out.append(f)
         }
         return out
+    }
+
+    /// «Ý CHÍNH: …» / «NÊN: …» of one finding (bold or not), the rest of that line.
+    static func field(_ name: String, in body: String) -> String {
+        for line in body.components(separatedBy: .newlines) {
+            let plain = line.replacingOccurrences(of: "*", with: "").trimmingCharacters(in: .whitespaces)
+            let stripped = plain.replacingOccurrences(of: #"^(\d{1,2}[.)]\s*)?(\[[^\]]*\]\s*)?[-•]?\s*"#, with: "", options: .regularExpression)
+            guard stripped.uppercased().hasPrefix(name.uppercased()) else { continue }
+            let rest = stripped.dropFirst(name.count).drop { $0 == ":" || $0 == " " || $0 == "—" || $0 == "-" }
+            return String(rest).trimmingCharacters(in: .whitespaces)
+        }
+        return ""
     }
 
     static func severityOf(_ head: String) -> ReviewFinding.Severity {

@@ -66,6 +66,85 @@ struct TicketAndWorktreeTests {
         #expect(rec.commentary == "Báo cáo")
     }
 
+    @Test("Review findings read cleanly (no list number, no «**Vừa** —» head, qualifier kept); the reviewer may read code with read-only commands")
+    func findingTextAndReviewBrief() {
+        let f = ReviewFinding(reviewId: 1, index: 3, severity: .medium, location: "tests/Feature/DailyAssistantTest.php:117",
+                              text: "3. **Vừa, chưa xác minh** — `tests/Feature/DailyAssistantTest.php:117` theo mốc trong kế hoạch.")
+        #expect(f.displayText == "_(chưa xác minh)_ `tests/Feature/DailyAssistantTest.php:117` theo mốc trong kế hoạch.")
+        let g = ReviewFinding(reviewId: 1, index: 1, severity: .medium, location: "", text: "1. **Vừa** — `a.php:4` thiếu test")
+        #expect(g.displayText == "`a.php:4` thiếu test")
+        let card = ResultCard(id: 1, projectId: "p", itemId: 1, diffStat: "1 file", patchPath: "", verifySummary: "php-lint: ĐẠT", verdict: "offer", reasons: "", createdAt: "")
+        let brief = ImprovementEngine.reviewInstruction(card: card, patch: "", comparisons: [], diffFile: ".lab-review.diff", diffBytes: 10)
+        #expect(brief.contains("CHỈ ĐỌC") && brief.contains("git diff") && !brief.contains("không chạy lệnh."))
+    }
+
+    @Test("Review in the new frame: «Ý CHÍNH» is the headline, «NÊN: có thể bỏ qua» marks it skippable; an old review still gets a gist")
+    func reviewGistAndAdvice() throws {
+        let text = """
+        1. [vừa] Ý CHÍNH: Câu xác nhận lỗi gõ dài hơn, làm hụt ngân sách prompt — rút còn nửa câu.
+           NÊN: sửa
+           Chi tiết: `app/Modules/Conversation/PromptComposer.php:474` thêm 2 câu.
+        2. **[nhẹ]** **Ý CHÍNH:** Tên biến test chưa rõ nghĩa.
+           **NÊN:** có thể bỏ qua
+           Chi tiết: `tests/Feature/TypoInterpretPromptTest.php:12`
+        PHÁN QUYẾT: revise
+        """
+        let f = ReviewAdapter.parseFindings(text, reviewId: 9)
+        #expect(f.count == 2)
+        #expect(f[0].headline == "Câu xác nhận lỗi gõ dài hơn, làm hụt ngân sách prompt — rút còn nửa câu." && !f[0].skippable)
+        #expect(f[0].location == "app/Modules/Conversation/PromptComposer.php:474" && f[0].severity == .medium)
+        #expect(f[1].skippable && f[1].severity == .minor && f[1].headline == "Tên biến test chưa rõ nghĩa.")
+        // Stored before the fields existed: decodes, and the headline comes from the text without file names.
+        let old = try JSONDecoder().decode(ReviewFinding.self, from: Data(#"{"reviewId":1,"index":2,"severity":"vừa","location":"x.php:476","text":"2. **Vừa** — `app/Modules/Conversation/ConversationService.php:476` theo mốc trong kế hoạch. Prompt dài hơn làm giảm ngân sách ngữ cảnh. Cần đo lại.","disposition":"open","reason":""}"#.utf8))
+        #expect(old.gist.isEmpty && !old.skippable)
+        #expect(old.headline == "Prompt dài hơn làm giảm ngân sách ngữ cảnh.")
+        let card = ResultCard(id: 1, projectId: "p", itemId: 1, diffStat: "1 file", patchPath: "", verifySummary: "php-lint: ĐẠT", verdict: "offer", reasons: "", createdAt: "")
+        let brief = ImprovementEngine.reviewInstruction(card: card, patch: "", comparisons: [], testEvidence: "- PHPUnit ở abc: Tests: 472, OK")
+        #expect(brief.contains("Ý CHÍNH:") && brief.contains("NÊN: sửa | có thể bỏ qua") && brief.contains("PHPUnit ở abc"))
+    }
+
+    @Test("A ticket's test plan: approved once, read back, withdrawn by a newer empty record")
+    func ticketTestPlan() throws {
+        let db = try LabDatabase(path: ":memory:")
+        try db.upsertProject(Project(id: "p", name: "P", repoPath: "/tmp/p"))
+        let t = try db.createItem(projectId: "p", title: "t", summary: "", kind: .fix)
+        #expect(TicketTestPlans.current(db: db, itemId: t.id) == nil)
+        let plan = TicketTestPlan(suites: ["base-suite-v1"], expectations: true, soulModel: "gpt-6-luna", judgeModel: "claude-sonnet-5-5")
+        try TicketTestPlans.save(db: db, projectId: "p", itemId: t.id, plan)
+        #expect(TicketTestPlans.current(db: db, itemId: t.id) == plan)
+        #expect(plan.line == "base-suite-v1 · kỳ vọng trên tin nhắn thật · Soul gpt-6-luna · chấm claude-sonnet-5-5")
+        try TicketTestPlans.save(db: db, projectId: "p", itemId: t.id, nil)
+        #expect(TicketTestPlans.current(db: db, itemId: t.id) == nil)
+        #expect(RoundConfig.soulCoreTestCommand.contains("--network none") && RoundConfig.soulCoreTestCommand.contains("APP_KEY"))
+    }
+
+    @Test("A worker that could not run git: the lab commits what it left (ignored files stay out); nothing left → nil")
+    func labCommitsForWorker() throws {
+        let box = Sandbox()
+        let repo = box.makeRepo()
+        box.git(repo, ["config", "user.name", "t"])
+        box.git(repo, ["config", "user.email", "t@t"])
+        try FileManager.default.createDirectory(atPath: repo + "/eval", withIntermediateDirectories: true)
+        try "eval/lab-expect-*.json\n".write(toFile: repo + "/.git/info/exclude", atomically: true, encoding: .utf8)
+        try "changed".write(toFile: repo + "/worker.txt", atomically: true, encoding: .utf8)
+        try "{}".write(toFile: repo + "/eval/lab-expect-item6.json", atomically: true, encoding: .utf8)
+        let before = GitInspector.refCommit(repoPath: repo, ref: "HEAD")
+        let c = try #require(try GitInspector.commitPending(worktreePath: repo, message: "Vòng 1.0: t\n\nMy Lab commit thay worker."))
+        #expect(c.files == 1 && GitInspector.refCommit(repoPath: repo, ref: "HEAD") != before)
+        let diff = try GitInspector.diffSummary(worktreePath: repo, baseRef: before ?? "HEAD~1")
+        #expect(diff.changedFiles == ["worker.txt"])
+        #expect(try GitInspector.commitPending(worktreePath: repo, message: "x") == nil)
+        #expect((WorktreeOps.diskBytes(path: repo) ?? 0) > 0)
+        #expect(WorktreeOps.sizeText(1_610_612_736) == "1.5 GB" && WorktreeOps.sizeText(52_428_800) == "50 MB")
+
+        let db = try LabDatabase(path: ":memory:")
+        try db.upsertProject(Project(id: "p", name: "P", repoPath: repo))
+        let ticket = try db.createItem(projectId: "p", title: "t", summary: "", kind: .fix)
+        WorkerReports.save(db: db, projectId: "p", itemId: ticket.id, WorkerReport(subRound: 0, by: "Claude · claude-sonnet-5-5", text: "Đã sửa 2 file"))
+        WorkerReports.save(db: db, projectId: "p", itemId: ticket.id, WorkerReport(subRound: 1, by: "Codex · gpt-6.1-terra", text: "Sửa theo review"))
+        #expect(WorkerReports.all(db: db, itemId: ticket.id).map(\.subRound) == [0, 1])
+    }
+
     @Test("Worktrees: merged and clean / merged with leftovers / open, read from a real git repo; removal rules")
     func worktreeStates() throws {
         let box = Sandbox()
@@ -87,6 +166,12 @@ struct TicketAndWorktreeTests {
         #expect(o.advice.contains("1 commit chưa vào main") && o.advice.contains("1 file chưa commit"))
         #expect(WorktreeOps.facts(repoPath: repo, defaultBranch: "main", state: o).contains("open work"))
         #expect(WorktreeOps.advice(from: "…\nKHUYÊN: xoá worktree, giữ nhánh") == "KHUYÊN: xoá worktree, giữ nhánh")
+        // «Xem tình trạng» advises what to do next; its «LỆNH LÀM TIẾP» prefills «Làm tiếp» (empty or placeholder → nothing).
+        let prompt = WorktreeOps.reviewPrompt(facts: "FACTS")
+        #expect(prompt.contains("FACTS") && prompt.contains("KHUYÊN: làm tiếp") && prompt.contains("LỆNH LÀM TIẾP"))
+        #expect(WorktreeOps.nextInstruction(from: "…\nKHUYÊN: làm tiếp\nLỆNH LÀM TIẾP: viết test cho parser rồi sửa lỗi ngày") == "viết test cho parser rồi sửa lỗi ngày")
+        #expect(WorktreeOps.nextInstruction(from: "KHUYÊN: xoá\nLỆNH LÀM TIẾP:") == nil)
+        #expect(WorktreeOps.nextInstruction(from: "LỆNH LÀM TIẾP: <một câu lệnh>") == nil)
 
         // Uncommitted files need the owner's explicit «bỏ»; the main worktree is never removed.
         #expect(throws: LabDBError.self) { try WorktreeOps.remove(repoPath: repo, state: o, discardChanges: false, deleteBranch: false, forceBranch: false) }

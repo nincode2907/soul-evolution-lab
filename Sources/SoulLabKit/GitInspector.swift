@@ -179,6 +179,22 @@ public enum GitInspector {
         return headOut.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Commits what a worker left uncommitted in its worktree (owner 02/12/2026: a headless worker may not be allowed to run git,
+    /// so the lab commits for it). Files git ignores (the temporary `eval/lab-expect-*` suites) stay out. Nil when nothing was left.
+    public static func commitPending(worktreePath: String, message: String) throws -> (commit: String, files: Int)? {
+        guard let git = gitBinary() else { throw GitError.binaryNotFound }
+        let st = try ProcessRunner.run(executable: git, arguments: ["-C", worktreePath, "status", "--porcelain"], timeoutSeconds: 15)
+        let files = st.stdout.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard !files.isEmpty else { return nil }
+        let add = try ProcessRunner.run(executable: git, arguments: ["-C", worktreePath, "add", "-A"], timeoutSeconds: 30)
+        guard add.exitCode == 0 else { throw GitError.commandFailed(add.stderr.isEmpty ? add.stdout : add.stderr) }
+        let commit = try ProcessRunner.run(executable: git, arguments: ["-C", worktreePath, "commit"] + mergeMessageArguments(message),
+                                           extraEnv: ownerGitConfigEnv(), timeoutSeconds: 120)
+        guard commit.exitCode == 0 else { throw GitError.commandFailed((commit.stderr.isEmpty ? commit.stdout : commit.stderr).trimmingCharacters(in: .whitespacesAndNewlines)) }
+        let head = try ProcessRunner.run(executable: git, arguments: ["-C", worktreePath, "rev-parse", "--short", "HEAD"], timeoutSeconds: 10)
+        return (head.stdout.trimmingCharacters(in: .whitespacesAndNewlines), files.count)
+    }
+
     static func ownerGitConfigEnv() -> [String: String] {
         let cfg = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gitconfig").path
         return FileManager.default.fileExists(atPath: cfg) ? ["GIT_CONFIG_GLOBAL": cfg] : [:]

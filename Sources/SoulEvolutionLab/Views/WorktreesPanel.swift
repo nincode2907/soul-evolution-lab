@@ -1,16 +1,15 @@
 import SoulLabKit
 import SwiftUI
 
-/// Worktrees of the project: whether each is finished and what is left to decide, with a model (top right) that can report on
-/// one, continue it as a ticket, or report before a deletion the owner decides.
+/// Worktrees of the project: whether each is finished, its disk space, and what is left to decide. The model (top right) analyses
+/// one and advises what to do («Xem tình trạng», no ticket), or finishes it («Làm tiếp», reported in its ticket). Deleting only
+/// needs the owner's confirmation.
 struct WorktreesPanel: View {
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
     @State private var provider: WorkerProvider = .claude
     @State private var model = "claude-sonnet-5-5"
     @State private var effort: WorkerEffort = .medium
-    @State private var continuing: WorktreeState?
-    @State private var instruction = ""
     @State private var openReports: Set<String> = []
 
     var body: some View {
@@ -20,11 +19,15 @@ struct WorktreesPanel: View {
                     Text("WORKTREE (\(store.worktreeStates.count))")
                         .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                     Text(summaryLine).font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    if !store.worktreeSizes.isEmpty {
+                        let total = store.worktreeStates.compactMap { store.worktreeSizes[$0.path] }.reduce(0, +)
+                        Text("Tổng dung lượng: \(WorktreeOps.sizeText(total))").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    }
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("Model xử lý worktree").font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme))
-                    ModelPickerRow(provider: $provider, model: $model, effort: $effort, providerWidth: 92, modelWidth: 170, effortWidth: 92)
+                    ModelPickerRow(provider: $provider, model: $model, effort: $effort, providerWidth: 92, modelWidth: 170, effortWidth: 92, remember: "worktree")
                 }
             }
             if store.worktreeStates.isEmpty {
@@ -38,7 +41,6 @@ struct WorktreesPanel: View {
             effort = store.defaultAIEffort
             store.reloadWorktrees()
         }
-        .sheet(item: $continuing) { wt in continueSheet(wt) }
         .sheet(item: Binding(get: { store.pendingWorktreeDelete }, set: { if $0 == nil { store.pendingWorktreeDelete = nil } })) { wt in
             WorktreeDeleteSheet(state: wt, report: store.worktreeReports[wt.path])
                 .environmentObject(store)
@@ -78,6 +80,8 @@ struct WorktreesPanel: View {
                             LiquidPill(text: "sau main \(wt.behind)")
                         }
                         if let id = wt.itemId { LiquidPill(text: "ticket #\(id)", tint: LiquidPalette.accentBlue) }
+                        LiquidPill(text: store.worktreeSizes[wt.path].map { WorktreeOps.sizeText($0) } ?? "đang đo dung lượng…", dotColor: LiquidPalette.textMuted(scheme))
+                            .help("Dung lượng thư mục trên ổ đĩa")
                     }
                     Text(wt.advice).font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
                     Text("\(wt.path) · \(wt.lastCommitDate.map { WorktreeState.ageText($0) } ?? "?") · \(wt.lastCommitSubject)")
@@ -86,29 +90,42 @@ struct WorktreesPanel: View {
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 if !wt.isMain {
-                    Button("Xem tình trạng") { store.reviewWorktree(wt, purpose: .status, provider: provider, model: model, effort: provider == .agy ? nil : effort) }
+                    Button("Xem tình trạng") { store.reviewWorktree(wt, provider: provider, model: model, effort: provider == .agy ? nil : effort) }
                         .buttonStyle(LiquidGlassButtonStyle())
                         .disabled(busy || store.isStopped)
-                    Button("Làm tiếp") { instruction = ""; continuing = wt }
+                        .help("\(provider.displayName) · \(model) đọc worktree (chỉ đọc), phân tích và khuyên nên làm gì")
+                    Button("Làm tiếp") { store.continueWorktree(wt, provider: provider, model: model, effort: effort) }
                         .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                         .disabled(busy || store.isBusy || store.isStopped)
+                        .help("\(provider.displayName) · \(model) tự đọc worktree, làm nốt phần dở rồi báo cáo trong ticket\(wt.itemId.map { " #\($0)" } ?? ""); xong thì review độc lập tự chạy")
                     Button {
-                        store.reviewWorktree(wt, purpose: .delete, provider: provider, model: model, effort: provider == .agy ? nil : effort)
+                        store.pendingWorktreeDelete = wt
                     } label: {
                         Image(systemName: "trash")
                     }
                     .buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentCoral))
-                    .disabled(busy || store.isStopped)
-                    .help("Model đọc worktree và báo xoá thì mất gì, rồi sếp quyết")
+                    .disabled(busy)
+                    .help("Xoá worktree (hỏi xác nhận trước)")
                 }
                 Button("VS Code") { GitInspector.openInVSCode(path: wt.path) }.buttonStyle(LiquidGlassButtonStyle())
                 Button("Terminal") { GitInspector.openInTerminal(path: wt.path) }.buttonStyle(LiquidGlassButtonStyle())
             }
-            if let report, !report.forDelete {
-                Button(openReports.contains(wt.path) ? "Ẩn nhận xét của \(report.model)" : "Xem nhận xét của \(report.model)") {
-                    if openReports.contains(wt.path) { openReports.remove(wt.path) } else { openReports.insert(wt.path) }
+            if let report {
+                HStack(spacing: 8) {
+                    if let advice = report.advice {
+                        Text(advice).font(.system(size: 12, weight: .bold)).foregroundColor(adviceColor(advice))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(adviceColor(advice).opacity(0.15)))
+                    }
+                    if report.costUSD > 0 || !report.at.isEmpty {
+                        Text([report.at.isEmpty ? nil : StateTimelineView.timeText(report.at), report.costUSD > 0 ? report.costUSD.usdText : nil].compactMap { $0 }.joined(separator: " · "))
+                            .font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    }
+                    Button(openReports.contains(wt.path) ? "Ẩn phân tích của \(report.model)" : "Xem phân tích của \(report.model)") {
+                        if openReports.contains(wt.path) { openReports.remove(wt.path) } else { openReports.insert(wt.path) }
+                    }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
                 }
-                .buttonStyle(.plain).font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
                 if openReports.contains(wt.path) {
                     MarkdownDocument(report.text, baseSize: 12.5)
                         .padding(10)
@@ -119,40 +136,20 @@ struct WorktreesPanel: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 11)
-        .onChange(of: report?.text) { _ in if report?.forDelete == false { openReports.insert(wt.path) } }
+        .onChange(of: report?.text) { _ in if report != nil { openReports.insert(wt.path) } }
     }
 
-    private func continueSheet(_ wt: WorktreeState) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Làm tiếp \(wt.branch)").font(.system(size: 19, weight: .bold))
-            Text(wt.advice).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
-            Text("Lab tạo (hoặc dùng lại) ticket «Worktree \(wt.branch)», lấy lệnh dưới đây làm kế hoạch đã duyệt, rồi \(provider.displayName) · \(model) code tiếp ngay trong worktree này. Xong thì đi qua thẻ kết quả, review và Merge có cổng kiểm như mọi ticket. Discard ticket không xoá worktree này.")
-                .font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
-            TextEditor(text: $instruction)
-                .font(.system(size: 13))
-                .frame(minHeight: 140)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .liquidGlassCard(cornerRadius: 10)
-            HStack {
-                Spacer()
-                Button("Huỷ") { continuing = nil }.buttonStyle(LiquidGlassButtonStyle())
-                Button("Giao \(provider.displayName) làm tiếp") {
-                    store.continueWorktree(wt, instruction: instruction.trimmingCharacters(in: .whitespacesAndNewlines), provider: provider, model: model, effort: effort)
-                    continuing = nil
-                }
-                .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                .disabled(instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-        }
-        .padding(22)
-        .frame(width: 620)
-        .environmentObject(store)
-        .preferredColorScheme(store.preferredScheme)
+    private func adviceColor(_ advice: String) -> Color {
+        let a = advice.lowercased()
+        if a.contains("giữ lại") || a.contains("làm tiếp") { return LiquidPalette.accentBlue }
+        if a.contains("gộp") { return LiquidPalette.accentEmerald }
+        if a.contains("xoá") || a.contains("xóa") { return LiquidPalette.accentCoral }
+        return LiquidPalette.accentAmber
     }
+
 }
 
-/// The model has reported what deleting this worktree loses; the owner decides here.
+/// «Xoá» a worktree: the owner confirms. What is lost is stated from git; uncommitted files still need an explicit «bỏ».
 struct WorktreeDeleteSheet: View {
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
@@ -165,18 +162,9 @@ struct WorktreeDeleteSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Xoá worktree \(state.branch)?").font(.system(size: 19, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
             Text(state.advice).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
-            if let report {
-                HStack {
-                    Text("Nhận xét của \(report.model)").font(.system(size: 11, weight: .semibold)).foregroundColor(LiquidPalette.textMuted(scheme))
-                    Spacer()
-                    if let advice = report.advice {
-                        Text(advice).font(.system(size: 12, weight: .bold)).foregroundColor(LiquidPalette.accentAmber)
-                    }
-                }
-                ScrollView { MarkdownDocument(report.text, baseSize: 12.5) }
-                    .frame(maxHeight: 300)
-                    .padding(10)
-                    .liquidGlassCard(cornerRadius: 10)
+            if let advice = report?.advice, let model = report?.model {
+                Text("Lần phân tích gần nhất (\(model)): \(advice)")
+                    .font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.accentAmber)
             }
             if !state.dirtyFiles.isEmpty {
                 Toggle(isOn: $discardChanges) {
@@ -202,7 +190,7 @@ struct WorktreeDeleteSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 680)
+        .frame(width: 560)
         .onAppear { deleteBranch = state.merged }
     }
 }

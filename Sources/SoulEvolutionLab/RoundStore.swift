@@ -40,6 +40,8 @@ final class RoundStore: ObservableObject {
     var lastItemId: Int64?
     /// Called after a measurement is stored: the lab then writes the report with `summaryChoice`.
     var onMeasured: (ImprovementItem, [BaseSuiteRun], (provider: WorkerProvider, model: String, effort: WorkerEffort?)?) -> Void = { _, _, _ in }
+    /// Called when a measurement ends, whatever the outcome, or its plan is dropped (temporary suites are removed then).
+    var onEnded: (ImprovementItem) -> Void = { _ in }
 
     private let engine: ImprovementEngine
     private let db: LabDatabase
@@ -87,11 +89,11 @@ final class RoundStore: ObservableObject {
     // MARK: Measurement
 
     /// Step 1: build the plan and show it. Starts nothing.
-    func prepare(project: Project, item: ImprovementItem, phase: String, requests: [SuiteRequest], allowUnknownOwner: Bool, soulModel: String? = nil) {
+    func prepare(project: Project, item: ImprovementItem, phase: String, requests: [SuiteRequest], allowUnknownOwner: Bool, soulModel: String? = nil, judgeModel: String? = nil) {
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let p = try engineRef.planMeasurement(project: project, item: item, phase: phase, requests: requests, allowUnknownOwnerActivity: allowUnknownOwner, soulModel: soulModel)
+                let p = try engineRef.planMeasurement(project: project, item: item, phase: phase, requests: requests, allowUnknownOwnerActivity: allowUnknownOwner, soulModel: soulModel, judgeModel: judgeModel)
                 let activity = OwnerFirst.evaluate(probe: MySQLOwnerActivityProbe(paths: engineRef.paths), requiredIdleSeconds: p.plan.ownerIdleSeconds)
                 await MainActor.run {
                     self.pending = PendingMeasurement(item: item, plan: p.plan, spend: p.spend, commands: p.commands, requests: requests, ownerActivity: activity)
@@ -102,30 +104,54 @@ final class RoundStore: ObservableObject {
         }
     }
 
-    func cancelPending() { pending = nil }
+    func cancelPending() {
+        if let p = pending { onEnded(p.item) }
+        pending = nil
+    }
 
     /// Step 2: the owner's confirmation. Only this method records the permit and runs the plan.
     func confirmAndRun(project: Project) {
         guard let p = pending, !running else { return }
         pending = nil
+        runPlan(project: project, item: p.item, plan: p.plan, summary: summaryChoice, completion: nil)
+    }
+
+    /// A ticket's test plan the owner approved once (owner 02/12/2026): planned and run at once, no confirmation sheet.
+    /// `completion(true)` when the measurement was stored.
+    func runApproved(project: Project, item: ImprovementItem, phase: String, requests: [SuiteRequest], soulModel: String?, judgeModel: String?,
+                     completion: @escaping (Bool) -> Void) {
+        guard !running else { report("Đang có lượt đo khác: test của #\(item.id) chờ lượt đó xong rồi chạy lại.", nil); completion(false); return }
+        let engineRef = engine
+        Task.detached(priority: .userInitiated) {
+            do {
+                let p = try engineRef.planMeasurement(project: project, item: item, phase: phase, requests: requests, allowUnknownOwnerActivity: false,
+                                                      soulModel: soulModel, judgeModel: judgeModel)
+                await MainActor.run { self.runPlan(project: project, item: item, plan: p.plan, summary: nil, completion: completion) }
+            } catch {
+                await MainActor.run { self.report(error.localizedDescription, nil); self.onEnded(item); completion(false) }
+            }
+        }
+    }
+
+    private func runPlan(project: Project, item: ImprovementItem, plan: MeasurementPlan,
+                         summary: (provider: WorkerProvider, model: String, effort: WorkerEffort?)?, completion: ((Bool) -> Void)?) {
         running = true
-        runningItemId = p.item.id
+        runningItemId = item.id
         progressText = "Bắt đầu: kiểm lượt chat gần nhất của sếp…"
         let engineRef = engine
-        let summary = summaryChoice
         // A gate re-test ticket shows where it is: Nháp → Đang đo → Đã đo (its own states; improvement tickets keep theirs).
-        let isGateTest = p.item.title.hasPrefix(LabStore.gateTestPrefix)
-        if isGateTest { try? engineRef.db.transitionItem(id: p.item.id, to: .measuring, actor: "engine", note: "Đang đo trên model thật (\(p.plan.soulModel ?? "model trong .env"))") }
+        let isGateTest = item.title.hasPrefix(LabStore.gateTestPrefix)
+        if isGateTest { try? engineRef.db.transitionItem(id: item.id, to: .measuring, actor: "engine", note: "Đang đo trên model thật (\(plan.soulModel ?? "model trong .env"))") }
         Task.detached(priority: .userInitiated) {
             do {
                 let runs = try engineRef.confirmAndRunMeasurement(
-                    project: project, item: p.item, plan: p.plan,
+                    project: project, item: item, plan: plan,
                     onProgress: { ev in Task { @MainActor in self.progress(ev) } },
                     onLogPathReady: { path in Task { @MainActor in self.onLogPath(path) } }
                 )
-                if p.plan.phase == "lead" { _ = try? engineRef.recordLeadRemeasure(project: project, item: p.item, runs: runs) }
+                if plan.phase == "lead" { _ = try? engineRef.recordLeadRemeasure(project: project, item: item, runs: runs) }
                 if isGateTest {
-                    try? engineRef.db.transitionItem(id: p.item.id, to: .resultReady, actor: "engine",
+                    try? engineRef.db.transitionItem(id: item.id, to: .resultReady, actor: "engine",
                                                      note: "Đã đo: " + runs.map { "\($0.suite) \($0.score)/\($0.total)" }.joined(separator: ", "))
                 }
                 await MainActor.run {
@@ -133,21 +159,25 @@ final class RoundStore: ObservableObject {
                     self.runningItemId = nil
                     self.waitUntil = nil
                     self.progressText = ""
-                    self.lastItemId = p.item.id
-                    self.report(nil, "Đo xong \(runs.count) bộ (\(runs.map { "\($0.suite) \($0.score)/\($0.total)" }.joined(separator: ", ")))\(summary == nil ? "." : ". Đang viết báo cáo tổng kết…")")
+                    self.lastItemId = item.id
+                    self.report(nil, "Đo xong #\(item.id) \(runs.count) bộ (\(runs.map { "\($0.suite) \($0.score)/\($0.total)" }.joined(separator: ", ")))\(summary == nil ? "." : ". Đang viết báo cáo tổng kết…")")
+                    self.onEnded(item)
                     self.onChange()
-                    self.onMeasured(p.item, runs, summary)
+                    self.onMeasured(item, runs, summary)
+                    completion?(true)
                 }
             } catch {
-                if isGateTest { try? engineRef.db.transitionItem(id: p.item.id, to: .failed, actor: "engine", note: error.localizedDescription) }
+                if isGateTest { try? engineRef.db.transitionItem(id: item.id, to: .failed, actor: "engine", note: error.localizedDescription) }
                 await MainActor.run {
                     self.running = false
                     self.runningItemId = nil
                     self.waitUntil = nil
                     self.progressText = ""
-                    self.lastItemId = p.item.id
+                    self.lastItemId = item.id
                     self.report(error.localizedDescription, nil)
+                    self.onEnded(item)
                     self.onChange()
+                    completion?(false)
                 }
             }
         }
@@ -257,7 +287,7 @@ final class RoundStore: ObservableObject {
     func config(project: Project) -> RoundConfig { engine.roundConfig(for: project) }
 
     func saveConfig(project: Project, _ c: RoundConfig) {
-        do { try c.save(db: db, projectId: project.id); report(nil, "Đã lưu cấu hình vòng cải tiến."); onChange() } catch { report(error.localizedDescription, nil) }
+        do { try c.save(db: db, projectId: project.id); report(nil, "Đã lưu cấu hình đợt cải tiến."); onChange() } catch { report(error.localizedDescription, nil) }
     }
 
     // MARK: Exports (text the owner or lead applies; the lab never writes soul-core files, Q23)

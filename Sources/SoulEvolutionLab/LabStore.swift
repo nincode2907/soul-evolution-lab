@@ -81,8 +81,11 @@ final class LabStore: ObservableObject {
     @Published var isStopped: Bool = false
     @Published var isBusy: Bool = false
     @Published var busyMessage: String = ""
-    @Published var bannerError: String? { didSet { if bannerError != oldValue { bannerItemId = nil } } }
-    @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerItemId = nil } } }
+    // A message that names a ticket («… #6 …») gets «Xem» (owner 02/12/2026: every message about a ticket can open it).
+    @Published var bannerError: String? { didSet { if bannerError != oldValue { bannerItemId = ticketId(in: bannerError) } } }
+    @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerItemId = ticketId(in: bannerSuccess) } } }
+    /// The tab «Xem» opens in the ticket.
+    @Published var focusTab: TicketTab?
 
     // Cost of the round (prices from codex-server models.json), the running call, the owner's pause, data-policy questions.
     @Published var priceBook: PriceBook = .empty
@@ -98,6 +101,7 @@ final class LabStore: ObservableObject {
     @Published var worktreeReports: [String: WorktreeReport] = [:]
     @Published var worktreeBusy: Set<String> = []
     @Published var pendingWorktreeDelete: WorktreeState?
+    @Published var worktreeSizes: [String: Int64] = [:]
 
     // Reports written after a measurement, by ticket, and the tickets whose report is being written.
     @Published var measureReports: [Int64: MeasurementReportRecord] = [:]
@@ -120,8 +124,10 @@ final class LabStore: ObservableObject {
     // Read-only database: setup steps (Settings) and «Quét dữ liệu sử dụng».
     @Published var dbSetupSteps: [SetupStep] = []
     @Published var dbSetupBusy = false
-    @Published var scanMinTurns = 20
-    @Published var scanMinIssues = 3
+    /// Turns the owner left out of review rounds (clicked on in the scan); remembered across scans.
+    @Published var excludedTurns: Set<Int64> = []
+    @Published var turnDetails: [Int64: TurnDetail] = [:]
+    @Published var turnDetailErrors: [Int64: String] = [:]
     @Published var usageScan: UsageScan?
     @Published var scanStep = -1
     @Published var scanning = false
@@ -207,8 +213,13 @@ final class LabStore: ObservableObject {
             let set = Set(raw.split(separator: ",").compactMap { WorkerProvider(rawValue: String($0)) })
             if !set.isEmpty { self.enabledProviders = set }
         }
-        if let v = database.getSetting(key: "scan_min_turns").flatMap(Int.init) { self.scanMinTurns = v }
-        if let v = database.getSetting(key: "scan_min_issues").flatMap(Int.init) { self.scanMinIssues = v }
+        if let raw = database.getSetting(key: "worktree_reports"),
+           let saved = try? JSONDecoder().decode([String: WorktreeReport].self, from: Data(raw.utf8)) {
+            worktreeReports = saved
+        }
+        if let raw = database.getSetting(key: "scan_excluded_turns"), let ids = try? JSONDecoder().decode([Int64].self, from: Data(raw.utf8)) {
+            self.excludedTurns = Set(ids)
+        }
         if let raw = database.getSetting(key: "model_checks_ok"), let keys = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
             for k in keys { self.modelChecks[k] = .ok("Đã kiểm trước đây") }
         }
@@ -235,13 +246,14 @@ final class LabStore: ObservableObject {
                 }
             }
             if let success { self.bannerSuccess = success }
-            if error != nil || success != nil { self.bannerItemId = self.round.lastItemId; self.round.lastItemId = nil }
+            if error != nil || success != nil { self.bannerItemId = self.round.lastItemId ?? self.bannerItemId; self.round.lastItemId = nil }
         }
         // Views read `store.round.…` (progress, countdown, running ticket): forward the round's changes so they redraw.
         round.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
         round.onChange = { [weak self] in self?.refreshAll() }
+        round.onEnded = { [weak self] item in self?.removeExpectationSuite(item: item) }
         round.onMeasured = { [weak self] item, runs, choice in
             guard let self, let choice else { return }
             self.runMeasurementReport(item: item, runs: runs, provider: choice.provider, model: choice.model, effort: choice.effort)
@@ -270,7 +282,7 @@ final class LabStore: ObservableObject {
         db.nextCycleNumber(projectId: selectedProjectId)
     }
 
-    func saveModelSettings() {
+    func saveModelSettings(quiet: Bool = false) {
         do {
             try db.setSetting(key: "default_ai_provider", value: defaultAIProvider.rawValue)
             try db.setSetting(key: "default_ai_model", value: defaultAIModel)
@@ -286,7 +298,7 @@ final class LabStore: ObservableObject {
             try db.setSetting(key: "default_worker_provider", value: defaultWorkerProvider.rawValue)
             try db.setSetting(key: "default_worker_model", value: defaultWorkerModel)
             try db.setSetting(key: "default_worker_effort", value: defaultWorkerEffort.rawValue)
-            bannerSuccess = "Đã lưu cấu hình AI Model & Effort mặc định."
+            if !quiet { bannerSuccess = "Đã lưu cấu hình AI Model & Effort mặc định." }
         } catch {
             bannerError = error.localizedDescription
         }
@@ -520,8 +532,9 @@ final class LabStore: ObservableObject {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Hoàn tất thực thi & đo kiểm \(item.cycleLabel) #\(item.id) (verdict: \(card.verdict))."
+                    self.bannerSuccess = "Code xong vòng 1 của #\(item.id) (\(card.verdict == "offer" ? "có thay đổi, review tự chạy" : card.reasons))."
                     self.refreshAll()
+                    self.afterCode(itemId: item.id, coder: (provider, model))
                 }
             } catch {
                 await MainActor.run {
@@ -541,7 +554,7 @@ final class LabStore: ObservableObject {
         }) { return }
         beginRun(["implement": (provider, model, effort.rawValue)], itemId: item.id)
         isBusy = true
-        busyMessage = "Đang chạy vòng nhỏ (Code lại) bằng \(provider.displayName)/\(model) cho #\(item.id)..."
+        busyMessage = "Đang code vòng \(item.subRound + 2) bằng \(provider.displayName)/\(model) cho #\(item.id)..."
         bannerError = nil
 
         let engineRef = engine
@@ -553,8 +566,9 @@ final class LabStore: ObservableObject {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Đã hoàn tất vòng nhỏ Code lại & đo kiểm #\(item.id) (verdict: \(card.verdict))."
+                    self.bannerSuccess = "Code xong vòng \(item.subRound + 2) của #\(item.id) (\(card.verdict == "offer" ? "có thay đổi, review tự chạy" : card.reasons))."
                     self.refreshAll()
+                    self.afterCode(itemId: item.id, coder: (provider, model))
                 }
             } catch {
                 await MainActor.run {
@@ -634,8 +648,8 @@ final class LabStore: ObservableObject {
         let merged = selectedProjectItems.filter { $0.state == .merged }
         let lines = merged.prefix(5).map { "- \($0.cycleLabel) (#\($0.id)): \($0.title)" }.joined(separator: "\n")
         _ = createItem(
-            title: "Cập nhật docs/evolution/state.md từ Lab (Vòng \(currentCycleNumber))",
-            summary: "Theo L8, xuất cập nhật state.md qua nhánh worktree và nút Merge (không ghi thẳng main).\n\nCác vòng đã chốt gần đây:\n\(lines.isEmpty ? "(Chưa có vòng nào chốt trong Lab)" : lines)",
+            title: "Cập nhật docs/evolution/state.md từ Lab (Đợt \(currentCycleNumber))",
+            summary: "Theo L8, xuất cập nhật state.md qua nhánh worktree và nút Merge (không ghi thẳng main).\n\nCác ticket đã giải quyết gần đây:\n\(lines.isEmpty ? "(Chưa có vòng nào chốt trong Lab)" : lines)",
             kind: .doc
         )
         destination = .improvement
@@ -674,6 +688,209 @@ final class LabStore: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - One ticket until it is solved (owner 02/12/2026): code → review → (owner approves another round | owner approves → Merge)
+
+    /// The reviewer the owner last picked for tickets, else the critic role of Settings.
+    var ticketReviewer: (provider: WorkerProvider, model: String, effort: WorkerEffort) {
+        if let c = rememberedChoice("ticket.review") { return (c.provider, c.model, c.effort ?? .medium) }
+        return (defaultCriticProvider, defaultCriticModel, defaultCriticEffort)
+    }
+
+    /// Right after a code round: the independent review runs by itself (not when the diff is empty, nor with the coder's own model).
+    func autoReview(itemId: Int64, coder: (WorkerProvider, String)?) {
+        guard let item = try? db.getItem(id: itemId), item.state == .resultReady,
+              let card = try? db.latestResultCard(itemId: itemId), card.diffStat != "(không có thay đổi)" else { return }
+        let r = ticketReviewer
+        if let coder, coder.0 == r.provider, coder.1 == r.model {
+            bannerError = "Chưa review #\(itemId): người review (\(r.model)) trùng model vừa code. Chọn model review khác trong ticket."
+            return
+        }
+        runReviewAsync(item: item, plan: try? db.latestPlan(itemId: itemId), card: card, provider: r.provider, model: r.model,
+                       effort: r.provider == .agy ? nil : r.effort)
+    }
+
+    // MARK: - Tests of every code round (owner 02/12/2026): PHPUnit → real-model test (plan approved once per ticket) → review
+
+    /// What runs now for a ticket after its code («Đang chạy PHPUnit…»), shown in «Sếp cần quyết».
+    @Published var pipelineStep: [Int64: String] = [:]
+
+    func testPlan(itemId: Int64) -> TicketTestPlan? { TicketTestPlans.current(db: db, itemId: itemId) }
+
+    /// The suites a ticket is measured with by default: its own (plan meta), else the base suite.
+    func defaultTestSuites(item: ImprovementItem) -> [String] {
+        let own = RoundLedger(db: db).planMeta(itemId: item.id)?.ownSuites ?? []
+        let known = Set(round.suites.map(\.id))
+        let picked = own.filter { known.contains($0) }
+        return picked.isEmpty ? (known.contains("base-suite-v1") ? ["base-suite-v1"] : []) : picked
+    }
+
+    /// The owner approves the ticket's test plan once; the «before» code on main is measured now (what is not measured yet at
+    /// main's current commit), and a round already waiting is tested and reviewed.
+    func approveTestPlan(item: ImprovementItem, plan: TicketTestPlan) {
+        guard let project = selectedProject else { return }
+        guard !plan.isEmpty else { bannerError = "Chọn ít nhất một bộ đo hoặc kỳ vọng."; return }
+        guard !plan.expectations || plan.judgeModel != plan.soulModel else { bannerError = "Người chấm phải khác model của Soul."; return }
+        do {
+            try TicketTestPlans.save(db: db, projectId: project.id, itemId: item.id, plan)
+        } catch {
+            bannerError = error.localizedDescription
+            return
+        }
+        notify("Đã duyệt kế hoạch test cho #\(item.id): \(plan.line). Đang đo bản trước sửa trên main.", item: item.id)
+        pipelineStep[item.id] = "Đang đo bản trước sửa (main) bằng model thật…"
+        runTicketTests(item: item, phase: "before") { [weak self] _ in
+            guard let self else { return }
+            self.pipelineStep[item.id] = nil
+            if let fresh = try? self.db.getItem(id: item.id), fresh.state == .resultReady { self.afterCode(itemId: item.id, coder: nil) }
+        }
+    }
+
+    /// «Đổi»: the plan is withdrawn; the next approval is a new one.
+    func withdrawTestPlan(item: ImprovementItem) {
+        guard let project = selectedProject else { return }
+        try? TicketTestPlans.save(db: db, projectId: project.id, itemId: item.id, nil)
+        objectWillChange.send()
+    }
+
+    /// After every code round: PHPUnit in a throwaway container, then the approved real-model test of the new code, then the
+    /// independent review (which reads both). Without an approved plan the review runs after PHPUnit.
+    func afterCode(itemId: Int64, coder: (WorkerProvider, String)?) {
+        guard let project = selectedProject, let item = try? db.getItem(id: itemId), item.state == .resultReady,
+              let card = try? db.latestResultCard(itemId: itemId), card.diffStat != "(không có thay đổi)" else { return }
+        let hasTestCommand = !engine.roundConfig(for: project).testCommand.isEmpty
+        pipelineStep[itemId] = hasTestCommand ? "Đang chạy PHPUnit trên worktree (container tạm)…" : nil
+        let engineRef = engine
+        Task.detached(priority: .userInitiated) {
+            var err: String?
+            if hasTestCommand {
+                do { _ = try engineRef.runProjectTests(project: project, item: item) } catch { err = error.localizedDescription }
+            }
+            let failure = err
+            await MainActor.run {
+                if let failure { self.bannerError = "PHPUnit #\(itemId): \(failure)" }
+                self.refreshAll()
+                guard self.testPlan(itemId: itemId) != nil else {
+                    self.pipelineStep[itemId] = nil
+                    self.autoReview(itemId: itemId, coder: coder)
+                    return
+                }
+                self.pipelineStep[itemId] = "Đang test bản sau sửa bằng model thật…"
+                self.runTicketTests(item: item, phase: "after") { _ in
+                    self.pipelineStep[itemId] = nil
+                    self.autoReview(itemId: itemId, coder: coder)
+                }
+            }
+        }
+    }
+
+    /// The approved plan in one phase: the suites without a judge, then the expectation re-test with the judge.
+    /// «before» skips what main's current commit already has.
+    func runTicketTests(item: ImprovementItem, phase: String, completion: @escaping (Bool) -> Void) {
+        guard let project = selectedProject, let plan = testPlan(itemId: item.id) else { completion(false); return }
+        let measured = (try? db.listMeasurements(itemId: item.id)) ?? []
+        let mainHead = GitInspector.refCommit(repoPath: project.repoPath, ref: project.defaultBranch)
+        func done(_ suite: String) -> Bool {
+            phase == "before" && measured.contains { $0.suite == suite && $0.phase == "before" && GateEvaluator.sameCommit($0.commit, mainHead) }
+        }
+        let suites = plan.suites.filter { !done($0) }.map { SuiteRequest(suiteId: $0) }
+        let expect: () -> Void = { [weak self] in
+            guard let self else { return }
+            let suite = Expectations.suiteId(itemId: item.id)
+            guard plan.expectations, !done(suite), let spec = self.expectationSpec(itemId: item.id), !spec.activeTests.isEmpty else { completion(true); return }
+            do {
+                try self.writeExpectationSuite(item: item, project: project, spec: spec)
+            } catch {
+                self.bannerError = error.localizedDescription
+                completion(false)
+                return
+            }
+            self.round.runApproved(project: project, item: item, phase: phase, requests: [SuiteRequest(suiteId: suite)],
+                                   soulModel: plan.soulModel, judgeModel: plan.judgeModel, completion: completion)
+        }
+        if suites.isEmpty { expect(); return }
+        round.runApproved(project: project, item: item, phase: phase, requests: suites, soulModel: plan.soulModel, judgeModel: nil) { ok in
+            if ok { expect() } else { completion(false) }
+        }
+    }
+
+    private func writeExpectationSuite(item: ImprovementItem, project: Project, spec: ExpectationSpec) throws {
+        let base = (project.repoPath as NSString).appendingPathComponent("eval/base-suite-v1.json")
+        guard let baseData = FileManager.default.contents(atPath: base) else { throw SoulDBError("Không thấy \(base) để lấy fixture.") }
+        let data = try Expectations.buildSuite(itemId: item.id, title: item.title, spec: spec, baseSuite: baseData)
+        try Expectations.writeSuite(data, itemId: item.id, roots: expectationRoots(item, project: project), repoPath: project.repoPath)
+    }
+
+    /// What the lab measured on one code of a ticket: PHPUnit, each suite after (vs before), the expectation re-test.
+    func roundTestLines(item: ImprovementItem, commit: String?) -> [(text: String, ok: Bool?)] {
+        guard let commit, !commit.isEmpty else { return [] }
+        var out: [(text: String, ok: Bool?)] = []
+        if let t = RoundLedger(db: db).evidence(itemId: item.id, type: "tests").last(where: { GateEvaluator.sameCommit($0.commit, commit) }) {
+            out.append(("PHPUnit: \(t.summary)", t.status == .ok))
+        }
+        let runs = (try? db.listMeasurements(itemId: item.id)) ?? []
+        let after = runs.filter { $0.phase == "after" && GateEvaluator.sameCommit($0.commit, commit) }
+        let expectSuite = Expectations.suiteId(itemId: item.id)
+        for suite in Set(after.map(\.suite)).sorted() {
+            guard let a = after.filter({ $0.suite == suite }).max(by: { $0.recordedAt < $1.recordedAt }) else { continue }
+            let b = runs.filter { $0.suite == suite && $0.phase == "before" }.max { $0.recordedAt < $1.recordedAt }
+            if suite == expectSuite, let spec = expectationSpec(itemId: item.id) {
+                let v = Expectations.verdicts(run: a, spec: spec)
+                let marks = spec.activeTests.map { Expectations.meets($0, spec: spec, verdict: v[Expectations.taskId($0)]) }
+                let passed = marks.filter { $0 == true }.count
+                let before = b.map { run -> String in
+                    let bv = Expectations.verdicts(run: run, spec: spec)
+                    let n = spec.activeTests.filter { Expectations.meets($0, spec: spec, verdict: bv[Expectations.taskId($0)]) == true }.count
+                    return " (trước \(n)/\(spec.activeTests.count))"
+                } ?? ""
+                out.append(("Kỳ vọng trên tin nhắn thật: \(passed)/\(spec.activeTests.count) tin đạt\(before)", passed == spec.activeTests.count))
+            } else {
+                let before = b.map { " (trước \($0.score)/\($0.total))" } ?? ""
+                out.append(("\(suite): \(a.score)/\(a.total)\(before)", b.map { a.score >= $0.score } ?? nil))
+            }
+        }
+        return out
+    }
+
+    /// One line per finding: the owner keeps it to fix («Sửa») or leaves it aside with a reason («Bỏ qua»).
+    func setFindingChoice(item: ImprovementItem, finding: ReviewFinding, fix: Bool, reason: String = "") {
+        guard let project = selectedProject else { return }
+        round.disposition(project: project, item: item, findingId: finding.id, fix ? .open : .rejected,
+                          reason: fix ? "" : (reason.isEmpty ? "Sếp bỏ qua." : reason))
+        objectWillChange.send()
+    }
+
+    /// «Duyệt làm vòng tiếp»: the next code round fixes what the reviewer raised (plus the owner's notes); the review runs again after.
+    func approveNextRound(item: ImprovementItem, notes: String, provider: WorkerProvider, model: String, effort: WorkerEffort) {
+        guard let plan = try? db.latestPlan(itemId: item.id) else { bannerError = "Ticket chưa có kế hoạch."; return }
+        let review = (try? db.listReviews(itemId: item.id))?.last
+        let open = review.map { r in RoundLedger(db: db).findings(itemId: item.id).filter { $0.reviewId == r.id && $0.disposition == .open } } ?? []
+        var feedback = "Sếp duyệt làm vòng tiếp."
+        if let review {
+            feedback += open.isEmpty
+                ? "\n\nReview gần nhất (\(review.provider)/\(review.model), phán quyết \(review.verdict)):\n\(review.text)"
+                : "\n\nSửa các phát hiện sếp giữ lại của người review (\(review.provider)/\(review.model)); các ý sếp bỏ qua thì không đụng:\n"
+                    + open.map { "- [\($0.severity.rawValue)] \($0.headline)\n  \($0.displayText)" }.joined(separator: "\n")
+        }
+        let n = notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !n.isEmpty { feedback += "\n\nÝ của sếp:\n\(n)" }
+        reworkItemAsync(item: item, plan: plan, feedback: feedback, provider: provider, model: model, effort: effort)
+    }
+
+    /// «Duyệt xong»: Merge. When the reviewer accepted the current code, what is still open of that review is closed with the
+    /// owner's decision; the other Merge gates apply as always.
+    func approveDone(item: ImprovementItem, card: ResultCard) {
+        guard let project = selectedProject else { return }
+        if let review = (try? db.listReviews(itemId: item.id))?.last, review.verdict == "accept" {
+            let ledger = RoundLedger(db: db)
+            for f in ledger.findings(itemId: item.id) where f.reviewId == review.id && f.disposition == .open {
+                try? ledger.setDisposition(projectId: project.id, itemId: item.id, findingId: f.id, .rejected,
+                                           reason: "Sếp duyệt xong: người review đã accept, không sửa thêm.")
+            }
+        }
+        mergeItem(item: item, card: card)
+        refreshAll()
     }
 
     // MARK: - Data policy (ask_first): ask the owner once per model, then run
@@ -886,9 +1103,90 @@ final class LabStore: ObservableObject {
         }
     }
 
-    func saveScanThresholds() {
-        try? db.setSetting(key: "scan_min_turns", value: String(scanMinTurns))
-        try? db.setSetting(key: "scan_min_issues", value: String(scanMinIssues))
+    // MARK: - Turns left out of the review round, and «Xem đủ»
+
+    func setExcluded(_ ids: [Int64], excluded: Bool) {
+        if excluded { excludedTurns.formUnion(ids) } else { excludedTurns.subtract(ids) }
+        if let data = try? JSONEncoder().encode(excludedTurns.sorted()) { try? db.setSetting(key: "scan_excluded_turns", value: String(decoding: data, as: UTF8.self)) }
+    }
+
+    func toggleExcluded(_ id: Int64) { setExcluded([id], excluded: !excludedTurns.contains(id)) }
+
+    func loadTurnDetail(_ id: Int64) {
+        guard turnDetails[id] == nil else { return }
+        turnDetailErrors[id] = nil
+        let pathsCopy = paths
+        Task.detached(priority: .userInitiated) {
+            let result = Result { try SoulMySQLClient.turnDetail(paths: pathsCopy, turnId: id) }
+            await MainActor.run {
+                switch result {
+                case .success(let d): self.turnDetails[id] = d
+                case .failure(let e): self.turnDetailErrors[id] = e.localizedDescription
+                }
+            }
+        }
+    }
+
+    // MARK: - Remembered model choices (owner 02/12/2026: a model picked somewhere stays picked there)
+
+    private struct RememberedChoice: Codable {
+        let provider: String
+        let model: String
+        let effort: String?
+    }
+
+    /// The provider · model · effort last picked in one place of the app (`key`, e.g. «worktree»), if any.
+    func rememberedChoice(_ key: String) -> (provider: WorkerProvider, model: String, effort: WorkerEffort?)? {
+        guard let raw = db.getSetting(key: "model_choice." + key),
+              let c = try? JSONDecoder().decode(RememberedChoice.self, from: Data(raw.utf8)),
+              let p = WorkerProvider(rawValue: c.provider), !c.model.isEmpty else { return nil }
+        return (p, c.model, c.effort.flatMap(WorkerEffort.init(rawValue:)))
+    }
+
+    func rememberChoice(_ key: String, provider: WorkerProvider, model: String, effort: WorkerEffort?) {
+        guard !model.isEmpty, let data = try? JSONEncoder().encode(RememberedChoice(provider: provider.rawValue, model: model, effort: effort?.rawValue)) else { return }
+        try? db.setSetting(key: "model_choice." + key, value: String(decoding: data, as: UTF8.self))
+    }
+
+    /// A plain model id picked in one place (Soul's model, the judge).
+    func rememberedModel(_ key: String) -> String? {
+        db.getSetting(key: "model_pick." + key).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    func rememberModel(_ key: String, _ model: String) {
+        guard !model.isEmpty else { return }
+        try? db.setSetting(key: "model_pick." + key, value: model)
+    }
+
+    // MARK: - «Test lại kỳ vọng»
+
+    func expectationSpec(itemId: Int64) -> ExpectationSpec? { Expectations.spec(db: db, itemId: itemId) }
+
+    private func expectationRoots(_ item: ImprovementItem, project: Project) -> [String] {
+        [project.repoPath] + (item.worktreePath.map { [$0] } ?? [])
+    }
+
+    /// Writes the ticket's temporary suite, then opens the usual measurement confirmation (cost, owner not chatting).
+    /// The file is removed when the measurement ends or the plan is dropped.
+    func prepareExpectationTest(item: ImprovementItem, phase: String, soulModel: String, judgeModel: String) {
+        guard let project = selectedProject, let spec = expectationSpec(itemId: item.id) else { return }
+        guard !spec.activeTests.isEmpty else { bannerError = "Ticket không còn tin nhắn nào để test lại."; return }
+        guard soulModel != judgeModel else { bannerError = "Người chấm phải khác model trả lời của Soul."; return }
+        do {
+            let base = (project.repoPath as NSString).appendingPathComponent("eval/base-suite-v1.json")
+            guard let baseData = FileManager.default.contents(atPath: base) else { throw SoulDBError("Không thấy \(base) để lấy fixture.") }
+            let data = try Expectations.buildSuite(itemId: item.id, title: item.title, spec: spec, baseSuite: baseData)
+            try Expectations.writeSuite(data, itemId: item.id, roots: expectationRoots(item, project: project), repoPath: project.repoPath)
+            round.prepare(project: project, item: item, phase: phase, requests: [SuiteRequest(suiteId: Expectations.suiteId(itemId: item.id))],
+                          allowUnknownOwner: false, soulModel: soulModel, judgeModel: judgeModel)
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    func removeExpectationSuite(item: ImprovementItem) {
+        guard let project = selectedProject else { return }
+        Expectations.removeSuite(itemId: item.id, roots: expectationRoots(item, project: project))
     }
 
     // MARK: - Read-only database
@@ -999,25 +1297,116 @@ final class LabStore: ObservableObject {
     }
 
     /// Proposals the owner ticked become items of the current round, each with its evidence turns.
-    func createItems(from proposals: [UsageProposal], scan: UsageScan?) {
-        var created = 0
-        for p in proposals {
-            let evidence = p.evidence.compactMap { id in scan?.turns.first { $0.id == id } }.map { t in
+    /// Owner 02/12/2026: the proposals picked in a review round go into ONE ticket (one worktree, one plan, one measurement),
+    /// each proposal an issue V1, V2… with its own expectations. `separate` keeps the old way: one ticket per proposal.
+    func createItems(from proposals: [UsageProposal], scan: UsageScan?, separate: Bool = false) {
+        guard !proposals.isEmpty else { return }
+        let iso = ISO8601DateFormatter()
+        func issue(_ p: UsageProposal) -> TicketIssue {
+            let notes = p.evidence.compactMap { id in scan?.turns.first { $0.id == id } }.map { t in
                 "- Lượt \(t.id): Sếp: \(String(t.input.prefix(200))) → Soul: \(String(t.output.prefix(200)))\(t.issueLabels.isEmpty ? "" : " (\(t.issueLabels.joined(separator: ", ")))")"
             }
-            let summary = """
-            **Vấn đề:** \(p.problem)
-
-            **Hướng sửa:** \(p.fix)
-
-            **Cửa:** \(p.gate)
-
-            **Bằng chứng (lượt chat thật):**
-            \(evidence.isEmpty ? p.evidence.map { "- Lượt \($0)" }.joined(separator: "\n") : evidence.joined(separator: "\n"))
-            """
-            if createItem(title: p.title, summary: summary, kind: p.itemKind) != nil { created += 1 }
+            return TicketIssue(title: p.title, problem: p.problem, fix: p.fix, gate: p.gate, kind: p.kind, evidence: p.evidence,
+                               evidenceNotes: notes, expectations: p.expectations)
         }
-        bannerSuccess = "Đã tạo \(created) mục cải tiến cho Vòng \(currentCycleNumber) từ dữ liệu dùng thật."
+        // The messages to send again: the evidence turns the owner kept, each with up to 2 earlier messages of the same conversation.
+        func tests(_ issues: [TicketIssue]) -> [ExpectationTest] {
+            guard let scan else { return [] }
+            var seen = Set<Int64>()
+            return issues.filter { !$0.expectations.isEmpty }.flatMap(\.evidence).compactMap { id in
+                guard !excludedTurns.contains(id), seen.insert(id).inserted, let t = scan.turns.first(where: { $0.id == id }) else { return nil }
+                let ctx = scan.turns.filter { $0.conversationId == t.conversationId && $0.conversationId != 0 && $0.id < t.id }.suffix(2).map(\.input)
+                return ExpectationTest(turnId: t.id, context: Array(ctx), input: t.input, oldAnswer: t.output, at: t.createdAt.map { iso.string(from: $0) } ?? "")
+            }.sorted { $0.turnId < $1.turnId }
+        }
+        let groups: [[TicketIssue]] = separate ? proposals.map { [issue($0)] } : [proposals.map(issue)]
+        var made: [ImprovementItem] = []
+        for g in groups {
+            guard let item = makeIssueTicket(g, tests: tests(g), title: g.count == 1 ? g[0].title : nil) else { continue }
+            made.append(item)
+        }
+        if separate || made.count != 1 {
+            bannerSuccess = "Đã tạo \(made.count) ticket từ dữ liệu dùng thật."
+        } else if let one = made.first {
+            bannerSuccess = "Đã tạo ticket #\(one.id) gồm \(proposals.count) vấn đề: một worktree, một lần lập kế hoạch và đo."
+            focusItemId = one.id
+        }
+    }
+
+    /// One ticket holding the given issues: description from the issues, kind «Năng lực» if any issue is one, spec saved.
+    @discardableResult
+    func makeIssueTicket(_ issues: [TicketIssue], tests: [ExpectationTest], title: String? = nil, note: String? = nil) -> ImprovementItem? {
+        guard let project = selectedProject, !issues.isEmpty else { return nil }
+        let kind: ItemKind = issues.contains { $0.itemKind == .capability } ? .capability : issues[0].itemKind
+        let name = title ?? "\(issues.count) vấn đề: " + issues.map(\.title).joined(separator: " · ")
+        let summary = TicketIssue.summary(issues) + (note.map { "\n\n_\($0)_" } ?? "")
+        guard let item = createItem(title: String(name.prefix(160)), summary: summary, kind: kind) else { return nil }
+        let expectations = issues.count == 1 ? issues[0].expectations : []
+        try? Expectations.save(db: db, projectId: project.id, itemId: item.id, ExpectationSpec(expectations: expectations, tests: tests, issues: issues))
+        return item
+    }
+
+    /// Issues of a ticket, read from its spec (a ticket made by hand is one issue: its title and description).
+    func issues(of item: ImprovementItem) -> (issues: [TicketIssue], tests: [ExpectationTest]) {
+        if let spec = expectationSpec(itemId: item.id) {
+            if !spec.issues.isEmpty { return (spec.issues, spec.tests) }
+            return ([TicketIssue(title: item.title, problem: item.summary, kind: item.kind.rawValue, evidence: spec.tests.map(\.turnId),
+                                 expectations: spec.expectations)], spec.tests)
+        }
+        return ([TicketIssue(title: item.title, problem: item.summary, kind: item.kind.rawValue)], [])
+    }
+
+    /// «Tách ra ticket sau»: the issue leaves this ticket (its gate no longer counts it) and becomes a draft ticket of its own.
+    func moveIssueToLater(item: ImprovementItem, number: Int) {
+        guard let project = selectedProject, var spec = expectationSpec(itemId: item.id), number >= 1, number <= spec.issues.count else { return }
+        guard spec.issues.filter(\.active).count > 1 else { bannerError = "Ticket chỉ còn một vấn đề: không tách được."; return }
+        var issue = spec.issues[number - 1]
+        guard issue.active else { return }
+        let tests = spec.tests.filter { issue.evidence.contains($0.turnId) }
+        issue.movedTo = nil
+        guard let later = makeIssueTicket([issue], tests: tests, title: issue.title, note: "Tách từ ticket #\(item.id) (V\(number)).") else { return }
+        spec.issues[number - 1].movedTo = later.id
+        do {
+            try Expectations.save(db: db, projectId: project.id, itemId: item.id, spec)
+            try db.updateItemSummary(id: item.id, summary: TicketIssue.summary(spec.issues))
+            try db.addEvent(projectId: project.id, itemId: item.id, from: item.state.rawValue, to: item.state.rawValue, actor: "owner",
+                            note: "Tách V\(number) «\(issue.title)» sang ticket #\(later.id)")
+        } catch {
+            bannerError = error.localizedDescription
+        }
+        refreshAll()
+        bannerSuccess = "Đã tách V\(number) sang ticket nháp #\(later.id). Cổng «Kỳ vọng» của #\(item.id) không tính vấn đề này nữa."
+    }
+
+    /// A draft can be merged into another ticket only before it has a worktree or a measurement.
+    func canMergeDraft(_ item: ImprovementItem) -> Bool {
+        (item.state == .draft || item.state == .failed) && item.worktreePath == nil
+            && ((try? db.listMeasurements(itemId: item.id)) ?? []).isEmpty && !item.title.hasPrefix(Self.gateTestPrefix)
+    }
+
+    /// «Gộp các ticket nháp»: one new ticket with all their issues; the old ones are closed with a note, never deleted.
+    func mergeDraftItems(_ ids: [Int64]) {
+        guard let project = selectedProject else { return }
+        let items = ids.compactMap { id in selectedProjectItems.first { $0.id == id } }.filter(canMergeDraft).sorted { $0.id < $1.id }
+        guard items.count >= 2 else { bannerError = "Chọn ít nhất 2 ticket nháp chưa có worktree."; return }
+        var issues: [TicketIssue] = []
+        var tests: [ExpectationTest] = []
+        for item in items {
+            let parts = self.issues(of: item)
+            issues += parts.issues.filter(\.active)
+            for t in parts.tests where !tests.contains(where: { $0.turnId == t.turnId }) { tests.append(t) }
+        }
+        let from = items.map { "#\($0.id)" }.joined(separator: ", ")
+        guard let merged = makeIssueTicket(issues, tests: tests.sorted { $0.turnId < $1.turnId }, note: "Gộp từ \(from).") else { return }
+        for item in items {
+            for ev in (try? db.listEvidence(itemId: item.id)) ?? [] {
+                try? db.addEvidence(projectId: project.id, itemId: merged.id, ref: ev.ref, type: ev.type, snapshotText: ev.snapshotText)
+            }
+            try? db.transitionItem(id: item.id, to: .cancelled, actor: "lab", note: "Đã gộp vào ticket #\(merged.id)")
+        }
+        refreshAll()
+        focusItemId = merged.id
+        bannerSuccess = "Đã gộp \(items.count) ticket nháp (\(from)) thành #\(merged.id) gồm \(issues.count) vấn đề."
     }
 
     // MARK: - Re-testing gates on Soul's real model
@@ -1077,6 +1466,13 @@ final class LabStore: ObservableObject {
 
     // MARK: - Banner «Xem» and deleting a ticket
 
+    /// The first «#id» of a message that is a ticket of the lab.
+    private func ticketId(in message: String?) -> Int64? {
+        guard let m = message, let r = m.range(of: #"#(\d+)"#, options: .regularExpression),
+              let id = Int64(m[r].dropFirst()), allItems.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+
     func notify(_ message: String, item: Int64?) {
         bannerSuccess = message
         bannerItemId = item
@@ -1086,6 +1482,7 @@ final class LabStore: ObservableObject {
     func openBannerItem() {
         guard let id = bannerItemId else { return }
         destination = .improvement
+        focusTab = TicketTab.forMessage(bannerSuccess ?? bannerError ?? "")
         focusItemId = id
         bannerSuccess = nil
         bannerError = nil
@@ -1162,43 +1559,58 @@ final class LabStore: ObservableObject {
             var states = WorktreeOps.states(repoPath: project.repoPath, defaultBranch: project.defaultBranch)
             for i in states.indices { states[i].itemId = items.first { $0.worktreePath == states[i].path }?.id }
             let result = states
-            await MainActor.run { self.worktreeStates = result }
+            await MainActor.run {
+                self.worktreeStates = result
+                if result.contains(where: { self.worktreeSizes[$0.path] == nil }) { self.reloadWorktreeSizes(onlyMissing: true) }
+            }
         }
     }
 
-    /// One ticket per worktree («Worktree <branch>»): reviews and «Làm tiếp» of that worktree are its jobs, with its own cost.
-    private func worktreeTicket(_ state: WorktreeState) -> ImprovementItem? {
-        if let id = state.itemId, let item = allItems.first(where: { $0.id == id }) { return item }
-        if let item = selectedProjectItems.first(where: { $0.title == "Worktree \(state.branch)" && !$0.state.isTerminal }) { return item }
-        return createItem(title: "Worktree \(state.branch)", summary: "Worktree có sẵn `\(state.path)` (nhánh `\(state.branch)`).", kind: .fix)
+    /// Disk space of the main folder and of each worktree, measured in the background (`du`).
+    func reloadWorktreeSizes(onlyMissing: Bool = false) {
+        let paths = worktreeStates.map(\.path).filter { !onlyMissing || worktreeSizes[$0] == nil }
+        Task.detached(priority: .background) {
+            for p in paths {
+                guard let size = WorktreeOps.diskBytes(path: p) else { continue }
+                await MainActor.run { self.worktreeSizes[p] = size }
+            }
+        }
     }
 
-    /// «Xem tình trạng» / before «Xoá»: one read-only call in the worktree. For a deletion the owner decides after reading it.
-    func reviewWorktree(_ state: WorktreeState, purpose: WorktreeOps.ReviewPurpose, provider: WorkerProvider, model: String, effort: WorkerEffort?) {
+    private func saveWorktreeReports() {
+        if let data = try? JSONEncoder().encode(worktreeReports) { try? db.setSetting(key: "worktree_reports", value: String(decoding: data, as: UTF8.self)) }
+    }
+
+    /// «Xem tình trạng» (owner 02/12/2026: no ticket for it): one read-only call in the worktree; the model analyses it and
+    /// advises what to do next. The analysis and its cost are kept with the worktree.
+    func reviewWorktree(_ state: WorktreeState, provider: WorkerProvider, model: String, effort: WorkerEffort?) {
         guard let project = selectedProject, !worktreeBusy.contains(state.path) else { return }
         if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
-            self?.reviewWorktree(state, purpose: purpose, provider: provider, model: model, effort: effort)
+            self?.reviewWorktree(state, provider: provider, model: model, effort: effort)
         }) { return }
-        guard let ticket = worktreeTicket(state) else { return }
+        // Not a ticket: the CLI call needs an item only to name its log; nothing is stored under id 0.
+        let probe = ImprovementItem(id: 0, projectId: project.id, slug: "worktree", title: "Worktree \(state.branch)", summary: "", kind: .fix,
+                                    state: .draft, createdAt: "", updatedAt: "")
         worktreeBusy.insert(state.path)
-        beginRun(["diagnose": (provider, model, effort?.rawValue)], itemId: ticket.id)
+        beginRun(["diagnose": (provider, model, effort?.rawValue)], itemId: nil)
         let pathsCopy = paths, dbRef = db
         Task.detached(priority: .userInitiated) {
             let facts = WorktreeOps.facts(repoPath: project.repoPath, defaultBranch: project.defaultBranch, state: state)
             let result = Result {
-                try WorkerAdapter.run(paths: pathsCopy, db: dbRef, project: project, item: ticket, role: .diagnose, provider: provider,
-                                      model: model, effort: effort?.rawValue, brief: WorktreeOps.reviewPrompt(facts: facts, purpose: purpose), cwd: state.path) { log in
+                try WorkerAdapter.run(paths: pathsCopy, db: dbRef, project: project, item: probe, role: .diagnose, provider: provider,
+                                      model: model, effort: effort?.rawValue, brief: WorktreeOps.reviewPrompt(facts: facts), cwd: state.path) { log in
                     Task { @MainActor in self.startLiveLogPolling(path: log) }
                 }
             }
             await MainActor.run {
                 self.worktreeBusy.remove(state.path)
-                self.activeItemId = nil
                 switch result {
                 case .success(let res):
                     self.worktreeReports[state.path] = WorktreeReport(text: res.text, advice: WorktreeOps.advice(from: res.text),
-                                                                     model: "\(provider.displayName) · \(model)", ok: res.ok, forDelete: purpose == .delete)
-                    if purpose == .delete, res.ok { self.pendingWorktreeDelete = state }
+                                                                     model: "\(provider.displayName) · \(model)", ok: res.ok,
+                                                                     nextInstruction: WorktreeOps.nextInstruction(from: res.text),
+                                                                     costUSD: res.costUSD, at: ISO8601DateFormatter().string(from: Date()))
+                    self.saveWorktreeReports()
                 case .failure(let e):
                     self.reportRunError(e)
                 }
@@ -1207,15 +1619,32 @@ final class LabStore: ObservableObject {
         }
     }
 
-    /// «Làm tiếp»: the owner's instruction becomes the approved plan of the worktree's ticket, then Code runs in that worktree.
-    func continueWorktree(_ state: WorktreeState, instruction: String, provider: WorkerProvider, model: String, effort: WorkerEffort) {
+    /// «Làm tiếp» (owner 02/12/2026): no instruction to type. The model reads the worktree, finishes what is left, and the result
+    /// (worker report, result card, independent review) shows in the worktree's ticket.
+    func continueWorktree(_ state: WorktreeState, provider: WorkerProvider, model: String, effort: WorkerEffort) {
         guard let project = selectedProject else { return }
         if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
-            self?.continueWorktree(state, instruction: instruction, provider: provider, model: model, effort: effort)
+            self?.continueWorktree(state, provider: provider, model: model, effort: effort)
         }) { return }
+        let analysis = worktreeReports[state.path]
+        var instruction = """
+        Sếp bấm «Làm tiếp» worktree này. Tự đọc worktree (commit chưa gộp, file chưa commit, kế hoạch / ghi chú nếu có), xác định việc \
+        còn dở, làm nốt cho xong và có test. Cuối câu trả lời: báo cáo ngắn cho sếp đã làm gì, còn gì chưa làm được và vì sao.
+        """
+        if let a = analysis {
+            instruction += "\n\nPhân tích gần nhất của \(a.model):\n\(a.text)"
+            if let next = a.nextInstruction { instruction += "\n\nLệnh đề xuất: \(next)" }
+        }
+        focusItemId = state.itemId
+        destination = .improvement
+        if let id = state.itemId, let item = allItems.first(where: { $0.id == id }) {
+            continueTicket(item, instruction: instruction, provider: provider, model: model, effort: effort)
+            return
+        }
         do {
-            let existing = worktreeTicket(state)
+            let existing = selectedProjectItems.first { $0.title == "Worktree \(state.branch)" && !$0.state.isTerminal }
             let (item, plan) = try engine.adoptWorktree(project: project, state: state, instruction: instruction, existing: existing)
+            focusItemId = item.id
             refreshAll()
             executeItemAsync(item: item, plan: plan, provider: provider, model: model, effort: effort)
         } catch {
@@ -1223,7 +1652,45 @@ final class LabStore: ObservableObject {
         }
     }
 
-    /// The owner's decision after reading the model's report.
+    /// «Làm tiếp» on a worktree that belongs to a ticket: the next code round of that ticket.
+    private func continueTicket(_ item: ImprovementItem, instruction: String, provider: WorkerProvider, model: String, effort: WorkerEffort) {
+        guard let plan = try? db.latestPlan(itemId: item.id) else { bannerError = "Ticket #\(item.id) chưa có kế hoạch."; return }
+        switch item.state {
+        case .planApproved:
+            executeItemAsync(item: item, plan: plan, provider: provider, model: model, effort: effort)
+        case .resultReady:
+            reworkItemAsync(item: item, plan: plan, feedback: instruction, provider: provider, model: model, effort: effort)
+        case .failed:
+            // A worker that failed may still have left work: commit it and make the card, then continue.
+            guard let project = selectedProject else { return }
+            do {
+                _ = try engine.recheckResult(project: project, item: item)
+                refreshAll()
+                let fresh = (try? db.getItem(id: item.id)) ?? item
+                reworkItemAsync(item: fresh, plan: plan, feedback: instruction, provider: provider, model: model, effort: effort)
+            } catch {
+                bannerError = error.localizedDescription
+            }
+        default:
+            bannerError = "Ticket #\(item.id) đang ở bước «\(item.state.label)»: làm tiếp ngay trong ticket."
+        }
+    }
+
+    /// «Kiểm lại kết quả»: commits what the worker left in the worktree and makes the result card again, no AI call.
+    func recheckResult(item: ImprovementItem) {
+        guard let project = selectedProject else { return }
+        do {
+            let card = try engine.recheckResult(project: project, item: item)
+            bannerSuccess = "Đã kiểm lại #\(item.id): \(card.verdict == "offer" ? "có thay đổi, chờ review" : card.reasons)."
+            refreshAll()
+            afterCode(itemId: item.id, coder: nil)
+        } catch {
+            bannerError = error.localizedDescription
+            refreshAll()
+        }
+    }
+
+    /// «Xoá» on a worktree: the owner confirms in the sheet (uncommitted files still need an explicit «bỏ»).
     func deleteWorktree(_ state: WorktreeState, discardChanges: Bool, deleteBranch: Bool) {
         guard let project = selectedProject else { return }
         pendingWorktreeDelete = nil
@@ -1275,12 +1742,15 @@ enum AppearanceMode: String {
     }
 }
 
-struct WorktreeReport {
+struct WorktreeReport: Codable {
     let text: String
     let advice: String?
     let model: String
     let ok: Bool
-    let forDelete: Bool
+    /// «LỆNH LÀM TIẾP» of the model: what «Làm tiếp» hands to the coder.
+    let nextInstruction: String?
+    var costUSD: Double = 0
+    var at: String = ""
 }
 
 struct UsageReviewResult {
