@@ -27,6 +27,8 @@ struct ImprovementHubView: View {
     }
 
     @State private var stage: PipelineStage = .all
+
+    private var isSoulProject: Bool { store.selectedProject?.hasEvolutionPlugin == true }
     @State private var selectedItemId: Int64?
     @State private var searchText = ""
     @State private var selectedTurnIds: Set<Int64> = []
@@ -110,7 +112,7 @@ struct ImprovementHubView: View {
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 10) {
-                        Text("Cải tiến & Duyệt")
+                        Text(isSoulProject ? "Cải tiến & Duyệt" : "Lab cải tiến")
                             .font(.system(size: 30, weight: .bold))
                             .foregroundColor(LiquidPalette.textPrimary(scheme))
                         LiquidPill(
@@ -148,7 +150,7 @@ struct ImprovementHubView: View {
             }
 
             // Main body: Evidence view for Stage 1, or Split Items+Inspector for Stages 2–4 & All
-            if stage == .evidence {
+            if stage == .evidence && isSoulProject {
                 evidenceStageView
             } else {
                 itemsPipelineWorkspace
@@ -157,6 +159,9 @@ struct ImprovementHubView: View {
         .padding(.horizontal, 14)
         .padding(.bottom, 10)
         .onChange(of: store.focusItemId) { _ in focusRequestedItem() }
+        .onChange(of: store.selectedProjectId) { _ in
+            if stage == .evidence && !isSoulProject { stage = .all }
+        }
         .alert("Bỏ qua ý này?", isPresented: Binding(get: { skippingFinding != nil }, set: { if !$0 { skippingFinding = nil } })) {
             TextField("Lý do (ngắn)", text: $skipReason)
             Button("Bỏ qua") {
@@ -220,8 +225,11 @@ struct ImprovementHubView: View {
         let evCount = (store.dbBundle?.failedTurns.count ?? 0) + (store.dbBundle?.rejectedMemories.count ?? 0) + store.variants.count
 
         return HStack(spacing: 8) {
-            stagePill(.evidence, count: evCount, dot: LiquidPalette.accentCoral)
-            Image(systemName: "chevron.right").font(.system(size: 10)).foregroundColor(LiquidPalette.textMuted(scheme))
+            // Data review reads Soul's own DB and Q11 variants: only SoulCore has it.
+            if isSoulProject {
+                stagePill(.evidence, count: evCount, dot: LiquidPalette.accentCoral)
+                Image(systemName: "chevron.right").font(.system(size: 10)).foregroundColor(LiquidPalette.textMuted(scheme))
+            }
             stagePill(.plan, count: planCount, dot: LiquidPalette.accentAmber)
             Image(systemName: "chevron.right").font(.system(size: 10)).foregroundColor(LiquidPalette.textMuted(scheme))
             stagePill(.code, count: codeCount, dot: LiquidPalette.accentBlue)
@@ -236,11 +244,13 @@ struct ImprovementHubView: View {
 
     private func stagePill(_ s: PipelineStage, count: Int, dot: Color?) -> some View {
         let active = stage == s
+        // Without the data-review stage the steps are numbered from 1 again: «1. Phân tích & Đề xuất».
+        let title = isSoulProject || s == .all ? s.title : "\(s.rawValue). " + s.title.drop(while: { $0 != " " }).dropFirst()
         return Button {
             stage = s
         } label: {
             LiquidPill(
-                text: "\(s.title) (\(count))",
+                text: "\(title) (\(count))",
                 dotColor: dot,
                 tint: active ? LiquidPalette.accentBlue : nil,
                 filled: active
@@ -294,9 +304,42 @@ struct ImprovementHubView: View {
                 .padding(10)
                 .liquidGlassCard(cornerRadius: 10)
             }
+
+            if store.isBusy, !store.busyMessage.isEmpty {
+                liveStepLine
+            }
         }
         .padding(10)
         .liquidGlassCard(cornerRadius: 13)
+    }
+
+    /// The step the lab is on, under the log: the log of one round can end with «xong» while the next round, a packet or the
+    /// plan card is still being made, so the drawer always says what is running until the action ends.
+    private var liveStepLine: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { ctx in
+            let stepSecs = max(0, Int(ctx.date.timeIntervalSince(store.busyMessageSince)))
+            let quietSecs = store.activeLogPath == nil ? 0 : max(0, Int(ctx.date.timeIntervalSince(store.liveLogChangedAt)))
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("Đang: \(store.busyMessage)")
+                        .font(.system(size: 11.5, weight: .medium)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                        .lineLimit(2)
+                    Spacer(minLength: 6)
+                    Text(Self.clock(stepSecs))
+                        .font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                        .help("Thời gian của bước này")
+                }
+                if quietSecs >= 120 {
+                    Text("Log chưa có dòng mới \(quietSecs / 60) phút; lab vẫn chờ tiến trình (hết giờ của vòng thì tự dừng), hoặc bấm Dừng.")
+                        .font(.system(size: 11)).foregroundColor(LiquidPalette.accentAmber)
+                }
+            }
+        }
+    }
+
+    private static func clock(_ secs: Int) -> String {
+        secs >= 3600 ? String(format: "%d:%02d:%02d", secs / 3600, secs / 60 % 60, secs % 60) : String(format: "%d:%02d", secs / 60, secs % 60)
     }
 
     // MARK: - Stage 1: Xét dữ liệu (Bằng chứng + 25 Biến thể Q11)
@@ -511,7 +554,7 @@ struct ImprovementHubView: View {
                 if stageFilteredItems.isEmpty {
                     VStack(spacing: 6) {
                         Text("Chưa có mục nào ở chặng này").font(.system(size: 13.5, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                        Text("Tạo mục mới hoặc chọn lượt lỗi từ chặng 1. Xét dữ liệu.").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme)).multilineTextAlignment(.center)
+                        Text(isSoulProject ? "Tạo mục mới hoặc chọn lượt lỗi từ chặng 1. Xét dữ liệu." : "Bấm «Tạo mục» để giao việc cải tiến đầu tiên cho dự án.").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme)).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -687,7 +730,19 @@ struct ImprovementHubView: View {
                     }
                 }
             } else {
-                decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+                // A long decision (test plan + review findings) must not push the page out of the window: it scrolls
+                // inside a box of at most ~45% of the inspector; a short one keeps its own height.
+                // A long decision (test plan + review findings) must stay flexible: when it is taller than its cap it
+                // scrolls inside the box, otherwise the page's minimum height exceeds the window and AppKit pushes the
+                // whole window content up. A short one keeps its own height. (No GeometryReader here: it loops with
+                // the window's layout and crashes.)
+                ViewThatFits(in: .vertical) {
+                    decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+                    // Smaller boxes on smaller windows.
+                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 380)
+                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 240)
+                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 150)
+                }
                 TicketTabBar(selection: tab, badges: tabBadges(item: item, card: card, reviews: reviews, mergeBlockers: mergeBlockers))
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
@@ -746,6 +801,13 @@ struct ImprovementHubView: View {
                 .disabled(item.state.isActive && store.isRunningSomething)
             }
         }
+    }
+
+    private func decisionScroll(item: ImprovementItem, plan: PlanRecord?, card: ResultCard?, reviews: [ReviewRecord], mergeBlockers: [String], height: CGFloat) -> some View {
+        ScrollView(showsIndicators: true) {
+            decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+        }
+        .frame(height: height)
     }
 
     /// Always on top: only what waits for the owner now.

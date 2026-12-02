@@ -108,7 +108,8 @@ public enum ProcessRunner {
         stdinText: String? = nil,
         extraEnv: [String: String] = [:],
         timeoutSeconds: Double = 60,
-        liveLogURL: URL? = nil
+        liveLogURL: URL? = nil,
+        killGraceSeconds: Double = ProcessRunner.killGraceSeconds
     ) throws -> CommandOutput {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
@@ -199,10 +200,19 @@ public enum ProcessRunner {
             group.leave()
         }
 
+        // Past the deadline: SIGTERM, then SIGKILL if the CLI ignores it (a codex critique on 02/12/2026 ignored SIGTERM and
+        // `waitUntilExit` held the lab in «Đang lập kế hoạch» with no end). The log says why the run stopped.
         let deadline = Date().addingTimeInterval(timeoutSeconds)
+        var terminatedAt: Date?
         while process.isRunning {
-            if Date() >= deadline {
+            let now = Date()
+            if terminatedAt == nil, now >= deadline {
+                appendLog(Data("\n[My Lab] Hết giờ \(Int(timeoutSeconds)) giây: dừng tiến trình.\n".utf8))
                 process.terminate()
+                terminatedAt = now
+            } else if let t = terminatedAt, now.timeIntervalSince(t) >= killGraceSeconds {
+                appendLog(Data("[My Lab] Tiến trình không chịu dừng sau \(Int(killGraceSeconds)) giây: buộc dừng (SIGKILL).\n".utf8))
+                kill(process.processIdentifier, SIGKILL)
                 break
             }
             Thread.sleep(forTimeInterval: 0.05)
@@ -219,12 +229,19 @@ public enum ProcessRunner {
         )
     }
 
+    /// Time a process gets between SIGTERM and SIGKILL.
+    public static let killGraceSeconds: Double = 10
+
     public static func terminateAllRunning() {
         lock.lock()
         let procs = Array(runningProcesses.values)
         lock.unlock()
         for p in procs where p.isRunning {
             p.terminate()
+        }
+        // The owner pressed Stop: a CLI that ignores SIGTERM must not keep the run going.
+        DispatchQueue.global().asyncAfter(deadline: .now() + killGraceSeconds) {
+            for p in procs where p.isRunning { kill(p.processIdentifier, SIGKILL) }
         }
     }
 }

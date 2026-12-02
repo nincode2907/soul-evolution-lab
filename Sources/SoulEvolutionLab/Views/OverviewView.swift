@@ -33,7 +33,7 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 20) {
                 headerSection
 
-                if let evo = store.evolution {
+                if let evo = currentEvolution {
                     roadmapSection(evo)
                     level3GatesSection(evo)
                     DisclosureGroup {
@@ -64,16 +64,33 @@ struct OverviewView: View {
         }
     }
 
+    /// The evolution snapshot belongs to the selected project only; right after a switch the old one may still be loaded.
+    private var currentEvolution: EvolutionStateSnapshot? {
+        store.selectedProject?.hasEvolutionPlugin == true ? store.evolution : nil
+    }
+
     private var headerSection: some View {
         HStack(alignment: .bottom) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(store.selectedProject?.name ?? "SoulCore")
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundColor(LiquidPalette.textPrimary(scheme))
-                if let evo = store.evolution {
-                    Text("Lộ trình tiến hóa 7 cấp · Cập nhật \(evo.updatedAt.isEmpty ? "—" : evo.updatedAt)")
-                        .font(.system(size: 13))
-                        .foregroundColor(LiquidPalette.textSecondary(scheme))
+            HStack(alignment: .center, spacing: 14) {
+                if let p = store.selectedProject {
+                    ProjectIconView(project: p, size: 46)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(store.selectedProject?.name ?? "Chưa có dự án")
+                        .font(.system(size: 30, weight: .bold))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
+                    if let evo = currentEvolution {
+                        Text("Lộ trình tiến hóa 7 cấp · Cập nhật \(evo.updatedAt.isEmpty ? "—" : evo.updatedAt)")
+                            .font(.system(size: 13))
+                            .foregroundColor(LiquidPalette.textSecondary(scheme))
+                    } else if let p = store.selectedProject {
+                        Text(p.repoPath)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(LiquidPalette.textMuted(scheme))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
                 }
             }
             Spacer()

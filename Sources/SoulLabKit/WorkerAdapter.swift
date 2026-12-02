@@ -271,6 +271,24 @@ public enum WorkerAdapter {
         cwd: String,
         onLogPathReady: ((String) -> Void)? = nil
     ) throws -> WorkerRunResult {
+        try run(paths: paths, db: db, project: project, itemId: item.id, role: role, provider: provider, model: model,
+                effort: effort, brief: brief, cwd: cwd, onLogPathReady: onLogPathReady)
+    }
+
+    /// Same call for work that belongs to the project, not to a ticket (project profile, questions): `itemId` 0.
+    public static func run(
+        paths: LabPaths,
+        db: LabDatabase,
+        project: Project,
+        itemId: Int64,
+        role: WorkerRole,
+        provider: WorkerProvider,
+        model: String,
+        effort: String? = "medium",
+        brief: String,
+        cwd: String,
+        onLogPathReady: ((String) -> Void)? = nil
+    ) throws -> WorkerRunResult {
         if paths.isStopped { throw WorkerError.stoppedByOwner }
         try checkDataPolicy(project: project, provider: provider, model: model, db: db)
 
@@ -284,7 +302,7 @@ public enum WorkerAdapter {
         let finalArgs = call.arguments
         let stdinText = call.stdin
 
-        let logURL = paths.logsDir.appendingPathComponent("job-\(project.id)-item\(item.id)-\(role.rawValue)-\(Int(Date().timeIntervalSince1970)).log")
+        let logURL = paths.logsDir.appendingPathComponent("job-\(project.id)-item\(itemId)-\(role.rawValue)-\(Int(Date().timeIntervalSince1970)).log")
         onLogPathReady?(logURL.path)
 
         let out = try ProcessRunner.run(
@@ -308,7 +326,7 @@ public enum WorkerAdapter {
 
         try? db.recordJob(
             projectId: project.id,
-            itemId: item.id,
+            itemId: itemId,
             kind: role.rawValue,
             state: limitSuspected ? "paused_limit" : (succeeded ? "succeeded" : "failed"),
             provider: provider.rawValue,

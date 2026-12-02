@@ -53,15 +53,29 @@ public final class ImprovementEngine: @unchecked Sendable {
         criticModel: String,
         criticEffort: String? = "high",
         tokenCap: Int = 500_000,
-        onLogPathReady: ((String) -> Void)? = nil
+        onLogPathReady: ((String) -> Void)? = nil,
+        onStep: ((String) -> Void)? = nil
     ) throws -> PlanRecord {
         guard packet.previewAckAt != nil else {
             throw LabDBError.invalidTransition("Phải bấm 'Đã xem gói gửi đi' trước khi chạy lập kế hoạch.")
         }
         try db.transitionItem(id: item.id, to: .planning, actor: "owner", note: "Bắt đầu lập kế hoạch (\(mode.label))", payloadHash: packet.sha256)
 
+        // Every step is reported (status bar + ticket timeline): a round's log ends with «xong» while the next round, or the packet
+        // and plan card in between, are still being made (owner 02/12/2026).
+        let total = mode == .threeRound ? 3 : 1
+        func step(_ text: String, event: Bool = true) {
+            onStep?(text)
+            if event {
+                try? db.addEvent(projectId: project.id, itemId: item.id, from: ItemState.planning.rawValue,
+                                 to: ItemState.planning.rawValue, actor: "engine", note: text)
+            }
+        }
+        func who(_ provider: WorkerProvider, _ model: String) -> String { "\(provider.displayName)/\(model)" }
+
         do {
             // Round 1: Propose
+            step("Vòng 1/\(total) · Đề xuất · \(who(proposerProvider, proposerModel))", event: false)
             let r1 = try WorkerAdapter.run(
                 paths: paths, db: db, project: project, item: item,
                 role: .propose, provider: proposerProvider, model: proposerModel, effort: proposerEffort,
@@ -76,30 +90,39 @@ public final class ImprovementEngine: @unchecked Sendable {
 
             if mode == .threeRound {
                 // Round 2: Critique
+                step("Xong vòng 1 (đề xuất) · đang soạn gói phản biện")
                 let evidence = try db.listEvidence(itemId: item.id)
                 let cPacket = try BriefBuilder.buildAndWritePacket(
                     paths: paths, project: project, item: item, role: .critique, evidence: evidence,
                     previousPlanText: r1.text,
                     extraInstruction: "Hãy phản biện kế hoạch trên: tìm ít nhất 3 điểm yếu, rủi ro vi phạm bất biến hoặc điểm thiếu bằng chứng; đưa phán quyết accept|revise|reject."
                 )
+                step("Vòng 2/3 · Phản biện · \(who(criticProvider, criticModel))", event: false)
                 let r2 = try WorkerAdapter.run(
                     paths: paths, db: db, project: project, item: item,
                     role: .critique, provider: criticProvider, model: criticModel, effort: criticEffort,
-                    brief: cPacket.content, cwd: project.repoPath
+                    brief: cPacket.content, cwd: project.repoPath, onLogPathReady: onLogPathReady
                 )
 
                 // Round 3: Synthesise
+                step(r2.ok ? "Xong vòng 2 (phản biện) · đang soạn gói tổng hợp"
+                           : "Vòng 2 (phản biện) lỗi (exit \(r2.exitCode)) · vẫn tổng hợp với phần phản biện có được")
                 let sPacket = try BriefBuilder.buildAndWritePacket(
                     paths: paths, project: project, item: item, role: .synthesise, evidence: evidence,
                     previousPlanText: "### Bản đề xuất vòng 1\n\(r1.text)\n\n### Phản biện vòng 2 (\(criticProvider.rawValue)/\(criticModel))\n\(r2.text)",
                     extraInstruction: "Tổng hợp thành thẻ kế hoạch cuối cùng; với từng điểm phản biện hãy ghi rõ chấp nhận hay bác kèm lý do, và liệt kê phần còn bất đồng cho chủ sở hữu."
                 )
+                step("Vòng 3/3 · Tổng hợp · \(who(proposerProvider, proposerModel))", event: false)
                 let r3 = try WorkerAdapter.run(
                     paths: paths, db: db, project: project, item: item,
                     role: .synthesise, provider: proposerProvider, model: proposerModel, effort: proposerEffort,
-                    brief: sPacket.content, cwd: project.repoPath
+                    brief: sPacket.content, cwd: project.repoPath, onLogPathReady: onLogPathReady
                 )
                 finalCard = r3.ok ? r3.text : "\(r1.text)\n\n---\n### Phản biện\n\(r2.text)"
+                step(r3.ok ? "Xong vòng 3 (tổng hợp) · đang lưu thẻ kế hoạch"
+                           : "Vòng 3 (tổng hợp) lỗi (exit \(r3.exitCode)) · lưu thẻ từ đề xuất + phản biện")
+            } else {
+                step("Xong vòng đề xuất · đang lưu thẻ kế hoạch")
             }
 
             let plan = try db.savePlan(projectId: project.id, itemId: item.id, mode: mode, cardText: finalCard, tokenCap: tokenCap)
@@ -116,6 +139,19 @@ public final class ImprovementEngine: @unchecked Sendable {
         }
     }
 
+    /// At launch nothing runs yet, so a ticket still «Đang lập kế hoạch / Đang làm / Đang đo» was cut off when the lab quit
+    /// (or hung and was force-quit): it goes to «Lỗi» with a note, so its buttons come back instead of waiting forever.
+    @discardableResult
+    public func recoverInterruptedItems() -> [ImprovementItem] {
+        let stuck = ((try? db.listItems()) ?? []).filter { $0.state.isActive }
+        var recovered: [ImprovementItem] = []
+        for item in stuck {
+            let note = "My Lab đã tắt khi ticket đang «\(item.state.label)»: bước dở dang không xong, cần chạy lại."
+            if (try? db.transitionItem(id: item.id, to: .failed, actor: "engine", note: note)) != nil { recovered.append(item) }
+        }
+        return recovered
+    }
+
     /// Step 3: Owner approves plan (only owner may call this).
     public func approvePlan(item: ImprovementItem, plan: PlanRecord) throws {
         try db.markPlanApproved(planId: plan.id)
@@ -130,7 +166,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         workerProvider: WorkerProvider,
         workerModel: String,
         workerEffort: String? = "medium",
-        onLogPathReady: ((String) -> Void)? = nil
+        onLogPathReady: ((String) -> Void)? = nil,
+        onStep: ((String) -> Void)? = nil
     ) throws -> ResultCard {
         guard item.state == .planApproved else {
             throw LabDBError.invalidTransition("Mục chưa được chủ sở hữu duyệt kế hoạch.")
@@ -173,14 +210,15 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         return try finishCode(project: project, item: item, worktreePath: wtURL.path, baseCommit: baseCommit,
                               note: "Đang kiểm diff và chạy lệnh kiểm", doneNote: "Kết quả sẵn sàng",
-                              workerReport: runRes.text, by: "\(workerProvider.displayName) · \(workerModel)")
+                              workerReport: runRes.text, by: "\(workerProvider.displayName) · \(workerModel)", onStep: onStep)
     }
 
     /// After a worker run, or «Kiểm lại kết quả»: what the worker left uncommitted is committed by the lab, then the diff is
     /// checked (forbidden paths, empty), the project's verify commands run, and the result card is made.
     func finishCode(project: Project, item: ImprovementItem, worktreePath: String, baseCommit: String, note: String, doneNote: String,
-                    workerReport: String? = nil, by: String = "") throws -> ResultCard {
+                    workerReport: String? = nil, by: String = "", onStep: ((String) -> Void)? = nil) throws -> ResultCard {
         try db.transitionItem(id: item.id, to: .measuring, actor: "engine", note: note)
+        onStep?("Worker xong · đang commit phần còn lại và kiểm diff")
         let sub = (try? db.getItem(id: item.id).subRound) ?? item.subRound
 
         var reasons: [String] = []
@@ -217,7 +255,9 @@ public final class ImprovementEngine: @unchecked Sendable {
         let hotTouched = RoundPlanner.hotFiles(in: diff.changedFiles, hot: roundConfig(for: project).hotFiles)
         if !hotTouched.isEmpty { verifyLines.append("file dùng chung đã chạm: \(hotTouched.joined(separator: ", "))") }
         var allVerifyPassed = true
-        for (name, cmd) in project.verifyCommands.sorted(by: { $0.key < $1.key }) {
+        let verifyCommands = project.verifyCommands.sorted(by: { $0.key < $1.key })
+        for (i, (name, cmd)) in verifyCommands.enumerated() {
+            onStep?("Đang chạy lệnh kiểm \(i + 1)/\(verifyCommands.count): \(name)")
             let out = try? ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", cmd], cwd: worktreePath, timeoutSeconds: 600)
             let ok = (out?.exitCode ?? 1) == 0
             if !ok { allVerifyPassed = false }
@@ -226,6 +266,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         if !allVerifyPassed { reasons.append("Có lệnh kiểm trượt.") }
 
         let verdict = reasons.isEmpty ? "offer" : "not_offered"
+        onStep?("Đang lập thẻ kết quả")
         let card = try db.saveResultCard(
             projectId: project.id,
             itemId: item.id,
@@ -292,7 +333,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         workerProvider: WorkerProvider,
         workerModel: String,
         workerEffort: String? = "medium",
-        onLogPathReady: ((String) -> Void)? = nil
+        onLogPathReady: ((String) -> Void)? = nil,
+        onStep: ((String) -> Void)? = nil
     ) throws -> ResultCard {
         guard item.state == .resultReady else {
             throw LabDBError.invalidTransition("Chỉ có thể yêu cầu Code lại từ trạng thái result_ready.")
@@ -327,7 +369,7 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         return try finishCode(project: project, item: item, worktreePath: wtPath, baseCommit: baseCommit,
                               note: "Đang kiểm lại sau khi code lại", doneNote: "Kết quả sau code lại sẵn sàng",
-                              workerReport: runRes.text, by: "\(workerProvider.displayName) · \(workerModel)")
+                              workerReport: runRes.text, by: "\(workerProvider.displayName) · \(workerModel)", onStep: onStep)
     }
 
     /// Reasons Merge is locked, one line per blocking gate. Empty means Merge may proceed.

@@ -42,6 +42,20 @@ final class LabStore: ObservableObject {
     @Published var variants: [VariantCandidate] = []
     @Published var variantReviews: [String: VariantReview] = [:]
     @Published var gitStatus: GitStatusSnapshot?
+    /// Plan file of a project without the evolution plugin (ROADMAP.md, docs/PLAN.md…); nil when it has none.
+    @Published var roadmap: ProjectRoadmap?
+    /// Commits of the selected project, newest first («Hành trình» of a project without the evolution plugin).
+    @Published var repoHistory: [GitHistoryEntry] = []
+    /// Every AI job of the selected project (the «Hành trình» cost view); `jobs` keeps only the latest 50.
+    @Published var projectJobs: [JobRecord] = []
+    /// «Hiểu dự án» (Tổng quan of a project without the evolution plugin): repo scan, AI profile, questions, command trials.
+    @Published var repoScan: RepoScan?
+    @Published var projectProfile: ProjectProfileRecord?
+    @Published var profileRunning = false
+    @Published var projectQA: [ProjectQA] = []
+    @Published var qaRunning = false
+    /// Verify-command trials by command text: nil while running.
+    @Published var verifyTrials: [String: VerifyTrialResult?] = [:]
     @Published var dbBundle: SoulDBBundle?
     @Published var memoryReviews: [Int64: MemoryReview] = [:]
     @Published var jobs: [JobRecord] = []
@@ -52,6 +66,8 @@ final class LabStore: ObservableObject {
     // Live streaming log & Canary test results (v1.3)
     @Published var activeLogPath: String?
     @Published var liveLogText: String = ""
+    /// Last time the followed log grew: a long silence while the lab is busy is shown in the log drawer.
+    @Published var liveLogChangedAt = Date()
     private var logPollTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
 
@@ -80,7 +96,10 @@ final class LabStore: ObservableObject {
 
     @Published var isStopped: Bool = false
     @Published var isBusy: Bool = false
-    @Published var busyMessage: String = ""
+    /// What the running action is doing right now; every step of a multi-step run replaces it (owner 02/12/2026: a log that
+    /// says «xong» while the lab still works must not leave the owner guessing).
+    @Published var busyMessage: String = "" { didSet { if busyMessage != oldValue { busyMessageSince = Date() } } }
+    @Published private(set) var busyMessageSince = Date()
     // A message that names a ticket («… #6 …») gets «Xem» (owner 02/12/2026: every message about a ticket can open it).
     @Published var bannerError: String? { didSet { if bannerError != oldValue { bannerItemId = ticketId(in: bannerError) } } }
     @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerItemId = ticketId(in: bannerSuccess) } } }
@@ -233,6 +252,15 @@ final class LabStore: ObservableObject {
         if let first = projects.first {
             self.selectedProjectId = first.id
         }
+        // For screenshots: SOUL_LAB_PROJECT=<id> opens that project first.
+        if let id = ProcessInfo.processInfo.environment["SOUL_LAB_PROJECT"], projects.contains(where: { $0.id == id }) {
+            self.selectedProjectId = id
+        }
+        // For screenshots: SOUL_LAB_ITEM=<ticket id> opens that ticket in the improvement tab.
+        if let raw = ProcessInfo.processInfo.environment["SOUL_LAB_ITEM"], let itemId = Int64(raw) {
+            self.destination = .improvement
+            self.focusItemId = itemId
+        }
         self.allItems = (try? database.listItems()) ?? []
 
         round.report = { [weak self] error, success in
@@ -259,6 +287,12 @@ final class LabStore: ObservableObject {
             self.runMeasurementReport(item: item, runs: runs, provider: choice.provider, model: choice.model, effort: choice.effort)
         }
         round.onLogPath = { [weak self] path in self?.startLiveLogPolling(path: path) }
+
+        let interrupted = eng.recoverInterruptedItems()
+        if !interrupted.isEmpty {
+            bannerError = "Lần trước My Lab tắt giữa chừng: " + interrupted.map { "#\($0.id) (\($0.state.label))" }.joined(separator: ", ")
+                + " chuyển sang Lỗi. Mở ticket để chạy lại bước đó."
+        }
     }
 
     var selectedProject: Project? {
@@ -343,6 +377,9 @@ final class LabStore: ObservableObject {
         projects = (try? db.listProjects()) ?? []
         allItems = (try? db.listItems()) ?? []
         jobs = (try? db.listJobs(projectId: selectedProjectId)) ?? []
+        projectJobs = (try? db.listJobs(projectId: selectedProjectId, limit: 5000)) ?? []
+        projectProfile = ProjectProfileRecord.latest(db: db, projectId: selectedProjectId)
+        projectQA = ProjectQA.all(db: db, projectId: selectedProjectId)
         memoryReviews = (try? db.listMemoryReviews(projectId: selectedProjectId)) ?? [:]
         variantReviews = (try? db.listVariantReviews(projectId: selectedProjectId)) ?? [:]
 
@@ -353,10 +390,14 @@ final class LabStore: ObservableObject {
         let branch = project.defaultBranch
         let hasEvo = project.hasEvolutionPlugin
         let pathsCopy = paths
+        let projectId = project.id
         round.refresh(project: project, items: allItems)
 
         Task.detached(priority: .userInitiated) {
             let git = GitInspector.inspect(repoPath: repoPath)
+            let plan = hasEvo ? nil : ProjectRoadmap.load(repoPath: repoPath)
+            let scan = hasEvo ? nil : RepoScan.scan(repoPath: repoPath)
+            let history = hasEvo ? [] : GitInspector.history(repoPath: repoPath)
             let evo = hasEvo ? SoulEvolutionParser.loadSnapshot(repoPath: repoPath) : nil
             let decs = hasEvo ? SoulEvolutionParser.loadDecisions(repoPath: repoPath, defaultBranch: branch) : []
             let logs = hasEvo ? SoulEvolutionParser.loadLeadLog(repoPath: repoPath, limit: 12) : []
@@ -372,7 +413,12 @@ final class LabStore: ObservableObject {
             let soulModels = SoulModelCatalog.options(repoPath: repoPath, paths: pathsCopy)
 
             await MainActor.run {
+                // The owner may have picked another project while this one was loading.
+                guard self.selectedProjectId == projectId else { return }
                 self.gitStatus = git
+                self.roadmap = plan
+                self.repoScan = scan
+                self.repoHistory = history
                 self.evolution = evo
                 self.decisions = decs
                 self.leadLogEntries = logs
@@ -393,8 +439,37 @@ final class LabStore: ObservableObject {
     }
 
     func selectProject(_ id: String) {
+        guard id != selectedProjectId else { return refreshAll() }
         selectedProjectId = id
+        // Data of the previous project must not show under the new one while it loads.
+        gitStatus = nil
+        roadmap = nil
+        repoHistory = []
+        repoScan = nil
+        verifyTrials = [:]
+        evolution = nil
         refreshAll()
+    }
+
+    /// Drag in the sidebar: moves `id` by `steps` places in the list (not saved until `saveProjectOrder`).
+    func shiftProject(_ id: String, by steps: Int) -> Int {
+        guard let from = projects.firstIndex(where: { $0.id == id }) else { return 0 }
+        let to = min(max(from + steps, 0), projects.count - 1)
+        guard to != from else { return 0 }
+        projects.insert(projects.remove(at: from), at: to)
+        return to - from
+    }
+
+    /// The list order becomes the priorities 1…n.
+    func saveProjectOrder() {
+        do {
+            for i in projects.indices where projects[i].priority != i + 1 {
+                projects[i].priority = i + 1
+                try db.upsertProject(projects[i])
+            }
+        } catch {
+            bannerError = error.localizedDescription
+        }
     }
 
     func registerProject(_ project: Project) {
@@ -482,10 +557,14 @@ final class LabStore: ObservableObject {
                 let plan = try engineRef.runPlanning(
                     project: project, item: item, packet: packet, packetContent: packetContent,
                     mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel, proposerEffort: proposerEffort.rawValue,
-                    criticProvider: criticProvider, criticModel: criticModel, criticEffort: criticEffort.rawValue
-                ) { logPath in
-                    Task { @MainActor in self.startLiveLogPolling(path: logPath) }
-                }
+                    criticProvider: criticProvider, criticModel: criticModel, criticEffort: criticEffort.rawValue,
+                    onLogPathReady: { logPath in
+                        Task { @MainActor in self.startLiveLogPolling(path: logPath) }
+                    },
+                    onStep: { text in
+                        Task { @MainActor in self.busyMessage = "Lập kế hoạch #\(item.id) · \(text)" }
+                    }
+                )
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
@@ -526,9 +605,11 @@ final class LabStore: ObservableObject {
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let card = try engineRef.executeAndMeasure(project: project, item: item, plan: plan, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue) { logPath in
-                    Task { @MainActor in self.startLiveLogPolling(path: logPath) }
-                }
+                let card = try engineRef.executeAndMeasure(
+                    project: project, item: item, plan: plan, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue,
+                    onLogPathReady: { logPath in Task { @MainActor in self.startLiveLogPolling(path: logPath) } },
+                    onStep: { text in Task { @MainActor in self.busyMessage = "#\(item.id) vòng 1 · \(text)" } }
+                )
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
@@ -560,9 +641,11 @@ final class LabStore: ObservableObject {
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let card = try engineRef.reworkAndMeasure(project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue) { logPath in
-                    Task { @MainActor in self.startLiveLogPolling(path: logPath) }
-                }
+                let card = try engineRef.reworkAndMeasure(
+                    project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue,
+                    onLogPathReady: { logPath in Task { @MainActor in self.startLiveLogPolling(path: logPath) } },
+                    onStep: { text in Task { @MainActor in self.busyMessage = "#\(item.id) vòng \(item.subRound + 2) · \(text)" } }
+                )
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
@@ -608,12 +691,17 @@ final class LabStore: ObservableObject {
     func startLiveLogPolling(path: String) {
         activeLogPath = path
         liveLogText = ""
+        liveLogChangedAt = Date()
         logPollTask?.cancel()
         logPollTask = Task {
             while !Task.isCancelled {
                 if let text = try? String(contentsOfFile: path, encoding: .utf8) {
                     let shown = URL(fileURLWithPath: path).lastPathComponent.hasPrefix("job-") ? WorkerAdapter.readableLog(text) : text
-                    self.liveLogText = shown.count > 12_000 ? String(shown.suffix(12_000)) : shown
+                    let trimmed = shown.count > 12_000 ? String(shown.suffix(12_000)) : shown
+                    if trimmed != self.liveLogText {
+                        self.liveLogText = trimmed
+                        self.liveLogChangedAt = Date()
+                    }
                     self.updateLiveCost(logPath: path, logText: text)
                 }
                 if !self.isBusy && !self.round.running { break }

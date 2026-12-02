@@ -6,6 +6,19 @@ struct ContentView: View {
     @EnvironmentObject var store: LabStore
     @State private var showRegisterProject = false
     @State private var projectFilter = ""
+    /// Project card being dragged to a new place in the list (its place is its priority).
+    @State private var draggingProjectId: String?
+    /// How far the dragged card sits from its current place in the list, and how much of the drag already became list moves.
+    @State private var dragOffset: CGFloat = 0
+    @State private var dragConsumed: CGFloat = 0
+    @State private var projectRowHeight: CGFloat = 58
+
+    private var isSoulProject: Bool { store.selectedProject?.hasEvolutionPlugin == true }
+
+    /// Tickets of the selected project waiting for the owner.
+    private var projectInboxCount: Int {
+        store.inboxItems.filter { $0.projectId == store.selectedProjectId }.count
+    }
 
     private var filteredProjects: [Project] {
         let q = projectFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -25,8 +38,11 @@ struct ContentView: View {
                 VStack(spacing: 0) {
                     topRightUtilityBar
                     statusBanners
+                    // Top-aligned and clipped: a screen taller than the window is cut at the bottom,
+                    // never centred so that its title slides under the window's title bar.
                     detailView
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                        .clipped()
                 }
                 .liquidGlassPanel(cornerRadius: 18, opacity: 0.50)
             }
@@ -54,7 +70,12 @@ struct ContentView: View {
     private var topRightUtilityBar: some View {
         HStack(spacing: 10) {
             if let proj = store.selectedProject {
-                LiquidPill(text: proj.id.uppercased(), dotColor: LiquidPalette.accentBlue)
+                HStack(spacing: 6) {
+                    ProjectIconView(project: proj, size: 18)
+                    Text(proj.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
+                }
                 if let evo = store.evolution, proj.hasEvolutionPlugin {
                     LiquidPill(
                         text: "Cấp \(evo.level)/7 · \(evo.progress)%",
@@ -156,9 +177,17 @@ struct ContentView: View {
 
             // Consolidated 3 Core Tabs
             VStack(spacing: 4) {
-                navRow(.overview, title: "Tổng quan & Lộ trình", icon: "map")
-                navRow(.soulJourney, title: "Hành trình Soul", icon: "chart.line.uptrend.xyaxis")
-                navRow(.improvement, title: "Cải tiến & Duyệt", icon: "wand.and.stars", badge: store.inboxItems.count)
+                // Each project has its own management screens: SoulCore (evolution plugin) keeps its roadmap,
+                // Soul DB and data review; other projects get a report, their own journey and the improvement lab.
+                if isSoulProject {
+                    navRow(.overview, title: "Tổng quan & Lộ trình", icon: "map")
+                    navRow(.soulJourney, title: "Hành trình Soul", icon: "chart.line.uptrend.xyaxis")
+                    navRow(.improvement, title: "Cải tiến & Duyệt", icon: "wand.and.stars", badge: projectInboxCount)
+                } else {
+                    navRow(.overview, title: "Tổng quan", icon: "map")
+                    navRow(.soulJourney, title: "Hành trình", icon: "chart.line.uptrend.xyaxis")
+                    navRow(.improvement, title: "Lab cải tiến", icon: "flask", badge: projectInboxCount)
+                }
             }
 
             Divider().overlay(Color.white.opacity(0.08))
@@ -189,33 +218,7 @@ struct ContentView: View {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 8) {
                     ForEach(filteredProjects) { project in
-                        let selected = project.id == store.selectedProjectId
-                        let openCount = store.allItems.filter { $0.projectId == project.id && !$0.state.isTerminal }.count
-                        Button {
-                            store.selectProject(project.id)
-                        } label: {
-                            HStack(alignment: .top, spacing: 8) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(project.id.uppercased())
-                                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                                        .foregroundColor(LiquidPalette.accentBlue)
-                                    Text(project.name)
-                                        .font(.system(size: 12.5, weight: .medium))
-                                        .foregroundColor(LiquidPalette.textPrimary(scheme))
-                                    Text("\(openCount) đang mở · ưu tiên \(project.priority)")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(LiquidPalette.textMuted(scheme))
-                                }
-                                Spacer()
-                                lightDot(store.projectLight(for: project))
-                                    .padding(.top, 4)
-                            }
-                            .padding(11)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .liquidGlassCard(cornerRadius: 13, highlighted: selected)
-                        }
-                        .buttonStyle(.plain)
-                        .pointerCursor()
+                        projectCard(project)
                     }
                 }
             }
@@ -351,14 +354,84 @@ struct ContentView: View {
     private var detailView: some View {
         switch store.destination {
         case .overview:
-            OverviewView()
+            if isSoulProject { OverviewView() } else { ProjectOverviewView() }
         case .soulJourney:
-            SoulJourneyView()
+            if isSoulProject { SoulJourneyView() } else { ProjectJourneyView() }
         case .improvement:
             ImprovementHubView()
         case .settings:
             SettingsView()
         }
+    }
+
+    /// One project in the sidebar. Click selects it; dragging it up or down changes its place, and the place is its
+    /// priority (1 on top). A plain view with gestures, not a Button: on macOS a Button swallows the drag.
+    private func projectCard(_ project: Project) -> some View {
+        let selected = project.id == store.selectedProjectId
+        let dragging = draggingProjectId == project.id
+        let openCount = store.allItems.filter { $0.projectId == project.id && !$0.state.isTerminal }.count
+        let pitch = projectRowHeight + 8
+        return HStack(alignment: .top, spacing: 9) {
+            ProjectIconView(project: project, size: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(project.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(LiquidPalette.textPrimary(scheme))
+                    .lineLimit(1)
+                Text("\(openCount) mở · ưu tiên \(project.priority)")
+                    .font(.system(size: 11))
+                    .lineLimit(1)
+                    .foregroundColor(LiquidPalette.textMuted(scheme))
+            }
+            Spacer()
+            lightDot(store.projectLight(for: project))
+                .padding(.top, 4)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassCard(cornerRadius: 13, highlighted: selected || dragging)
+        .background(GeometryReader { geo in
+            Color.clear.onAppear { projectRowHeight = geo.size.height }
+        })
+        .contentShape(Rectangle())
+        .scaleEffect(dragging ? 1.03 : 1)
+        .shadow(color: .black.opacity(dragging ? 0.22 : 0), radius: 10, y: 4)
+        .offset(y: dragging ? dragOffset : 0)
+        .zIndex(dragging ? 1 : 0)
+        .pointerCursor()
+        .help(projectFilter.isEmpty ? "Bấm để mở · kéo lên xuống để đổi thứ tự ưu tiên" : "")
+        .onTapGesture { store.selectProject(project.id) }
+        .gesture(
+            // Global space: the card's own space moves with it when the list reorders under the pointer.
+            DragGesture(minimumDistance: 5, coordinateSpace: .global)
+                .onChanged { value in
+                    if draggingProjectId != project.id {
+                        draggingProjectId = project.id
+                        dragConsumed = 0
+                    }
+                    let steps = Int(((value.translation.height - dragConsumed) / pitch).rounded())
+                    if steps != 0 {
+                        // The list move and the offset change together, so the card stays under the pointer.
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            let moved = store.shiftProject(project.id, by: steps)
+                            dragConsumed += CGFloat(moved) * pitch
+                            dragOffset = value.translation.height - dragConsumed
+                        }
+                    } else {
+                        dragOffset = value.translation.height - dragConsumed
+                    }
+                }
+                .onEnded { _ in
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        dragOffset = 0
+                        draggingProjectId = nil
+                    }
+                    dragConsumed = 0
+                    store.saveProjectOrder()
+                },
+            // Off while a search filter hides part of the list.
+            including: projectFilter.isEmpty ? .all : .subviews
+        )
     }
 
     private func lightDot(_ light: ProjectLight) -> some View {
