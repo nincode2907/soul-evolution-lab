@@ -98,7 +98,7 @@ public struct MySQLClientConfig: Equatable, Sendable {
 
     public var fileText: String {
         """
-        # Tài khoản chỉ đọc của Soul Evolution Lab (tạo bởi lab). Không chia sẻ file này.
+        # Tài khoản chỉ đọc của My Lab (tạo bởi lab). Không chia sẻ file này.
         [client]
         user=\(user)
         password=\(password)

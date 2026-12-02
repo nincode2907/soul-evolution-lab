@@ -118,26 +118,31 @@ struct ContentView: View {
         .padding(.bottom, 10)
     }
 
+    /// The lab's logo (`MyLabLogo.png` in the app bundle); the old symbol when running outside the bundle.
+    @ViewBuilder
+    private var brandLogo: some View {
+        if let url = Bundle.main.url(forResource: "MyLabLogo", withExtension: "png"), let image = NSImage(contentsOf: url) {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 36, height: 36)
+                .shadow(color: Color.black.opacity(0.18), radius: 3, y: 1.5)
+        } else {
+            Image(systemName: "flask.fill")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: 36, height: 36)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color(red: 0.4, green: 0.4, blue: 0.9)))
+        }
+    }
+
     private var sidebarPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             // App Brand Header
             HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(red: 0.45, green: 0.68, blue: 1.0), Color(red: 0.34, green: 0.32, blue: 0.88)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 34, height: 34)
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(.white)
-                }
+                brandLogo
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Soul Lab")
+                    Text("My Lab")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundColor(LiquidPalette.textPrimary(scheme))
                     Text("Claude · Gemini · Codex")

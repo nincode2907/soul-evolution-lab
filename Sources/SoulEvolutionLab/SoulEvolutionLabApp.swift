@@ -10,7 +10,7 @@ struct SoulEvolutionLabApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Soul Evolution Lab") {
+        WindowGroup("My Lab") {
             ContentView()
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)

@@ -1,10 +1,10 @@
-# Soul Evolution Lab — Bản thiết kế v1 (Swift / macOS)
+# My Lab (Soul Evolution Lab) — Bản thiết kế v1 (Swift / macOS)
 
 Cập nhật: 20/11/2026 (mục 8 thêm 21/11 sáng, mục 9 thêm 21/11 chiều). Bản này đã viết lại hoàn toàn theo các quyết định đã chốt của chủ sở hữu (L1–L9 và Q15–Q27 trong `soul-core/docs/evolution/decisions.md`): **ứng dụng Mac gốc viết bằng Swift**, **không có job đêm của lab**, dữ liệu nằm ở `~/.soul-lab/`, đọc MySQL của Soul qua tài khoản chỉ đọc `soullab_ro`, và hỗ trợ nhiều dự án ngay từ lược đồ đầu tiên.
 
 ## 1. Tóm tắt và ranh giới
 
-1. **Lab là gì:** ứng dụng macOS gốc (`Soul Evolution Lab.app`) đóng vai trò **mặt phẳng điều khiển** cho vòng tiến hóa của SoulCore (và về sau là các dự án khác): đọc trạng thái & git, xem bằng chứng thật từ DB chỉ đọc, theo dõi ngân sách ngày (400M token / 4.000 lượt gọi), tạo mục cải tiến, lập kế hoạch bằng `claude` hoặc `agy` (1 model hoặc giao thức 3 vòng), chạy thực thi trong worktree cô lập, đo trước/sau, xem diff và chỉ gộp khi chủ sở hữu bấm **Merge**.
+1. **Lab là gì:** ứng dụng macOS gốc (`My Lab.app`) đóng vai trò **mặt phẳng điều khiển** cho vòng tiến hóa của SoulCore (và về sau là các dự án khác): đọc trạng thái & git, xem bằng chứng thật từ DB chỉ đọc, theo dõi ngân sách ngày (400M token / 4.000 lượt gọi), tạo mục cải tiến, lập kế hoạch bằng `claude` hoặc `agy` (1 model hoặc giao thức 3 vòng), chạy thực thi trong worktree cô lập, đo trước/sau, xem diff và chỉ gộp khi chủ sở hữu bấm **Merge**.
 2. **Lab không phải:** không phải Soul, không phải IDE (không trình soạn mã, không terminal nhúng — chỉ có nút mở VS Code và Terminal), không có job đêm của riêng lab (Soul vẫn tự phân tích ban đêm theo Q17/Q24; lab chỉ đọc và hiển thị kết quả), không tự gộp, không `git push`, không đọc `.env` của SoulCore, không khởi động lại container.
 3. **Bất biến giữ nguyên (N1–N6, Q3–Q27):**
    - Mọi chuyển trạng thái quan trọng (`plan_ready → plan_approved`, `result_ready → merged/discarded`) chỉ đi qua nút bấm của chủ sở hữu.

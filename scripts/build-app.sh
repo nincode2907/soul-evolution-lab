@@ -1,10 +1,11 @@
 #!/bin/sh
-# Builds "Soul Evolution Lab.app" from SwiftPM (Command Line Tools are enough, no Xcode project).
-# Output: dist/Soul Evolution Lab.app
+# Builds "My Lab.app" from SwiftPM (Command Line Tools are enough, no Xcode project).
+# Output: dist/My Lab.app
+# Icon: Resources/AppIcon.icns (rebuild it from Resources/MyLabIcon.svg with scripts/make-icon.sh).
 set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
-APP="$REPO/dist/Soul Evolution Lab.app"
+APP="$REPO/dist/My Lab.app"
 VERSION=${SOUL_LAB_VERSION:-1.0.0}
 BUILD=$(date -u +%Y%m%d%H%M)
 
@@ -15,14 +16,17 @@ BIN="$(swift build -c release --show-bin-path)/SoulEvolutionLab"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/SoulEvolutionLab"
+cp "$REPO/Resources/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$REPO/Resources/MyLabLogo.png" "$APP/Contents/Resources/MyLabLogo.png"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleIdentifier</key><string>vn.soulcore.evolutionlab</string>
-  <key>CFBundleName</key><string>Soul Evolution Lab</string>
-  <key>CFBundleDisplayName</key><string>Soul Evolution Lab</string>
+  <key>CFBundleName</key><string>My Lab</string>
+  <key>CFBundleDisplayName</key><string>My Lab</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleExecutable</key><string>SoulEvolutionLab</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -31,7 +35,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSHumanReadableCopyright</key><string>Soul Evolution Lab · Local Control Plane</string>
+  <key>NSHumanReadableCopyright</key><string>My Lab · Local Control Plane</string>
 </dict></plist>
 PLIST
 

@@ -1,4 +1,4 @@
-# Soul Evolution Lab
+# My Lab (Soul Evolution Lab)
 
 Ứng dụng macOS gốc viết bằng **Swift / SwiftUI** làm trạm điều hành vòng tiến hóa cho SoulCore (và về sau nhiều dự án): xem trạng thái & git, đọc bằng chứng từ DB chỉ đọc, theo dõi ngân sách ngày, lập kế hoạch cải tiến với `claude` / `agy`, chạy trong worktree cô lập, đo kiểm và duyệt Merge/Discard.
 
@@ -43,7 +43,7 @@ swift test
 sh scripts/build-app.sh
 
 # Mở ứng dụng
-open "dist/Soul Evolution Lab.app"
+open "dist/My Lab.app"
 ```
 
 Thử trên thư mục dữ liệu tạm, không đụng `~/.soul-lab/`:
