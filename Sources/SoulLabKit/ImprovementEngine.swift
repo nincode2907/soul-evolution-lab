@@ -137,7 +137,8 @@ public final class ImprovementEngine: @unchecked Sendable {
         }
         let gitStatus = GitInspector.inspect(repoPath: project.repoPath)
         let branchName = item.branch ?? "lab/item-\(item.id)-\(item.slug)"
-        let wtURL = paths.worktreePath(projectId: project.id, itemId: item.id)
+        // A worktree the owner asked to continue («Làm tiếp») is used where it is; otherwise the lab's own.
+        let wtURL = isAdoptedWorktree(item) ? URL(fileURLWithPath: item.worktreePath!) : paths.worktreePath(projectId: project.id, itemId: item.id)
         // A new worktree branches from the default branch as it is NOW (main moves while items wait for approval); the commit saved at
         // item creation would make every later «trước» run a different code from the one the worktree started on.
         let currentBase = GitInspector.refCommit(repoPath: project.repoPath, ref: project.defaultBranch) ?? gitStatus.headCommit
@@ -236,7 +237,8 @@ public final class ImprovementEngine: @unchecked Sendable {
 
     /// Step 5b: Owner discards result card and cleans up worktree.
     public func discardItem(project: Project, item: ImprovementItem, card: ResultCard?) throws {
-        if let wt = item.worktreePath {
+        // A worktree the lab did not create is left alone: deleting one goes through «Xoá worktree», with the owner deciding.
+        if let wt = item.worktreePath, !isAdoptedWorktree(item) {
             try? GitInspector.removeWorktree(repoPath: project.repoPath, worktreePath: wt, branchName: item.branch)
         }
         if let card {

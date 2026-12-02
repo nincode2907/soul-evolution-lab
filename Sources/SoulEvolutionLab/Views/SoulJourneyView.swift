@@ -291,6 +291,6 @@ struct SoulJourneyView: View {
             .padding(24)
         }
         .frame(width: 540, height: 320)
-        .preferredColorScheme(store.isDarkMode ? .dark : .light)
+        .preferredColorScheme(store.preferredScheme)
     }
 }

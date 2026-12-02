@@ -6,6 +6,8 @@ import SwiftUI
 struct StateTimelineView: View {
     @Environment(\.colorScheme) private var scheme
     let events: [ItemEvent]
+    /// A gate re-test ticket: «result_ready» reads «Đã đo».
+    var gateTest = false
 
     var body: some View {
         let ordered = events.sorted { $0.at == $1.at ? $0.id > $1.id : $0.at > $1.at }
@@ -47,7 +49,7 @@ struct StateTimelineView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(to?.label ?? ev.toState)
+                    Text(gateTest && to == .resultReady ? "Đã đo" : (to?.label ?? ev.toState))
                         .font(.system(size: 13, weight: isFirst ? .bold : .semibold))
                         .foregroundColor(failed ? LiquidPalette.accentCoral : LiquidPalette.textPrimary(scheme))
                     if let from, ev.fromState != "none" {

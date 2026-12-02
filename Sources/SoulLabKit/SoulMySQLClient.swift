@@ -10,53 +10,26 @@ public enum SoulMySQLClient {
     }
 
     public static func loadBundle(paths: LabPaths, tokenCap: Int = defaultTokenCap, callCap: Int = defaultCallCap) -> SoulDBBundle {
-        let cnf = paths.mysqlConfigURL
-        guard FileManager.default.fileExists(atPath: cnf.path) else {
-            return SoulDBBundle(
-                configured: false,
-                connected: false,
-                errorMessage: "Chưa có file cấu hình kết nối chỉ đọc tại \(cnf.path)",
-                budget: nil,
-                reliability: nil,
-                failedTurns: [],
-                rejectedMemories: [],
-                latestDiagnosis: nil
-            )
+        func failed(_ configured: Bool, _ message: String) -> SoulDBBundle {
+            SoulDBBundle(configured: configured, connected: false, errorMessage: message, budget: nil, reliability: nil,
+                         failedTurns: [], rejectedMemories: [], latestDiagnosis: nil)
         }
-        guard let mysql = mysqlBinary() else {
-            return SoulDBBundle(
-                configured: true,
-                connected: false,
-                errorMessage: "Không tìm thấy lệnh `mysql` trên máy (/opt/homebrew/bin/mysql).",
-                budget: nil,
-                reliability: nil,
-                failedTurns: [],
-                rejectedMemories: [],
-                latestDiagnosis: nil
-            )
+        guard FileManager.default.fileExists(atPath: paths.mysqlConfigURL.path) else {
+            return failed(false, "Chưa có tài khoản chỉ đọc (\(paths.mysqlConfigURL.path)). Mở Cài đặt → «Tạo tài khoản chỉ đọc».")
         }
-
-        // Ping read-only session first
+        let conn: MySQLConnection
         do {
-            _ = try queryTSV(mysql: mysql, cnfPath: cnf.path, sql: "SELECT 1;")
+            conn = try MySQLConnection.open(paths: paths)
+            _ = try queryTSV(conn, sql: "SELECT 1;")
         } catch {
-            return SoulDBBundle(
-                configured: true,
-                connected: false,
-                errorMessage: "Không kết nối được MySQL chỉ đọc: \(error.localizedDescription)",
-                budget: nil,
-                reliability: nil,
-                failedTurns: [],
-                rejectedMemories: [],
-                latestDiagnosis: nil
-            )
+            return failed(true, "Không kết nối được MySQL chỉ đọc: \(error.localizedDescription)")
         }
 
-        let budget = fetchDailyBudget(mysql: mysql, cnfPath: cnf.path, tokenCap: tokenCap, callCap: callCap)
-        let reliability = fetchReliability(mysql: mysql, cnfPath: cnf.path)
-        let failedTurns = fetchFailedTurns(mysql: mysql, cnfPath: cnf.path)
-        let rejectedMemories = fetchRejectedMemories(mysql: mysql, cnfPath: cnf.path)
-        let diagnosis = fetchLatestDiagnosis(mysql: mysql, cnfPath: cnf.path)
+        let budget = fetchDailyBudget(conn: conn, tokenCap: tokenCap, callCap: callCap)
+        let reliability = fetchReliability(conn: conn)
+        let failedTurns = fetchFailedTurns(conn: conn)
+        let rejectedMemories = fetchRejectedMemories(conn: conn)
+        let diagnosis = fetchLatestDiagnosis(conn: conn)
 
         return SoulDBBundle(
             configured: true,
@@ -70,23 +43,15 @@ public enum SoulMySQLClient {
         )
     }
 
-    private static func queryTSV(mysql: String, cnfPath: String, sql: String) throws -> [[String]] {
-        let guardedSQL = "SET SESSION TRANSACTION READ ONLY; \(sql)"
-        let out = try ProcessRunner.run(
-            executable: mysql,
-            arguments: ["--defaults-extra-file=\(cnfPath)", "--batch", "--raw", "--skip-column-names", "-e", guardedSQL],
-            timeoutSeconds: 15
-        )
-        guard out.exitCode == 0 else {
-            throw NSError(domain: "SoulMySQLClient", code: Int(out.exitCode), userInfo: [NSLocalizedDescriptionKey: out.stderr.trimmingCharacters(in: .whitespacesAndNewlines)])
-        }
-        return out.stdout
+    static func queryTSV(_ conn: MySQLConnection, sql: String) throws -> [[String]] {
+        let out = try conn.run(sql: "SET SESSION TRANSACTION READ ONLY; \(sql)")
+        return out
             .components(separatedBy: .newlines)
             .filter { !$0.isEmpty }
             .map { $0.components(separatedBy: "\t") }
     }
 
-    private static func fetchDailyBudget(mysql: String, cnfPath: String, tokenCap: Int, callCap: Int) -> DailyBudgetSnapshot? {
+    private static func fetchDailyBudget(conn: MySQLConnection, tokenCap: Int, callCap: Int) -> DailyBudgetSnapshot? {
         let sql = """
         SELECT COALESCE(purpose, 'unknown'), COALESCE(model, 'unknown'), COUNT(*), COALESCE(SUM(total_tokens), 0)
         FROM model_usage
@@ -94,7 +59,7 @@ public enum SoulMySQLClient {
         GROUP BY purpose, model
         ORDER BY SUM(total_tokens) DESC;
         """
-        guard let rows = try? queryTSV(mysql: mysql, cnfPath: cnfPath, sql: sql) else { return nil }
+        guard let rows = try? queryTSV(conn, sql: sql) else { return nil }
         var totalTokens = 0
         var totalCalls = 0
         var byPurpose: [PurposeUsage] = []
@@ -117,7 +82,7 @@ public enum SoulMySQLClient {
         )
     }
 
-    private static func fetchReliability(mysql: String, cnfPath: String) -> ReliabilitySnapshot? {
+    private static func fetchReliability(conn: MySQLConnection) -> ReliabilitySnapshot? {
         let countSQL = """
         SELECT
             SUM(CASE WHEN status = 'completed' AND (error IS NULL OR error = '') THEN 1 ELSE 0 END),
@@ -125,7 +90,7 @@ public enum SoulMySQLClient {
         FROM conversation_turns
         WHERE created_at >= UTC_TIMESTAMP() - INTERVAL 14 DAY;
         """
-        guard let cRows = try? queryTSV(mysql: mysql, cnfPath: cnfPath, sql: countSQL),
+        guard let cRows = try? queryTSV(conn, sql: countSQL),
               let first = cRows.first, first.count >= 2 else { return nil }
         let completed = Int(first[0]) ?? 0
         let failed = Int(first[1]) ?? 0
@@ -138,16 +103,16 @@ public enum SoulMySQLClient {
         WHERE status = 'completed' AND elapsed_ms IS NOT NULL AND created_at >= UTC_TIMESTAMP() - INTERVAL 14 DAY
         ORDER BY elapsed_ms ASC;
         """
-        let latValues = ((try? queryTSV(mysql: mysql, cnfPath: cnfPath, sql: latSQL)) ?? [])
+        let latValues = ((try? queryTSV(conn, sql: latSQL)) ?? [])
             .compactMap { $0.first.flatMap(Int.init) }
         let p50 = percentile(latValues, 0.50)
         let p95 = percentile(latValues, 0.95)
 
         let toolErrSQL = "SELECT COUNT(*) FROM tool_calls WHERE status != 'ok' AND status != 'proposed' AND created_at >= UTC_TIMESTAMP() - INTERVAL 24 HOUR;"
-        let toolErr = ((try? queryTSV(mysql: mysql, cnfPath: cnfPath, sql: toolErrSQL)) ?? []).first?.first.flatMap(Int.init) ?? 0
+        let toolErr = ((try? queryTSV(conn, sql: toolErrSQL)) ?? []).first?.first.flatMap(Int.init) ?? 0
 
         let resErrSQL = "SELECT COUNT(*) FROM research_calls WHERE status != 'ok' AND created_at >= UTC_TIMESTAMP() - INTERVAL 24 HOUR;"
-        let resErr = ((try? queryTSV(mysql: mysql, cnfPath: cnfPath, sql: resErrSQL)) ?? []).first?.first.flatMap(Int.init) ?? 0
+        let resErr = ((try? queryTSV(conn, sql: resErrSQL)) ?? []).first?.first.flatMap(Int.init) ?? 0
 
         return ReliabilitySnapshot(
             days: 14,
@@ -161,7 +126,7 @@ public enum SoulMySQLClient {
         )
     }
 
-    private static func fetchFailedTurns(mysql: String, cnfPath: String) -> [FailedTurnEvidence] {
+    private static func fetchFailedTurns(conn: MySQLConnection) -> [FailedTurnEvidence] {
         // Strictly excludes `context` column (Q16, L7).
         let sql = """
         SELECT id, COALESCE(created_at, ''), COALESCE(status, ''), COALESCE(error, ''), COALESCE(model, ''),
@@ -173,7 +138,7 @@ public enum SoulMySQLClient {
         ORDER BY id DESC
         LIMIT 30;
         """
-        guard let rows = try? queryTSV(mysql: mysql, cnfPath: cnfPath, sql: sql) else { return [] }
+        guard let rows = try? queryTSV(conn, sql: sql) else { return [] }
         return rows.compactMap { r in
             guard r.count >= 8, let id = Int64(r[0]) else { return nil }
             return FailedTurnEvidence(
@@ -189,25 +154,38 @@ public enum SoulMySQLClient {
         }
     }
 
-    private static func fetchRejectedMemories(mysql: String, cnfPath: String) -> [MemoryCandidateRow] {
+    /// Memory proposals the gate refused: `tool_calls` of `de_xuat_ky_uc` with status `rejected` (what the «Ký ức động» gate
+    /// counts, e.g. «19/42 lần gọi bị từ chối»). The refusal reason is not stored; the proposal's topic and kind are.
+    /// `memory_candidates` has no `status` column (checked on the real database 02/12/2026); candidates the owner refused
+    /// carry `rejected_at` and are listed after the gate's refusals.
+    private static func fetchRejectedMemories(conn: MySQLConnection) -> [MemoryCandidateRow] {
         let sql = """
-        SELECT id, REPLACE(REPLACE(COALESCE(topic, ''), '\\t', ' '), '\\n', ' '),
-               COALESCE(status, ''),
-               REPLACE(REPLACE(COALESCE(rejection_reason, ''), '\\t', ' '), '\\n', ' '),
+        SELECT id, REPLACE(REPLACE(COALESCE(IF(JSON_VALID(args_json), JSON_UNQUOTE(JSON_EXTRACT(args_json, '$.topic')), NULL), ''), '\\t', ' '), '\\n', ' '),
+               'rejected', CONCAT('cổng từ chối đề xuất · loại ', COALESCE(IF(JSON_VALID(args_json), JSON_UNQUOTE(JSON_EXTRACT(args_json, '$.kind')), NULL), '?')),
                COALESCE(created_at, '')
-        FROM memory_candidates
-        WHERE status = 'rejected' OR rejection_reason IS NOT NULL
+        FROM tool_calls
+        WHERE tool = 'de_xuat_ky_uc' AND status = 'rejected'
         ORDER BY id DESC
         LIMIT 40;
         """
-        guard let rows = try? queryTSV(mysql: mysql, cnfPath: cnfPath, sql: sql) else { return [] }
-        return rows.compactMap { r in
+        var out: [MemoryCandidateRow] = ((try? queryTSV(conn, sql: sql)) ?? []).compactMap { r in
             guard r.count >= 5, let id = Int64(r[0]) else { return nil }
             return MemoryCandidateRow(id: id, topic: r[1], status: r[2], rejectionReason: r[3], createdAt: r[4])
         }
+        let owner = """
+        SELECT id, REPLACE(REPLACE(COALESCE(topic, ''), '\\t', ' '), '\\n', ' '), 'owner_rejected',
+               REPLACE(REPLACE(LEFT(COALESCE(rejection_reason, 'sếp từ chối'), 200), '\\t', ' '), '\\n', ' '), COALESCE(rejected_at, '')
+        FROM memory_candidates WHERE rejected_at IS NOT NULL ORDER BY id DESC LIMIT 20;
+        """
+        out += ((try? queryTSV(conn, sql: owner)) ?? []).compactMap { r in
+            guard r.count >= 5, let id = Int64(r[0]) else { return nil }
+            // Negative ids keep the owner's refusals apart from tool-call ids in the lab's đúng/oan reviews.
+            return MemoryCandidateRow(id: -id, topic: r[1], status: r[2], rejectionReason: r[3], createdAt: r[4])
+        }
+        return out
     }
 
-    private static func fetchLatestDiagnosis(mysql: String, cnfPath: String) -> DiagnosisSnapshot? {
+    private static func fetchLatestDiagnosis(conn: MySQLConnection) -> DiagnosisSnapshot? {
         let sql = """
         SELECT id, COALESCE(round, ''), COALESCE(created_at, ''),
                REPLACE(REPLACE(LEFT(COALESCE(summary, ''), 500), '\\t', ' '), '\\n', ' '),
@@ -217,7 +195,7 @@ public enum SoulMySQLClient {
         ORDER BY id DESC
         LIMIT 1;
         """
-        guard let r = (try? queryTSV(mysql: mysql, cnfPath: cnfPath, sql: sql))?.first, r.count >= 5, let id = Int64(r[0]) else {
+        guard let r = (try? queryTSV(conn, sql: sql))?.first, r.count >= 5, let id = Int64(r[0]) else {
             return nil
         }
         return DiagnosisSnapshot(id: id, round: r[1], createdAt: r[2], summary: r[3], status: r[4])
@@ -228,15 +206,9 @@ public enum SoulMySQLClient {
     /// check that rolls back and leaves none). Reads only `created_at` and `finished_at`, never text.
     /// Returns nil when there are no turns; throws when the read-only account is missing or the database is down.
     public static func secondsSinceLastOwnerTurn(paths: LabPaths) throws -> Int? {
-        let cnf = paths.mysqlConfigURL
-        guard FileManager.default.fileExists(atPath: cnf.path) else {
-            throw NSError(domain: "SoulMySQLClient", code: 1, userInfo: [NSLocalizedDescriptionKey: "Chưa có tài khoản chỉ đọc (\(cnf.path))."])
-        }
-        guard let mysql = mysqlBinary() else {
-            throw NSError(domain: "SoulMySQLClient", code: 2, userInfo: [NSLocalizedDescriptionKey: "Không tìm thấy lệnh `mysql`."])
-        }
+        let conn = try MySQLConnection.open(paths: paths)
         let sql = "SELECT TIMESTAMPDIFF(SECOND, GREATEST(MAX(created_at), COALESCE(MAX(finished_at), MAX(created_at))), UTC_TIMESTAMP()) FROM conversation_turns;"
-        let rows = try queryTSV(mysql: mysql, cnfPath: cnf.path, sql: sql)
+        let rows = try queryTSV(conn, sql: sql)
         guard let cell = rows.first?.first, cell != "NULL", let seconds = Int(cell) else { return nil }
         return max(0, seconds)
     }

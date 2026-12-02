@@ -11,6 +11,12 @@ struct OverviewView: View {
     @State private var aiProvider: WorkerProvider = .claude
     @State private var aiModel: String = "claude-sonnet-5-5"
     @State private var aiEffort: WorkerEffort = .medium
+    /// Lines of «Chờ sếp quyết» the owner ticked; together they become one command (owner 02/12: one item).
+    @State private var pickedWaiting: [String] = []
+    /// Gates ticked for a re-test on Soul's real model, and the model Soul answers with.
+    @State private var pickedGates: Set<String> = []
+    @State private var gateSoulModel: String = ""
+    @State private var allowUnknownOwner = false
 
     /// Effort is shown for Claude and Codex, and for Gemini models whose id carries no effort suffix.
     private var aiShowsEffort: Bool {
@@ -46,6 +52,7 @@ struct OverviewView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
+        .background(MeasurementSheetHost(round: store.round, allowUnknown: $allowUnknownOwner))
         .onAppear {
             if let lvl = store.evolution?.level, lvl > 0 {
                 selectedLevelDetail = lvl
@@ -53,6 +60,7 @@ struct OverviewView: View {
             aiProvider = store.defaultAIProvider
             aiModel = store.defaultAIModel
             aiEffort = store.defaultAIEffort
+            if gateSoulModel.isEmpty { gateSoulModel = store.soulModelOptions.first?.id ?? "" }
         }
     }
 
@@ -183,7 +191,7 @@ struct OverviewView: View {
                         .font(.system(size: 12.5))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                     Spacer()
-                    Text(picked.status.replacingOccurrences(of: "**", with: ""))
+                    MarkdownText(picked.status)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundColor(LiquidPalette.textMuted(scheme))
                 }
@@ -205,8 +213,18 @@ struct OverviewView: View {
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                 ForEach(evo.level3Gates) { gate in
+                    let testable = LevelTracking.testSuite(forGate: gate.name) != nil
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
+                        HStack(spacing: 6) {
+                            if testable {
+                                Toggle("", isOn: Binding(
+                                    get: { pickedGates.contains(gate.name) },
+                                    set: { if $0 { pickedGates.insert(gate.name) } else { pickedGates.remove(gate.name) } }
+                                ))
+                                .toggleStyle(.checkbox)
+                                .labelsHidden()
+                                .help("Chọn để test lại cửa này trên model thật của Soul")
+                            }
                             Text(gate.name.uppercased())
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .tracking(0.6)
@@ -218,21 +236,76 @@ struct OverviewView: View {
                         }
                         ProgressView(value: Double(gate.score), total: Double(max(1, gate.maxScore)))
                             .tint(gateColor(gate.score))
-                        Text("Ngưỡng: \(gate.threshold)")
+                        MarkdownText("Ngưỡng: \(gate.threshold)")
                             .font(.system(size: 11))
                             .foregroundColor(LiquidPalette.textMuted(scheme))
                             .lineLimit(2)
-                        Text(gate.current)
+                        MarkdownText(gate.current)
                             .font(.system(size: 11.5))
                             .foregroundColor(LiquidPalette.textSecondary(scheme))
                             .lineLimit(3)
+                        Spacer(minLength: 0)
+                        if let r = store.gateResults[gate.name] {
+                            gateResultBadge(r)
+                        } else if !testable {
+                            Text(LevelTracking.untestableReason(forGate: gate.name))
+                                .font(.system(size: 10.5))
+                                .foregroundColor(LiquidPalette.textMuted(scheme))
+                                .italic()
+                        }
                     }
                     .padding(13)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: 190, alignment: .topLeading)
                     .liquidGlassCard(cornerRadius: 14)
                 }
             }
+            if !pickedGates.isEmpty {
+                gateTestBar
+            }
         }
+    }
+
+    private func gateResultBadge(_ r: GateResult) -> some View {
+        let color = r.verdict.met == true ? LiquidPalette.accentEmerald : (r.verdict.met == false ? LiquidPalette.accentCoral : LiquidPalette.accentAmber)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(r.verdict.met == true ? "ĐẠT NGƯỠNG" : (r.verdict.met == false ? "CHƯA ĐẠT" : "ĐÃ ĐO"))
+                    .font(.system(size: 10, weight: .bold)).tracking(0.5)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Capsule().fill(color.opacity(0.18)))
+                    .foregroundColor(color)
+                Text("Test lại \(StateTimelineView.timeText(r.run.recordedAt))\(r.run.detail?.model.map { " · \($0)" } ?? "")")
+                    .font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+            }
+            Text(r.verdict.line).font(.system(size: 11)).foregroundColor(LiquidPalette.textSecondary(scheme)).lineLimit(2)
+        }
+    }
+
+    /// Ticked gates → model Soul answers with → the usual measurement confirmation (cost, owner not chatting) → real run on main.
+    private var gateTestBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "testtube.2").foregroundColor(LiquidPalette.accentBlue)
+            Text("Test lại \(pickedGates.count) cửa trên model thật của Soul với")
+                .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+            Picker("", selection: $gateSoulModel) {
+                ForEach(store.soulModelOptions, id: \.id) { o in Text(o.label).tag(o.id) }
+            }
+            .labelsHidden()
+            .frame(width: 230)
+            Button {
+                store.prepareGateTest(gateNames: Array(pickedGates).sorted(), soulModel: gateSoulModel)
+            } label: {
+                Label("Lập kế hoạch đo", systemImage: "play.fill")
+            }
+            .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+            .disabled(gateSoulModel.isEmpty || store.round.running || store.isStopped)
+            .help("Mở bảng xác nhận: số lần gọi ước tính, chi phí, kiểm sếp không chat. Chưa gọi model nào cho tới khi sếp xác nhận.")
+            Spacer()
+            Button("Bỏ chọn") { pickedGates = [] }.buttonStyle(LiquidGlassButtonStyle())
+        }
+        .padding(12)
+        .liquidGlassCard(cornerRadius: 12)
+        .onAppear { if gateSoulModel.isEmpty { gateSoulModel = store.soulModelOptions.first?.id ?? "" } }
     }
 
     private func waitingAndNextSection(_ evo: EvolutionStateSnapshot) -> some View {
@@ -276,20 +349,34 @@ struct OverviewView: View {
                     .foregroundColor(LiquidPalette.textMuted(scheme))
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(evo.waitingOwner, id: \.self) { line in
+                        let on = pickedWaiting.contains(line)
                         HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "questionmark.circle.fill")
-                                .font(.system(size: 13))
-                                .foregroundColor(LiquidPalette.accentAmber)
+                            Toggle("", isOn: Binding(get: { on }, set: { toggleWaiting(line, $0) }))
+                                .toggleStyle(.checkbox)
+                                .labelsHidden()
                             MarkdownText(line)
                                 .font(.system(size: 12.5))
-                                .foregroundColor(LiquidPalette.textPrimary(scheme))
+                                .foregroundColor(on ? LiquidPalette.textPrimary(scheme) : LiquidPalette.textSecondary(scheme))
                                 .textSelection(.enabled)
                             Spacer(minLength: 4)
-                            Button("Chọn") {
-                                aiCommandText = line
+                        }
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                    }
+                    if !evo.waitingOwner.isEmpty {
+                        HStack {
+                            Text(pickedWaiting.isEmpty ? "Tích các việc muốn giao, chúng được gộp thành một lệnh." : "Đã chọn \(pickedWaiting.count) việc · gộp thành một mục")
+                                .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                            Spacer()
+                            if !pickedWaiting.isEmpty {
+                                Button("Bỏ chọn") { pickedWaiting = []; aiCommandText = "" }
+                                    .buttonStyle(LiquidGlassButtonStyle()).controlSize(.small)
                             }
-                            .buttonStyle(LiquidGlassButtonStyle())
-                            .controlSize(.small)
+                            Button(pickedWaiting.count == evo.waitingOwner.count ? "Bỏ chọn tất cả" : "Chọn tất cả") {
+                                if pickedWaiting.count == evo.waitingOwner.count { pickedWaiting = []; aiCommandText = "" }
+                                else { pickedWaiting = evo.waitingOwner; aiCommandText = commandText(for: pickedWaiting) }
+                            }
+                            .buttonStyle(LiquidGlassButtonStyle()).controlSize(.small)
                         }
                     }
 
@@ -337,6 +424,7 @@ struct OverviewView: View {
                             kind: .capability
                         )
                         aiCommandText = ""
+                        pickedWaiting = []
                         store.destination = .improvement
                     } label: {
                         HStack {
@@ -354,6 +442,17 @@ struct OverviewView: View {
             }
             .frame(width: 375)
         }
+    }
+
+    private func toggleWaiting(_ line: String, _ on: Bool) {
+        if on { if !pickedWaiting.contains(line) { pickedWaiting.append(line) } } else { pickedWaiting.removeAll { $0 == line } }
+        aiCommandText = commandText(for: pickedWaiting)
+    }
+
+    /// One line → the line itself; several → a numbered list under one instruction.
+    private func commandText(for lines: [String]) -> String {
+        guard lines.count > 1 else { return lines.first ?? "" }
+        return "Xử lý giúp sếp \(lines.count) việc đang chờ quyết:\n" + lines.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
     }
 
     private func gitCard(_ git: GitStatusSnapshot) -> some View {
@@ -374,24 +473,8 @@ struct OverviewView: View {
                     }
                     Spacer()
                 }
-                if !git.worktrees.isEmpty {
-                    Divider().overlay(Color.white.opacity(0.08))
-                    ForEach(git.worktrees) { wt in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(wt.branch) (\(wt.head))")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                    .foregroundColor(LiquidPalette.textPrimary(scheme))
-                                Text(wt.path)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(LiquidPalette.textMuted(scheme))
-                            }
-                            Spacer()
-                            Button("VS Code") { GitInspector.openInVSCode(path: wt.path) }.buttonStyle(LiquidGlassButtonStyle())
-                            Button("Terminal") { GitInspector.openInTerminal(path: wt.path) }.buttonStyle(LiquidGlassButtonStyle())
-                        }
-                    }
-                }
+                Divider().overlay(Color.white.opacity(0.08))
+                WorktreesPanel()
             }
             .padding(14)
             .liquidGlassCard(cornerRadius: 14)
@@ -414,5 +497,28 @@ struct OverviewView: View {
             LevelInfo(level: 6, name: "Tổng chỉ huy", usage: "Điều phối đội tác tử con trong sandbox", status: "Chưa có"),
             LevelInfo(level: 7, name: "Lõi tự tiến hóa", usage: "Tự viết công cụ, tự cải thiện có đối chứng", status: "Chưa có"),
         ]
+    }
+}
+
+
+/// Shows the measurement confirmation sheet of a gate re-test started from the Overview (the round store is a separate object,
+/// so it is observed here).
+struct MeasurementSheetHost: View {
+    @EnvironmentObject var store: LabStore
+    @ObservedObject var round: RoundStore
+    @Binding var allowUnknown: Bool
+
+    var body: some View {
+        Color.clear
+            .sheet(item: Binding(get: { round.pending }, set: { if $0 == nil { round.cancelPending() } })) { p in
+                MeasurementConfirmSheet(round: round, pending: p, allowUnknown: $allowUnknown, replan: {
+                    if let project = store.selectedProject {
+                        round.prepare(project: project, item: p.item, phase: p.plan.phase, requests: p.requests,
+                                      allowUnknownOwner: allowUnknown, soulModel: p.plan.soulModel)
+                    }
+                })
+                .environmentObject(store)
+                .preferredColorScheme(store.preferredScheme)
+            }
     }
 }

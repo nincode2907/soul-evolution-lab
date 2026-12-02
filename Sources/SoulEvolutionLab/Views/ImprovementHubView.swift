@@ -52,6 +52,8 @@ struct ImprovementHubView: View {
     @State private var reviewProvider: WorkerProvider = .agy
     @State private var reviewModel: String = "gemini-4-neon-medium"
     @State private var reviewEffort: WorkerEffort = .medium
+    @State private var showUsageScan = false
+    @State private var deletingItem: ImprovementItem?
     @State private var showFullReview = false
 
     private var stageFilteredItems: [ImprovementItem] {
@@ -70,6 +72,15 @@ struct ImprovementHubView: View {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return byStage }
         return byStage.filter { $0.title.lowercased().contains(q) || "#\($0.id)".contains(q) }
+    }
+
+    /// «Xem» on a message: show every ticket and select that one.
+    private func focusRequestedItem() {
+        guard let id = store.focusItemId else { return }
+        stage = .all
+        searchText = ""
+        selectedItemId = id
+        store.focusItemId = nil
     }
 
     private var selectedItem: ImprovementItem? {
@@ -91,11 +102,6 @@ struct ImprovementHubView: View {
                             tint: LiquidPalette.accentBlue,
                             filled: true
                         )
-                        LiquidPill(
-                            text: "Chi phí vòng: \(store.roundAICost.usdText)\(store.roundMeasureCost > 0 ? " · đo ≥ \(store.roundMeasureCost.usdText)" : "")",
-                            dotColor: LiquidPalette.accentAmber
-                        )
-                        .help("\(store.roundJobs.count) lượt gọi AI, \(store.roundTokens.formatted()) token, giá theo codex-server/data/models.json. Lượt đo trên model thật của Soul chỉ báo tổng token nên tính theo giá đầu vào (con số tối thiểu).")
                     }
                 }
                 Spacer()
@@ -133,35 +139,47 @@ struct ImprovementHubView: View {
         }
         .padding(.horizontal, 24)
         .padding(.bottom, 20)
+        .onChange(of: store.focusItemId) { _ in focusRequestedItem() }
+        .alert(
+            "Xoá ticket này?",
+            isPresented: Binding(get: { deletingItem != nil }, set: { if !$0 { deletingItem = nil } }),
+            presenting: deletingItem
+        ) { item in
+            Button("Xoá #\(item.id)", role: .destructive) { store.deleteItem(item); deletingItem = nil }
+            Button("Giữ lại", role: .cancel) { deletingItem = nil }
+        } message: { item in
+            Text("«\(item.title)» cùng kế hoạch, lượt gọi model, số đo và lịch sử của nó sẽ bị xoá khỏi lab. \(item.worktreePath != nil && !store.engine.isAdoptedWorktree(item) ? "Worktree lab tạo cho ticket này cũng bị xoá." : "")")
+        }
         .onAppear {
+            focusRequestedItem()
             codeProvider = store.defaultWorkerProvider
             codeModel = store.defaultWorkerModel
             codeEffort = store.defaultWorkerEffort
         }
         .sheet(isPresented: $showCreateSheet) {
-            createItemSheet.preferredColorScheme(store.isDarkMode ? .dark : .light)
+            createItemSheet.preferredColorScheme(store.preferredScheme)
         }
         .sheet(isPresented: $showPlanRoom) {
             if let item = selectedItem {
                 PlanRoomSheet(item: item)
                     .environmentObject(store)
-                    .preferredColorScheme(store.isDarkMode ? .dark : .light)
+                    .preferredColorScheme(store.preferredScheme)
             }
         }
         .sheet(isPresented: $showReworkSheet) {
             if let item = selectedItem {
                 reworkFeedbackSheet(item: item)
-                    .preferredColorScheme(store.isDarkMode ? .dark : .light)
+                    .preferredColorScheme(store.preferredScheme)
             }
         }
         .sheet(item: Binding(get: { store.round.batchPlan.map { BatchBox(plan: $0) } }, set: { if $0 == nil { store.round.batchPlan = nil } })) { box in
             BatchSheet(round: store.round, plan: box.plan)
                 .environmentObject(store)
-                .preferredColorScheme(store.isDarkMode ? .dark : .light)
+                .preferredColorScheme(store.preferredScheme)
         }
         .sheet(item: Binding(get: { store.round.exportBundle.map { ExportBox(bundle: $0) } }, set: { if $0 == nil { store.round.exportBundle = nil } })) { box in
             ExportSheet(round: store.round, bundle: box.bundle, title: store.round.exportItemTitle)
-                .preferredColorScheme(store.isDarkMode ? .dark : .light)
+                .preferredColorScheme(store.preferredScheme)
         }
     }
 
@@ -273,6 +291,13 @@ struct ImprovementHubView: View {
                 }.buttonStyle(.plain).pointerCursor()
 
                 Spacer()
+                Button {
+                    showUsageScan = true
+                } label: {
+                    Label("Quét dữ liệu sử dụng", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                .help("Quét lượt chat thật của sếp với Soul theo khoảng thời gian; đủ dữ liệu thì chạy vòng nhận xét cải tiến")
                 if evidenceSubTab == 0 {
                     let approvedCount = store.variantReviews.values.filter { $0.verdict == "approved" }.count
                     if approvedCount > 0 {
@@ -379,6 +404,11 @@ struct ImprovementHubView: View {
                 Spacer()
             }
         }
+        .sheet(isPresented: $showUsageScan) {
+            UsageScanSheet()
+                .environmentObject(store)
+                .preferredColorScheme(store.preferredScheme)
+        }
     }
 
     private var variantsInboxView: some View {
@@ -468,12 +498,18 @@ struct ImprovementHubView: View {
                                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                                 .foregroundColor(LiquidPalette.accentBlue)
                                             Spacer()
-                                            statePill(item.state)
+                                            statePill(item.state, item: item)
                                         }
                                         Text(item.title)
                                             .font(.system(size: 13, weight: .semibold))
                                             .foregroundColor(LiquidPalette.textPrimary(scheme))
                                             .lineLimit(2)
+                                        let cost = store.ticketCost(itemId: item.id)
+                                        if cost > 0 {
+                                            Text(cost.usdText)
+                                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                                .foregroundColor(LiquidPalette.accentAmber)
+                                        }
                                     }
                                     .padding(12)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -519,7 +555,7 @@ struct ImprovementHubView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             LiquidPill(text: "\(item.cycleLabel) · #\(item.id)", tint: LiquidPalette.accentBlue, filled: true)
-                            statePill(item.state)
+                            statePill(item.state, item: item)
                             if let branch = item.branch {
                                 LiquidPill(text: branch)
                             }
@@ -529,14 +565,33 @@ struct ImprovementHubView: View {
                             .foregroundColor(LiquidPalette.textPrimary(scheme))
                     }
                     Spacer()
-                    if let wt = item.worktreePath {
-                        HStack(spacing: 6) {
+                    HStack(spacing: 6) {
+                        let cost = store.ticketCost(itemId: item.id)
+                        if cost > 0 {
+                            LiquidPill(text: "Chi phí ticket \(cost.usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber)
+                                .help("Gọi AI và đo trên model thật của riêng ticket này (chi tiết: Lịch sử → Model & chi phí)")
+                        }
+                        if let wt = item.worktreePath {
                             Button("VS Code") { GitInspector.openInVSCode(path: wt) }.buttonStyle(LiquidGlassButtonStyle())
                             Button("Terminal") { GitInspector.openInTerminal(path: wt) }.buttonStyle(LiquidGlassButtonStyle())
                         }
+                        Button {
+                            deletingItem = item
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentCoral))
+                        .help("Xoá ticket (hỏi lại trước khi xoá)")
+                        .disabled(item.state.isActive && store.isRunningSomething)
                     }
                 }
 
+                if item.title.hasPrefix(LabStore.gateTestPrefix) {
+                    MeasurementResultsPanel(item: item, measurements: measurements)
+                    if !measurements.isEmpty || store.reportRunning.contains(item.id) {
+                        MeasurementReportSection(item: item, measurements: measurements)
+                    }
+                } else {
                 // Action Bar matching current stage (with inline model + effort selection for Code)
                 VStack(alignment: .leading, spacing: 10) {
                     Text("KHUNG DUYỆT & RA LỆNH CODE (\(item.cycleLabel.uppercased()))")
@@ -619,6 +674,7 @@ struct ImprovementHubView: View {
                 }
                 .padding(14)
                 .liquidGlassCard(cornerRadius: 14)
+                }
 
                 if !item.summary.isEmpty {
                     VStack(alignment: .leading, spacing: 5) {
@@ -730,7 +786,11 @@ struct ImprovementHubView: View {
                     .liquidGlassCard(cornerRadius: 14)
                 }
 
-                StateTimelineView(events: events)
+                if !item.title.hasPrefix(LabStore.gateTestPrefix), !measurements.isEmpty {
+                    MeasurementReportSection(item: item, measurements: measurements)
+                }
+
+                ItemHistoryView(events: events, jobs: store.jobsByItem[item.id] ?? [], measurements: measurements, gateTest: item.title.hasPrefix(LabStore.gateTestPrefix))
             }
         }
     }
@@ -979,7 +1039,11 @@ struct ImprovementHubView: View {
         return Color.clear
     }
 
-    private func statePill(_ state: ItemState) -> some View {
+    private func statePill(_ state: ItemState, item: ImprovementItem? = nil) -> some View {
+        // A gate re-test has no plan, code or merge: its states read Nháp → Đang đo → Đã đo.
+        if let item, item.title.hasPrefix(LabStore.gateTestPrefix), state == .resultReady {
+            return LiquidPill(text: "Đã đo", dotColor: LiquidPalette.accentEmerald, tint: LiquidPalette.accentEmerald, filled: true)
+        }
         let color: Color = {
             if state.needsOwnerAttention { return LiquidPalette.accentAmber }
             if state == .merged { return LiquidPalette.accentEmerald }

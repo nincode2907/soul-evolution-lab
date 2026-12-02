@@ -122,7 +122,8 @@ extension ImprovementEngine {
     // MARK: Measurement (every start needs the owner's confirmation of the exact plan)
 
     public func planMeasurement(
-        project: Project, item: ImprovementItem, phase: String, requests: [SuiteRequest], allowUnknownOwnerActivity: Bool = false
+        project: Project, item: ImprovementItem, phase: String, requests: [SuiteRequest], allowUnknownOwnerActivity: Bool = false,
+        soulModel: String? = nil
     ) throws -> (plan: MeasurementPlan, spend: MeasurementSpend, commands: [String]) {
         let config = roundConfig(for: project)
         let suites = suiteRegistry(for: project)
@@ -131,7 +132,8 @@ extension ImprovementEngine {
         let commit = GitInspector.headCommit(repoPath: codePath ?? project.repoPath) ?? "-"
         let plan = try MeasurementPlanner.makePlan(
             project: project, item: item, phase: phase, commit: commit, requests: requests, suites: suites,
-            ownerIdleSeconds: config.ownerIdleMinutes * 60, stored: storedSuiteCosts(for: project), allowUnknownOwnerActivity: allowUnknownOwnerActivity
+            ownerIdleSeconds: config.ownerIdleMinutes * 60, stored: storedSuiteCosts(for: project), allowUnknownOwnerActivity: allowUnknownOwnerActivity,
+            soulModel: soulModel
         )
         let ledger = RoundLedger(db: db)
         let spend = MeasurementPlanner.spend(plan: plan, ledger: ledger)

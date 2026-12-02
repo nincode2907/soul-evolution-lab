@@ -102,15 +102,15 @@ struct GatePanel: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 12)
-        .sheet(item: $waiveCheck) { c in waiveSheet(c).preferredColorScheme(store.isDarkMode ? .dark : .light) }
+        .sheet(item: $waiveCheck) { c in waiveSheet(c).preferredColorScheme(store.preferredScheme) }
         .sheet(isPresented: $showPaste) { pasteSheet(title: "Dán kết quả PHPUnit", text: $pasteText, action: "Ghi kết quả test") {
             if let p = store.selectedProject { round.pasteTestOutput(project: p, item: item, text: pasteText) }
             pasteText = ""
-        }.preferredColorScheme(store.isDarkMode ? .dark : .light) }
+        }.preferredColorScheme(store.preferredScheme) }
         .sheet(isPresented: $showClaim) { pasteSheet(title: "Lời khai của agent về kết quả của nó", text: $claimText, action: "Ghi lời khai (không phải số đo)") {
             if let p = store.selectedProject { round.agentClaim(project: p, item: item, text: claimText, by: "agent") }
             claimText = ""
-        }.preferredColorScheme(store.isDarkMode ? .dark : .light) }
+        }.preferredColorScheme(store.preferredScheme) }
     }
 
     private func checkRow(_ c: GateCheck) -> some View {
@@ -262,7 +262,7 @@ struct MeasurePanel: View {
         .sheet(item: Binding(get: { round.pending }, set: { if $0 == nil { round.cancelPending() } })) { p in
             MeasurementConfirmSheet(round: round, pending: p, allowUnknown: $allowUnknown, replan: { prepare(p.plan.phase) })
                 .environmentObject(store)
-                .preferredColorScheme(store.isDarkMode ? .dark : .light)
+                .preferredColorScheme(store.preferredScheme)
         }
     }
 
@@ -312,6 +312,10 @@ struct MeasurementConfirmSheet: View {
     @Binding var allowUnknown: Bool
     let replan: () -> Void
     @State private var showCommands = false
+    @State private var summarize = true
+    @State private var sumProvider: WorkerProvider = .claude
+    @State private var sumModel = "claude-sonnet-5-5"
+    @State private var sumEffort: WorkerEffort = .medium
 
     var body: some View {
         let plan = pending.plan
@@ -325,6 +329,8 @@ struct MeasurementConfirmSheet: View {
                 Text("Xác nhận đo — tốn lần gọi model thật").font(.system(size: 20, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
                 Text("Mục #\(pending.item.id) · \(plan.phase == "before" ? "TRƯỚC trên main" : (plan.phase == "after" ? "SAU trên worktree" : "LEAD đo lại trên main")) · mã \(plan.commit)")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                Text("Soul trả lời bằng: \(plan.soulModel ?? "model trong .env của dự án")")
+                    .font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue)
 
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(pending.requests, id: \.suiteId) { r in
@@ -348,6 +354,19 @@ struct MeasurementConfirmSheet: View {
 
                 ownerBlock
 
+                VStack(alignment: .leading, spacing: 6) {
+                    Toggle(isOn: $summarize) {
+                        Text("AI tổng kết sau khi đo: đo có đúng không, so với ngưỡng và lần trước, vì sao trượt, làm gì tiếp")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
+                    .toggleStyle(.checkbox)
+                    if summarize {
+                        ModelPickerRow(provider: $sumProvider, model: $sumModel, effort: $sumEffort, providerWidth: 96, modelWidth: 200, effortWidth: 96)
+                    }
+                }
+                .padding(10)
+                .liquidGlassCard(cornerRadius: 10)
+
                 DisclosureGroup(isExpanded: $showCommands) {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(pending.commands, id: \.self) { c in Text(c).font(.system(size: 10.5, design: .monospaced)).textSelection(.enabled).foregroundColor(LiquidPalette.textSecondary(scheme)) }
@@ -358,6 +377,7 @@ struct MeasurementConfirmSheet: View {
                     Spacer()
                     Button("Không đo") { round.cancelPending() }.buttonStyle(LiquidGlassButtonStyle())
                     Button("Xác nhận và đo") {
+                        round.summaryChoice = summarize ? (sumProvider, sumModel, sumProvider == .agy ? nil : sumEffort) : nil
                         if let p = store.selectedProject { round.confirmAndRun(project: p) }
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
@@ -366,8 +386,13 @@ struct MeasurementConfirmSheet: View {
             }
             .padding(24)
         }
-        .frame(width: 640)
-        .frame(minHeight: 470)
+        .frame(width: 680)
+        .frame(minHeight: 540)
+        .onAppear {
+            sumProvider = store.defaultAIProvider
+            sumModel = store.defaultAIModel
+            sumEffort = store.defaultAIEffort
+        }
     }
 
     @ViewBuilder
@@ -416,7 +441,7 @@ struct FindingsPanel: View {
                 }
                 ForEach(all) { f in findingRow(f) }
             }
-            .sheet(item: $rejecting) { f in rejectSheet(f).preferredColorScheme(store.isDarkMode ? .dark : .light) }
+            .sheet(item: $rejecting) { f in rejectSheet(f).preferredColorScheme(store.preferredScheme) }
         }
     }
 
@@ -632,10 +657,10 @@ struct LevelGatesView: View {
                         ForEach(row.drivers, id: \.self) { d in LiquidPill(text: d.label, tint: LiquidPalette.accentAmber, filled: true) }
                         Spacer()
                     }
-                    Text("Ngưỡng: \(row.threshold)").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    MarkdownText("Ngưỡng: \(row.threshold)").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text("Hiện có (levels.md): \(row.current)").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
+                            MarkdownText("Hiện có (levels.md): \(row.current)").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
                             Text("«Cái gì làm nó tiến» là cách lab đọc chữ trong ngưỡng, không phải số liệu của levels.md.").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
                             if let cmd = row.evidenceCommand {
                                 Text("Lệnh bằng chứng: \(cmd)").font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)).textSelection(.enabled)
@@ -677,7 +702,7 @@ struct LevelGatesView: View {
                 .padding(22)
             }
             .frame(width: 600, height: 380)
-            .preferredColorScheme(store.isDarkMode ? .dark : .light)
+            .preferredColorScheme(store.preferredScheme)
         }
     }
 }

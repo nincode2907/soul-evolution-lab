@@ -45,7 +45,7 @@ struct ContentView: View {
         .sheet(isPresented: $showRegisterProject) {
             RegisterProjectSheet()
                 .environmentObject(store)
-                .preferredColorScheme(store.isDarkMode ? .dark : .light)
+                .preferredColorScheme(store.preferredScheme)
         }
     }
 
@@ -72,12 +72,12 @@ struct ContentView: View {
                 }
             } label: {
                 HStack(spacing: 5) {
-                    Image(systemName: store.isDarkMode ? "moon.stars.fill" : "sun.max.fill")
-                    Text(store.isDarkMode ? "Dark" : "Light")
+                    Image(systemName: store.appearance.icon)
+                    Text(store.appearance.label)
                 }
             }
             .buttonStyle(LiquidGlassButtonStyle())
-            .help("Chuyển đổi giao diện Dark / Light Mode")
+            .help("Giao diện: Sáng → Tối → Hệ thống (theo macOS). Bấm để đổi.")
 
             // Settings tab icon
             Button {
@@ -278,12 +278,26 @@ struct ContentView: View {
         if store.isRunningSomething {
             HStack(spacing: 10) {
                 ProgressView().scaleEffect(0.65)
-                Text(store.isBusy ? store.busyMessage : (store.round.progressText.isEmpty ? "Đang đo trên model thật…" : store.round.progressText))
-                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                    .lineLimit(1)
+                if let until = store.round.waitUntil, !store.isBusy {
+                    // The owner chatted: count down to the next chunk instead of «chờ thêm 3 phút».
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        let left = max(0, Int(until.timeIntervalSince(ctx.date)))
+                        Text(left > 0
+                             ? "Sếp vừa chat · chạy \(store.round.waitChunk) sau \(left / 60):\(String(format: "%02d", left % 60))"
+                             : "Sếp vừa chat · đang kiểm lại lượt chat…")
+                            .font(.system(size: 12.5, design: .monospaced)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text(store.isBusy ? store.busyMessage : (store.round.progressText.isEmpty ? "Đang chạy…" : store.round.progressText))
+                        .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                        .lineLimit(1)
+                }
                 Spacer()
-                LiquidPill(text: "Vòng \(store.currentCycleNumber): \(store.roundAICost.usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber, filled: true)
-                    .help("Chi phí AI của vòng đang chạy, cập nhật liên tục theo token × giá model")
+                if let t = store.runningTicket {
+                    LiquidPill(text: "#\(t.id) · \(store.ticketCost(itemId: t.id).usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber, filled: true)
+                        .help("Chi phí của ticket «\(t.title)» (cập nhật liên tục). Mỗi ticket tính riêng.")
+                }
                 Button {
                     store.pauseRound()
                 } label: {
@@ -302,6 +316,9 @@ struct ContentView: View {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundColor(LiquidPalette.accentCoral)
                 Text(err).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                 Spacer()
+                if store.bannerItemId != nil {
+                    Button("Xem") { store.openBannerItem() }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                }
                 Button("Đóng") { store.bannerError = nil }.buttonStyle(LiquidGlassButtonStyle())
             }
             .padding(.horizontal, 22)
@@ -313,6 +330,9 @@ struct ContentView: View {
                 Image(systemName: "checkmark.circle.fill").foregroundColor(LiquidPalette.accentEmerald)
                 Text(ok).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                 Spacer()
+                if store.bannerItemId != nil {
+                    Button("Xem") { store.openBannerItem() }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                }
                 Button("Đóng") { store.bannerSuccess = nil }.buttonStyle(LiquidGlassButtonStyle())
             }
             .padding(.horizontal, 22)

@@ -29,6 +29,17 @@ final class RoundStore: ObservableObject {
     @Published var exportBundle: ExportBundle?
     @Published var exportItemTitle = ""
     @Published var batchPlan: BatchPlan?
+    /// When the owner chatted recently: the time the next chunk may start (countdown in the top bar) and which chunk.
+    @Published var waitUntil: Date?
+    @Published var waitChunk = ""
+    /// The ticket being measured now (its own cost shows in the top bar).
+    @Published var runningItemId: Int64?
+    /// «AI tổng kết» picked in the confirmation sheet: after the measurement it writes the report into the ticket. nil = none.
+    @Published var summaryChoice: (provider: WorkerProvider, model: String, effort: WorkerEffort?)?
+    /// Ticket of the last message, for the «Xem» button of the banner.
+    var lastItemId: Int64?
+    /// Called after a measurement is stored: the lab then writes the report with `summaryChoice`.
+    var onMeasured: (ImprovementItem, [BaseSuiteRun], (provider: WorkerProvider, model: String, effort: WorkerEffort?)?) -> Void = { _, _, _ in }
 
     private let engine: ImprovementEngine
     private let db: LabDatabase
@@ -76,11 +87,11 @@ final class RoundStore: ObservableObject {
     // MARK: Measurement
 
     /// Step 1: build the plan and show it. Starts nothing.
-    func prepare(project: Project, item: ImprovementItem, phase: String, requests: [SuiteRequest], allowUnknownOwner: Bool) {
+    func prepare(project: Project, item: ImprovementItem, phase: String, requests: [SuiteRequest], allowUnknownOwner: Bool, soulModel: String? = nil) {
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
-                let p = try engineRef.planMeasurement(project: project, item: item, phase: phase, requests: requests, allowUnknownOwnerActivity: allowUnknownOwner)
+                let p = try engineRef.planMeasurement(project: project, item: item, phase: phase, requests: requests, allowUnknownOwnerActivity: allowUnknownOwner, soulModel: soulModel)
                 let activity = OwnerFirst.evaluate(probe: MySQLOwnerActivityProbe(paths: engineRef.paths), requiredIdleSeconds: p.plan.ownerIdleSeconds)
                 await MainActor.run {
                     self.pending = PendingMeasurement(item: item, plan: p.plan, spend: p.spend, commands: p.commands, requests: requests, ownerActivity: activity)
@@ -98,30 +109,57 @@ final class RoundStore: ObservableObject {
         guard let p = pending, !running else { return }
         pending = nil
         running = true
+        runningItemId = p.item.id
         progressText = "Bắt đầu: kiểm lượt chat gần nhất của sếp…"
         let engineRef = engine
+        let summary = summaryChoice
+        // A gate re-test ticket shows where it is: Nháp → Đang đo → Đã đo (its own states; improvement tickets keep theirs).
+        let isGateTest = p.item.title.hasPrefix(LabStore.gateTestPrefix)
+        if isGateTest { try? engineRef.db.transitionItem(id: p.item.id, to: .measuring, actor: "engine", note: "Đang đo trên model thật (\(p.plan.soulModel ?? "model trong .env"))") }
         Task.detached(priority: .userInitiated) {
             do {
                 let runs = try engineRef.confirmAndRunMeasurement(
                     project: project, item: p.item, plan: p.plan,
-                    onProgress: { ev in Task { @MainActor in self.progressText = Self.describe(ev) } },
+                    onProgress: { ev in Task { @MainActor in self.progress(ev) } },
                     onLogPathReady: { path in Task { @MainActor in self.onLogPath(path) } }
                 )
                 if p.plan.phase == "lead" { _ = try? engineRef.recordLeadRemeasure(project: project, item: p.item, runs: runs) }
+                if isGateTest {
+                    try? engineRef.db.transitionItem(id: p.item.id, to: .resultReady, actor: "engine",
+                                                     note: "Đã đo: " + runs.map { "\($0.suite) \($0.score)/\($0.total)" }.joined(separator: ", "))
+                }
                 await MainActor.run {
                     self.running = false
+                    self.runningItemId = nil
+                    self.waitUntil = nil
                     self.progressText = ""
-                    self.report(nil, "Đo xong \(runs.count) bộ (\(runs.map { "\($0.suite) \($0.score)/\($0.total)" }.joined(separator: ", "))).")
+                    self.lastItemId = p.item.id
+                    self.report(nil, "Đo xong \(runs.count) bộ (\(runs.map { "\($0.suite) \($0.score)/\($0.total)" }.joined(separator: ", ")))\(summary == nil ? "." : ". Đang viết báo cáo tổng kết…")")
                     self.onChange()
+                    self.onMeasured(p.item, runs, summary)
                 }
             } catch {
+                if isGateTest { try? engineRef.db.transitionItem(id: p.item.id, to: .failed, actor: "engine", note: error.localizedDescription) }
                 await MainActor.run {
                     self.running = false
+                    self.runningItemId = nil
+                    self.waitUntil = nil
                     self.progressText = ""
+                    self.lastItemId = p.item.id
                     self.report(error.localizedDescription, nil)
                     self.onChange()
                 }
             }
+        }
+    }
+
+    private func progress(_ ev: MeasurementProgress) {
+        progressText = Self.describe(ev)
+        if case .waitingOwner(let c, let s) = ev {
+            waitUntil = Date().addingTimeInterval(Double(s))
+            waitChunk = c
+        } else {
+            waitUntil = nil
         }
     }
 

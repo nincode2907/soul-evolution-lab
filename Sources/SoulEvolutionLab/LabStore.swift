@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SoulLabKit
 import SwiftUI
@@ -16,7 +17,20 @@ final class LabStore: ObservableObject {
     let engine: ImprovementEngine
 
     @Published var destination: SidebarDestination = .overview
-    @Published var isDarkMode: Bool = true
+    /// Light / Dark / Hệ thống (follows macOS).
+    @Published var appearance: AppearanceMode = .system
+    var preferredScheme: ColorScheme? {
+        switch appearance {
+        case .light: return .light
+        case .dark: return .dark
+        case .system: return nil
+        }
+    }
+
+    /// Ticket a message belongs to: the banner then has «Xem». Cleared whenever the message changes.
+    @Published var bannerItemId: Int64?
+    /// Set by «Xem»: the improvement screen selects this ticket.
+    @Published var focusItemId: Int64?
 
     @Published var projects: [Project] = []
     @Published var selectedProjectId: String = "soulcore"
@@ -39,6 +53,7 @@ final class LabStore: ObservableObject {
     @Published var activeLogPath: String?
     @Published var liveLogText: String = ""
     private var logPollTask: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
 
     @Published var claudeProbe: CLIProbeResult?
     @Published var agyProbe: CLIProbeResult?
@@ -66,12 +81,27 @@ final class LabStore: ObservableObject {
     @Published var isStopped: Bool = false
     @Published var isBusy: Bool = false
     @Published var busyMessage: String = ""
-    @Published var bannerError: String?
-    @Published var bannerSuccess: String?
+    @Published var bannerError: String? { didSet { if bannerError != oldValue { bannerItemId = nil } } }
+    @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerItemId = nil } } }
 
     // Cost of the round (prices from codex-server models.json), the running call, the owner's pause, data-policy questions.
     @Published var priceBook: PriceBook = .empty
     @Published var roundJobs: [JobRecord] = []
+    /// Every job and measurement of the project, grouped by ticket: cost is shown per ticket, never summed per round.
+    @Published var jobsByItem: [Int64: [JobRecord]] = [:]
+    @Published var measureCostByItem: [Int64: Double] = [:]
+    /// Ticket the running CLI call belongs to.
+    @Published var activeItemId: Int64?
+
+    // Worktrees of the project, the models' reports on them, and a deletion waiting for the owner's decision.
+    @Published var worktreeStates: [WorktreeState] = []
+    @Published var worktreeReports: [String: WorktreeReport] = [:]
+    @Published var worktreeBusy: Set<String> = []
+    @Published var pendingWorktreeDelete: WorktreeState?
+
+    // Reports written after a measurement, by ticket, and the tickets whose report is being written.
+    @Published var measureReports: [Int64: MeasurementReportRecord] = [:]
+    @Published var reportRunning: Set<Int64> = []
     @Published var roundMeasureUsage: [(model: String, usage: TokenUsage)] = []
     @Published var liveRunUsage: TokenUsage = .zero
     @Published var liveRunModel: String = ""
@@ -83,6 +113,25 @@ final class LabStore: ObservableObject {
 
     /// Result of the ✓ next to each model picker, by "provider|model". Models that answered are remembered across launches.
     @Published var modelChecks: [String: ModelCheckState] = [:]
+
+    // Providers the owner uses (Settings checkboxes); a provider left out disappears from every picker.
+    @Published var enabledProviders: Set<WorkerProvider> = Set(WorkerProvider.allCases)
+
+    // Read-only database: setup steps (Settings) and «Quét dữ liệu sử dụng».
+    @Published var dbSetupSteps: [SetupStep] = []
+    @Published var dbSetupBusy = false
+    @Published var scanMinTurns = 20
+    @Published var scanMinIssues = 3
+    @Published var usageScan: UsageScan?
+    @Published var scanStep = -1
+    @Published var scanning = false
+    @Published var scanError: String?
+    @Published var usageReview: UsageReviewResult?
+    @Published var usageReviewRunning = false
+
+    // «4 cửa cần qua»: models Soul can answer with in a re-test, and the latest re-test of each gate.
+    @Published var soulModelOptions: [(id: String, label: String)] = []
+    @Published var gateResults: [String: GateResult] = [:]
 
     // Tab «So sánh»: Soul's answers to the same message across versions.
     @Published var answerTasks: [AnswerTask] = []
@@ -109,8 +158,10 @@ final class LabStore: ObservableObject {
         default: break
         }
 
-        if let dark = database.getSetting(key: "ui_dark_mode") {
-            self.isDarkMode = dark != "false"
+        if let mode = database.getSetting(key: "ui_appearance").flatMap(AppearanceMode.init(rawValue:)) {
+            self.appearance = mode
+        } else if let dark = database.getSetting(key: "ui_dark_mode") {
+            self.appearance = dark == "false" ? .light : .dark
         }
         if let ap = database.getSetting(key: "default_ai_provider").flatMap(WorkerProvider.init(rawValue:)) {
             self.defaultAIProvider = ap
@@ -152,6 +203,12 @@ final class LabStore: ObservableObject {
             self.defaultWorkerEffort = we
         }
 
+        if let raw = database.getSetting(key: "enabled_providers") {
+            let set = Set(raw.split(separator: ",").compactMap { WorkerProvider(rawValue: String($0)) })
+            if !set.isEmpty { self.enabledProviders = set }
+        }
+        if let v = database.getSetting(key: "scan_min_turns").flatMap(Int.init) { self.scanMinTurns = v }
+        if let v = database.getSetting(key: "scan_min_issues").flatMap(Int.init) { self.scanMinIssues = v }
         if let raw = database.getSetting(key: "model_checks_ok"), let keys = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
             for k in keys { self.modelChecks[k] = .ok("Đã kiểm trước đây") }
         }
@@ -178,8 +235,17 @@ final class LabStore: ObservableObject {
                 }
             }
             if let success { self.bannerSuccess = success }
+            if error != nil || success != nil { self.bannerItemId = self.round.lastItemId; self.round.lastItemId = nil }
         }
+        // Views read `store.round.…` (progress, countdown, running ticket): forward the round's changes so they redraw.
+        round.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
         round.onChange = { [weak self] in self?.refreshAll() }
+        round.onMeasured = { [weak self] item, runs, choice in
+            guard let self, let choice else { return }
+            self.runMeasurementReport(item: item, runs: runs, provider: choice.provider, model: choice.model, effort: choice.effort)
+        }
         round.onLogPath = { [weak self] path in self?.startLiveLogPolling(path: path) }
     }
 
@@ -196,8 +262,8 @@ final class LabStore: ObservableObject {
     }
 
     func toggleDarkMode() {
-        isDarkMode.toggle()
-        try? db.setSetting(key: "ui_dark_mode", value: isDarkMode ? "true" : "false")
+        appearance = appearance.next
+        try? db.setSetting(key: "ui_appearance", value: appearance.rawValue)
     }
 
     var currentCycleNumber: Int {
@@ -270,6 +336,7 @@ final class LabStore: ObservableObject {
 
         guard let project = selectedProject else { return }
         reloadRoundCost()   // job costs are stored in the lab database: show them now, not after the slow CLI probes
+        reloadWorktrees()
         let repoPath = project.repoPath
         let branch = project.defaultBranch
         let hasEvo = project.hasEvolutionPlugin
@@ -290,6 +357,7 @@ final class LabStore: ObservableObject {
             let xProbe = WorkerAdapter.probe(.codex)
             let xModels = WorkerAdapter.listModels(for: .codex)
             let prices = PriceBook.load(paths: pathsCopy)
+            let soulModels = SoulModelCatalog.options(repoPath: repoPath, paths: pathsCopy)
 
             await MainActor.run {
                 self.gitStatus = git
@@ -305,7 +373,9 @@ final class LabStore: ObservableObject {
                 self.codexProbe = xProbe
                 self.codexModels = xModels
                 self.priceBook = prices
+                self.soulModelOptions = soulModels
                 self.reloadRoundCost()
+                self.reloadGateResults()
             }
         }
     }
@@ -389,7 +459,7 @@ final class LabStore: ObservableObject {
         if askApproval(project: project, models: models, retry: { [weak self] in
             self?.runPlanAsync(item: item, packet: packet, packetContent: packetContent, mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel, proposerEffort: proposerEffort, criticProvider: criticProvider, criticModel: criticModel, criticEffort: criticEffort)
         }) { return }
-        beginRun(["propose": (proposerProvider, proposerModel, proposerEffort.rawValue), "synthesise": (proposerProvider, proposerModel, proposerEffort.rawValue), "critique": (criticProvider, criticModel, criticEffort.rawValue)])
+        beginRun(["propose": (proposerProvider, proposerModel, proposerEffort.rawValue), "synthesise": (proposerProvider, proposerModel, proposerEffort.rawValue), "critique": (criticProvider, criticModel, criticEffort.rawValue)], itemId: item.id)
         isBusy = true
         busyMessage = "Đang lập kế hoạch cho \(item.cycleLabel) #\(item.id) (\(mode.label))..."
         bannerError = nil
@@ -436,7 +506,7 @@ final class LabStore: ObservableObject {
         if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
             self?.executeItemAsync(item: item, plan: plan, provider: provider, model: model, effort: effort)
         }) { return }
-        beginRun(["implement": (provider, model, effort.rawValue)])
+        beginRun(["implement": (provider, model, effort.rawValue)], itemId: item.id)
         isBusy = true
         busyMessage = "Đang chạy \(provider.displayName)/\(model) (\(effort.label)) trong worktree cho \(item.cycleLabel) #\(item.id)..."
         bannerError = nil
@@ -469,7 +539,7 @@ final class LabStore: ObservableObject {
         if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
             self?.reworkItemAsync(item: item, plan: plan, feedback: feedback, provider: provider, model: model, effort: effort)
         }) { return }
-        beginRun(["implement": (provider, model, effort.rawValue)])
+        beginRun(["implement": (provider, model, effort.rawValue)], itemId: item.id)
         isBusy = true
         busyMessage = "Đang chạy vòng nhỏ (Code lại) bằng \(provider.displayName)/\(model) cho #\(item.id)..."
         bannerError = nil
@@ -576,7 +646,7 @@ final class LabStore: ObservableObject {
         if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
             self?.runReviewAsync(item: item, plan: plan, card: card, provider: provider, model: model, effort: effort)
         }) { return }
-        beginRun(["review": (provider, model, provider == .agy ? nil : effort?.rawValue)])
+        beginRun(["review": (provider, model, provider == .agy ? nil : effort?.rawValue)], itemId: item.id)
         isBusy = true
         busyMessage = "Đang review độc lập #\(item.id) bằng \(provider.displayName)/\(model)..."
         bannerError = nil
@@ -652,9 +722,22 @@ final class LabStore: ObservableObject {
 
     /// Re-reads the jobs and measurements of the round in progress from the lab database.
     func reloadRoundCost() {
-        if !isRunningSomething { liveRunUsage = .zero }   // the finished call is in the job table now
+        if !isRunningSomething { liveRunUsage = .zero; activeItemId = nil }   // the finished call is in the job table now
         let ids = Set(currentRoundItems.map(\.id))
-        roundJobs = ((try? db.listJobs(projectId: selectedProjectId, limit: 2000)) ?? []).filter { ids.contains($0.itemId) }
+        let all = (try? db.listJobs(projectId: selectedProjectId, limit: 5000)) ?? []
+        roundJobs = all.filter { ids.contains($0.itemId) }
+        jobsByItem = Dictionary(grouping: all, by: \.itemId)
+        var mc: [Int64: Double] = [:]
+        var reports: [Int64: MeasurementReportRecord] = [:]
+        for item in selectedProjectItems {
+            for run in (try? db.listMeasurements(itemId: item.id)) ?? [] {
+                guard let d = run.detail, d.tokens > 0 else { continue }
+                mc[item.id, default: 0] += priceBook.cost(model: d.model ?? "", usage: TokenUsage(input: d.tokens)) ?? 0
+            }
+            if let r = MeasurementReport.latest(db: db, itemId: item.id) { reports[item.id] = r }
+        }
+        measureCostByItem = mc
+        measureReports = reports
         var measures: [(String, TokenUsage)] = []
         for id in ids {
             for run in (try? db.listMeasurements(itemId: id)) ?? [] {
@@ -671,9 +754,10 @@ final class LabStore: ObservableObject {
     var roundTokens: Int { roundJobs.reduce(0) { $0 + $1.tokensIn + $1.tokensOut } + liveRunUsage.total }
     /// Measurements on Soul's real model only report total tokens, so they are priced as input tokens: a lower bound.
     var roundMeasureCost: Double { roundMeasureUsage.reduce(0) { $0 + (priceBook.cost(model: $1.model, usage: $1.usage) ?? 0) } }
-    var isRunningSomething: Bool { isBusy || round.running }
+    var isRunningSomething: Bool { isBusy || round.running || !reportRunning.isEmpty || !worktreeBusy.isEmpty || usageReviewRunning }
 
-    func beginRun(_ roles: [String: (WorkerProvider, String, String?)]) {
+    func beginRun(_ roles: [String: (WorkerProvider, String, String?)], itemId: Int64? = nil) {
+        activeItemId = itemId
         pauseRequested = false
         activeRunModels = roles.mapValues { (provider: $0.0, model: $0.1, effort: $0.2) }
         liveRunLabel = ""
@@ -692,7 +776,7 @@ final class LabStore: ObservableObject {
         guard name.hasPrefix("job-"),
               let role = activeRunModels.keys.first(where: { name.contains("-\($0)-") }),
               let run = activeRunModels[role] else { return }
-        let roleName = ["propose": "Đề xuất", "critique": "Phản biện", "synthesise": "Tổng hợp", "implement": "Code", "review": "Review"][role] ?? role
+        let roleName = ["propose": "Đề xuất", "critique": "Phản biện", "synthesise": "Tổng hợp", "implement": "Code", "review": "Review", "diagnose": "Nhận xét"][role] ?? role
         let modelName = models(for: run.provider).first { $0.id == run.model }?.label ?? run.model
         let effortName = run.effort.flatMap { WorkerEffort(rawValue: $0)?.label }
         liveRunLabel = ([roleName, run.provider.displayName, modelName] + (effortName.map { [$0] } ?? [])).joined(separator: " · ")
@@ -774,6 +858,385 @@ final class LabStore: ObservableObject {
             }
         }
     }
+
+    // MARK: - Providers in use
+
+    /// Providers shown in pickers, in a fixed order; the one a picker already holds stays visible so its row still reads right.
+    func providerOptions(including current: WorkerProvider? = nil) -> [WorkerProvider] {
+        WorkerProvider.allCases.filter { enabledProviders.contains($0) || $0 == current }
+    }
+
+    /// At least one provider stays on. Roles that used a provider turned off move to the first provider still on.
+    func setProvider(_ provider: WorkerProvider, enabled: Bool) {
+        var next = enabledProviders
+        if enabled { next.insert(provider) } else { next.remove(provider) }
+        guard !next.isEmpty else { bannerError = "Phải bật ít nhất một nhà cung cấp."; return }
+        enabledProviders = next
+        try? db.setSetting(key: "enabled_providers", value: WorkerProvider.allCases.filter { next.contains($0) }.map(\.rawValue).joined(separator: ","))
+        guard !enabled, let fallback = WorkerProvider.allCases.first(where: { next.contains($0) }) else { return }
+        let model = models(for: fallback).first?.id ?? ""
+        var moved: [String] = []
+        if defaultAIProvider == provider { defaultAIProvider = fallback; defaultAIModel = model; moved.append("AI mặc định") }
+        if defaultProposerProvider == provider { defaultProposerProvider = fallback; defaultProposerModel = model; moved.append("Đề xuất") }
+        if defaultCriticProvider == provider { defaultCriticProvider = fallback; defaultCriticModel = model; moved.append("Phản biện") }
+        if defaultWorkerProvider == provider { defaultWorkerProvider = fallback; defaultWorkerModel = model; moved.append("Worker Code") }
+        if !moved.isEmpty {
+            saveModelSettings()
+            bannerSuccess = "Đã tắt \(provider.displayName). Chuyển \(moved.joined(separator: ", ")) sang \(fallback.displayName) · \(models(for: fallback).first?.label ?? model)."
+        }
+    }
+
+    func saveScanThresholds() {
+        try? db.setSetting(key: "scan_min_turns", value: String(scanMinTurns))
+        try? db.setSetting(key: "scan_min_issues", value: String(scanMinIssues))
+    }
+
+    // MARK: - Read-only database
+
+    func diagnoseDB() {
+        guard let project = selectedProject, !dbSetupBusy else { return }
+        dbSetupBusy = true
+        let pathsCopy = paths, repo = project.repoPath
+        Task.detached(priority: .userInitiated) {
+            let steps = SoulDBSetup.diagnose(paths: pathsCopy, repoPath: repo)
+            await MainActor.run { self.dbSetupSteps = steps; self.dbSetupBusy = false }
+        }
+    }
+
+    func createReadOnlyAccount() {
+        guard let project = selectedProject, !dbSetupBusy else { return }
+        dbSetupBusy = true
+        let pathsCopy = paths, repo = project.repoPath
+        Task.detached(priority: .userInitiated) {
+            let result = Result { try SoulDBSetup.createReadOnlyAccount(paths: pathsCopy, repoPath: repo) }
+            let steps = SoulDBSetup.diagnose(paths: pathsCopy, repoPath: repo)
+            await MainActor.run {
+                self.dbSetupBusy = false
+                self.dbSetupSteps = steps
+                switch result {
+                case .success(let m): self.bannerSuccess = m; self.refreshAll()
+                case .failure(let e): self.bannerError = e.localizedDescription
+                }
+            }
+        }
+    }
+
+    // MARK: - «Quét dữ liệu sử dụng»
+
+    func startUsageScan(from: Date, to: Date) {
+        guard !scanning else { return }
+        scanning = true
+        scanError = nil
+        usageScan = nil
+        usageReview = nil
+        scanStep = 0
+        let pathsCopy = paths
+        Task.detached(priority: .userInitiated) {
+            let started = Date()
+            let result = Result {
+                try SoulMySQLClient.scanUsage(paths: pathsCopy, from: from, to: to) { step in
+                    Task { @MainActor in self.scanStep = step }
+                }
+            }
+            // Let the animation read: a scan that took 0.2 s still shows its steps for a moment.
+            let elapsed = Date().timeIntervalSince(started)
+            if elapsed < 1.6 { try? await Task.sleep(nanoseconds: UInt64((1.6 - elapsed) * 1_000_000_000)) }
+            await MainActor.run {
+                self.scanning = false
+                switch result {
+                case .success(let scan): self.usageScan = scan; self.scanStep = SoulMySQLClient.scanSteps.count
+                case .failure(let e): self.scanError = e.localizedDescription; self.scanStep = -1
+                }
+            }
+        }
+    }
+
+    /// «Vòng nhận xét cải tiến»: one read-only call to the chosen model with the digest the owner has seen.
+    func runUsageReview(scan: UsageScan, digest: String, provider: WorkerProvider, model: String, effort: WorkerEffort?) {
+        guard let project = selectedProject, !usageReviewRunning else { return }
+        if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
+            self?.runUsageReview(scan: scan, digest: digest, provider: provider, model: model, effort: effort)
+        }) { return }
+        let f = DateFormatter()
+        f.dateFormat = "dd/MM"
+        guard let item = createItem(
+            title: "Nhận xét dữ liệu dùng thật \(f.string(from: scan.from))–\(f.string(from: scan.to))",
+            summary: "Vòng nhận xét cải tiến trên \(scan.turns.count) lượt chat thật (\(scan.issues.count) lượt có vấn đề), model \(provider.displayName) · \(model).",
+            kind: .data
+        ) else { return }
+        let gates = LevelTracking.parseGates(levelsMarkdown: evolution?.levelsMarkdown ?? "")
+        let prompt = UsageReview.prompt(digest: digest, gates: gates, level: evolution?.level ?? 3)
+        beginRun(["diagnose": (provider, model, effort?.rawValue)], itemId: item.id)
+        usageReviewRunning = true
+        isBusy = true
+        busyMessage = "Vòng nhận xét cải tiến: \(provider.displayName) · \(model) đang đọc \(scan.turns.count) lượt chat…"
+        let pathsCopy = paths, dbRef = db
+        Task.detached(priority: .userInitiated) {
+            do {
+                let res = try WorkerAdapter.run(
+                    paths: pathsCopy, db: dbRef, project: project, item: item, role: .diagnose, provider: provider, model: model,
+                    effort: effort?.rawValue, brief: prompt, cwd: project.repoPath
+                ) { logPath in Task { @MainActor in self.startLiveLogPolling(path: logPath) } }
+                let proposals = UsageReview.parseProposals(res.text)
+                await MainActor.run {
+                    self.isBusy = false
+                    self.busyMessage = ""
+                    self.usageReviewRunning = false
+                    self.usageReview = UsageReviewResult(itemId: item.id, ok: res.ok, commentary: UsageReview.commentary(res.text), proposals: proposals, raw: res.text)
+                    if res.ok, proposals.isEmpty { self.bannerError = "Model trả lời nhưng không có danh sách đề xuất đọc được. Xem toàn văn trong cửa sổ quét." }
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run {
+                    self.usageReviewRunning = false
+                    self.isBusy = false
+                    self.busyMessage = ""
+                    self.reportRunError(error)
+                    self.refreshAll()
+                }
+            }
+        }
+    }
+
+    /// Proposals the owner ticked become items of the current round, each with its evidence turns.
+    func createItems(from proposals: [UsageProposal], scan: UsageScan?) {
+        var created = 0
+        for p in proposals {
+            let evidence = p.evidence.compactMap { id in scan?.turns.first { $0.id == id } }.map { t in
+                "- Lượt \(t.id): Sếp: \(String(t.input.prefix(200))) → Soul: \(String(t.output.prefix(200)))\(t.issueLabels.isEmpty ? "" : " (\(t.issueLabels.joined(separator: ", ")))")"
+            }
+            let summary = """
+            **Vấn đề:** \(p.problem)
+
+            **Hướng sửa:** \(p.fix)
+
+            **Cửa:** \(p.gate)
+
+            **Bằng chứng (lượt chat thật):**
+            \(evidence.isEmpty ? p.evidence.map { "- Lượt \($0)" }.joined(separator: "\n") : evidence.joined(separator: "\n"))
+            """
+            if createItem(title: p.title, summary: summary, kind: p.itemKind) != nil { created += 1 }
+        }
+        bannerSuccess = "Đã tạo \(created) mục cải tiến cho Vòng \(currentCycleNumber) từ dữ liệu dùng thật."
+    }
+
+    // MARK: - Re-testing gates on Soul's real model
+
+    static let gateTestPrefix = "Đo lại cửa: "
+
+    /// One item per request («Đo lại cửa: Ký ức động, Bộ 20 việc đơn · gpt-6-luna»), then the usual confirmation sheet.
+    func prepareGateTest(gateNames: [String], soulModel: String) {
+        guard let project = selectedProject else { return }
+        let suites = gateNames.compactMap(LevelTracking.testSuite(forGate:))
+        guard !suites.isEmpty else { bannerError = "Chưa chọn cửa nào có bộ đo."; return }
+        let title = Self.gateTestPrefix + gateNames.joined(separator: ", ") + " · " + soulModel
+        // Reuse a ticket for the same gates and model that was never measured (a plan opened and not confirmed).
+        let unused = selectedProjectItems.first { i in
+            i.title == title && (i.state == .draft || i.state == .failed) && ((try? db.listMeasurements(itemId: i.id)) ?? []).isEmpty
+        }
+        guard let item = unused ?? createItem(
+            title: title,
+            summary: "Đo lại trên `main` bằng model thật của Soul (\(soulModel)) cho các cửa: \(gateNames.joined(separator: ", ")). Bộ đo: \(suites.joined(separator: ", ")).",
+            kind: .eval
+        ) else { return }
+        round.prepare(project: project, item: item, phase: "before",
+                      requests: suites.map { SuiteRequest(suiteId: $0) }, allowUnknownOwner: false, soulModel: soulModel)
+    }
+
+    /// Newest re-test of each gate, from the measurements of the «Đo lại cửa» items.
+    func reloadGateResults() {
+        let gates = evolution?.level3Gates.map(\.name) ?? []
+        let items = selectedProjectItems.filter { $0.title.hasPrefix(Self.gateTestPrefix) }
+        var runs: [BaseSuiteRun] = []
+        for item in items { runs += (try? db.listMeasurements(itemId: item.id)) ?? [] }
+        var out: [String: GateResult] = [:]
+        for gate in gates {
+            guard let suite = LevelTracking.testSuite(forGate: gate),
+                  let run = runs.filter({ $0.suite == suite }).max(by: { $0.recordedAt < $1.recordedAt }) else { continue }
+            out[gate] = GateResult(run: run, verdict: LevelTracking.verdict(gateName: gate, run: run))
+        }
+        gateResults = out
+    }
+
+
+    // MARK: - Cost per ticket
+
+    /// AI calls of one ticket (recorded) plus the call running now if it belongs to it.
+    func aiCost(itemId: Int64) -> Double {
+        (jobsByItem[itemId] ?? []).reduce(0) { $0 + $1.costUSD } + (activeItemId == itemId ? liveRunCost : 0)
+    }
+
+    /// AI calls plus measurements on Soul's real model (priced as input tokens: a lower bound).
+    func ticketCost(itemId: Int64) -> Double { aiCost(itemId: itemId) + (measureCostByItem[itemId] ?? 0) }
+
+    /// The ticket running now: a CLI call or a measurement.
+    var runningTicket: ImprovementItem? {
+        guard let id = activeItemId ?? round.runningItemId else { return nil }
+        return allItems.first { $0.id == id }
+    }
+
+    // MARK: - Banner «Xem» and deleting a ticket
+
+    func notify(_ message: String, item: Int64?) {
+        bannerSuccess = message
+        bannerItemId = item
+    }
+
+    /// «Xem»: opens the ticket and hides the message.
+    func openBannerItem() {
+        guard let id = bannerItemId else { return }
+        destination = .improvement
+        focusItemId = id
+        bannerSuccess = nil
+        bannerError = nil
+        bannerItemId = nil
+    }
+
+    /// The owner confirmed in the UI. A worktree the lab made for this ticket is removed with it; one it adopted is left alone.
+    func deleteItem(_ item: ImprovementItem) {
+        guard let project = selectedProject else { return }
+        do {
+            if let wt = item.worktreePath, !engine.isAdoptedWorktree(item), FileManager.default.fileExists(atPath: wt) {
+                try? GitInspector.removeWorktree(repoPath: project.repoPath, worktreePath: wt, branchName: item.branch)
+            }
+            try db.deleteItem(id: item.id)
+            bannerSuccess = "Đã xoá mục #\(item.id): \(item.title)"
+            refreshAll()
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Report after a measurement («AI tổng kết»)
+
+    func runMeasurementReport(item: ImprovementItem, runs: [BaseSuiteRun], provider: WorkerProvider, model: String, effort: WorkerEffort?) {
+        guard let project = selectedProject, !reportRunning.contains(item.id), !runs.isEmpty else { return }
+        if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
+            self?.runMeasurementReport(item: item, runs: runs, provider: provider, model: model, effort: effort)
+        }) { return }
+        reportRunning.insert(item.id)
+        let suites = round.suites
+        let gates = LevelTracking.parseGates(levelsMarkdown: evolution?.levelsMarkdown ?? "")
+        let level = evolution?.level ?? 3
+        var previous: [BaseSuiteRun] = []
+        for other in selectedProjectItems where other.id != item.id { previous += (try? db.listMeasurements(itemId: other.id)) ?? [] }
+        let pathsCopy = paths, dbRef = db, prices = priceBook
+        beginRun(["diagnose": (provider, model, effort?.rawValue)], itemId: item.id)
+        Task.detached(priority: .userInitiated) {
+            let prompt = MeasurementReport.prompt(item: item, runs: runs, previous: previous, suites: suites, gates: gates, level: level)
+            let result = Result {
+                try WorkerAdapter.run(paths: pathsCopy, db: dbRef, project: project, item: item, role: .diagnose, provider: provider,
+                                      model: model, effort: effort?.rawValue, brief: prompt, cwd: project.repoPath) { log in
+                    Task { @MainActor in self.startLiveLogPolling(path: log) }
+                }
+            }
+            await MainActor.run {
+                self.reportRunning.remove(item.id)
+                self.activeItemId = nil
+                switch result {
+                case .success(let res) where res.ok:
+                    let record = MeasurementReportRecord(
+                        provider: provider.rawValue, model: model, createdAt: ISO8601DateFormatter().string(from: Date()), text: res.text,
+                        proposals: UsageReview.parseProposals(res.text),
+                        costUSD: prices.cost(model: model, usage: TokenUsage(input: res.tokensIn, output: res.tokensOut)) ?? 0
+                    )
+                    try? MeasurementReport.save(db: dbRef, projectId: project.id, itemId: item.id, record)
+                    self.notify("Đã có báo cáo tổng kết lượt đo của #\(item.id).", item: item.id)
+                case .success(let res):
+                    self.bannerError = "AI tổng kết trả lời lỗi: \(String(res.text.prefix(200)))"
+                    self.bannerItemId = item.id
+                case .failure(let e):
+                    self.reportRunError(e)
+                }
+                self.refreshAll()
+            }
+        }
+    }
+
+    // MARK: - Worktrees
+
+    func reloadWorktrees() {
+        guard let project = selectedProject else { return }
+        let items = selectedProjectItems
+        Task.detached(priority: .utility) {
+            var states = WorktreeOps.states(repoPath: project.repoPath, defaultBranch: project.defaultBranch)
+            for i in states.indices { states[i].itemId = items.first { $0.worktreePath == states[i].path }?.id }
+            let result = states
+            await MainActor.run { self.worktreeStates = result }
+        }
+    }
+
+    /// One ticket per worktree («Worktree <branch>»): reviews and «Làm tiếp» of that worktree are its jobs, with its own cost.
+    private func worktreeTicket(_ state: WorktreeState) -> ImprovementItem? {
+        if let id = state.itemId, let item = allItems.first(where: { $0.id == id }) { return item }
+        if let item = selectedProjectItems.first(where: { $0.title == "Worktree \(state.branch)" && !$0.state.isTerminal }) { return item }
+        return createItem(title: "Worktree \(state.branch)", summary: "Worktree có sẵn `\(state.path)` (nhánh `\(state.branch)`).", kind: .fix)
+    }
+
+    /// «Xem tình trạng» / before «Xoá»: one read-only call in the worktree. For a deletion the owner decides after reading it.
+    func reviewWorktree(_ state: WorktreeState, purpose: WorktreeOps.ReviewPurpose, provider: WorkerProvider, model: String, effort: WorkerEffort?) {
+        guard let project = selectedProject, !worktreeBusy.contains(state.path) else { return }
+        if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
+            self?.reviewWorktree(state, purpose: purpose, provider: provider, model: model, effort: effort)
+        }) { return }
+        guard let ticket = worktreeTicket(state) else { return }
+        worktreeBusy.insert(state.path)
+        beginRun(["diagnose": (provider, model, effort?.rawValue)], itemId: ticket.id)
+        let pathsCopy = paths, dbRef = db
+        Task.detached(priority: .userInitiated) {
+            let facts = WorktreeOps.facts(repoPath: project.repoPath, defaultBranch: project.defaultBranch, state: state)
+            let result = Result {
+                try WorkerAdapter.run(paths: pathsCopy, db: dbRef, project: project, item: ticket, role: .diagnose, provider: provider,
+                                      model: model, effort: effort?.rawValue, brief: WorktreeOps.reviewPrompt(facts: facts, purpose: purpose), cwd: state.path) { log in
+                    Task { @MainActor in self.startLiveLogPolling(path: log) }
+                }
+            }
+            await MainActor.run {
+                self.worktreeBusy.remove(state.path)
+                self.activeItemId = nil
+                switch result {
+                case .success(let res):
+                    self.worktreeReports[state.path] = WorktreeReport(text: res.text, advice: WorktreeOps.advice(from: res.text),
+                                                                     model: "\(provider.displayName) · \(model)", ok: res.ok, forDelete: purpose == .delete)
+                    if purpose == .delete, res.ok { self.pendingWorktreeDelete = state }
+                case .failure(let e):
+                    self.reportRunError(e)
+                }
+                self.refreshAll()
+            }
+        }
+    }
+
+    /// «Làm tiếp»: the owner's instruction becomes the approved plan of the worktree's ticket, then Code runs in that worktree.
+    func continueWorktree(_ state: WorktreeState, instruction: String, provider: WorkerProvider, model: String, effort: WorkerEffort) {
+        guard let project = selectedProject else { return }
+        if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
+            self?.continueWorktree(state, instruction: instruction, provider: provider, model: model, effort: effort)
+        }) { return }
+        do {
+            let existing = worktreeTicket(state)
+            let (item, plan) = try engine.adoptWorktree(project: project, state: state, instruction: instruction, existing: existing)
+            refreshAll()
+            executeItemAsync(item: item, plan: plan, provider: provider, model: model, effort: effort)
+        } catch {
+            bannerError = error.localizedDescription
+        }
+    }
+
+    /// The owner's decision after reading the model's report.
+    func deleteWorktree(_ state: WorktreeState, discardChanges: Bool, deleteBranch: Bool) {
+        guard let project = selectedProject else { return }
+        pendingWorktreeDelete = nil
+        do {
+            try WorktreeOps.remove(repoPath: project.repoPath, state: state, discardChanges: discardChanges, deleteBranch: deleteBranch, forceBranch: !state.merged)
+            worktreeReports[state.path] = nil
+            bannerSuccess = "Đã xoá worktree \(state.branch)\(deleteBranch ? " và nhánh" : ", giữ nhánh")."
+        } catch {
+            bannerError = error.localizedDescription
+        }
+        refreshAll()
+    }
+
 }
 
 enum ModelCheckState: Equatable {
@@ -782,6 +1245,55 @@ enum ModelCheckState: Equatable {
     case failed(String)
 
     var isOK: Bool { if case .ok = self { return true } else { return false } }
+}
+
+enum AppearanceMode: String {
+    case light, dark, system
+
+    var next: AppearanceMode {
+        switch self {
+        case .light: return .dark
+        case .dark: return .system
+        case .system: return .light
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .light: return "Sáng"
+        case .dark: return "Tối"
+        case .system: return "Hệ thống"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.stars.fill"
+        case .system: return "circle.lefthalf.filled"
+        }
+    }
+}
+
+struct WorktreeReport {
+    let text: String
+    let advice: String?
+    let model: String
+    let ok: Bool
+    let forDelete: Bool
+}
+
+struct UsageReviewResult {
+    let itemId: Int64
+    let ok: Bool
+    let commentary: String
+    let proposals: [UsageProposal]
+    let raw: String
+}
+
+struct GateResult {
+    let run: BaseSuiteRun
+    let verdict: GateVerdict
 }
 
 /// A run held back by the ask_first data policy until the owner answers.

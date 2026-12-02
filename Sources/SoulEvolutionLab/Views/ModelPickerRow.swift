@@ -28,7 +28,9 @@ struct ModelPickerRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Picker("", selection: $provider) {
-                    ForEach(WorkerProvider.allCases) { p in Text(p.displayName).tag(p) }
+                    ForEach(store.providerOptions(including: provider)) { p in
+                        Text(store.enabledProviders.contains(p) ? p.displayName : "\(p.displayName) (đã tắt)").tag(p)
+                    }
                 }
                 .labelsHidden()
                 .frame(width: providerWidth)

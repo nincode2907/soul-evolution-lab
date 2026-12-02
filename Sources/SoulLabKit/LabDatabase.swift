@@ -53,6 +53,27 @@ public final class LabDatabase: @unchecked Sendable {
         }
     }
 
+    /// Deletes an item and every row that points at it (any table with an `item_id` column), in one transaction.
+    /// The owner confirms this in the UI; worktrees are not touched here.
+    public func deleteItem(id: Int64) throws {
+        lock.lock(); defer { lock.unlock() }
+        func strings(_ sql: String) -> [String] {
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
+            defer { sqlite3_finalize(stmt) }
+            var out: [String] = []
+            while sqlite3_step(stmt) == SQLITE_ROW { out.append(String(cString: sqlite3_column_text(stmt, 0))) }
+            return out
+        }
+        var sql = "BEGIN; PRAGMA defer_foreign_keys = ON;"
+        for t in strings("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'item';")
+        where strings("SELECT name FROM pragma_table_info('\(t)');").contains("item_id") {
+            sql += "DELETE FROM \(t) WHERE item_id = \(id);"
+        }
+        sql += "DELETE FROM item WHERE id = \(id); COMMIT;"
+        do { try exec(sql) } catch { try? exec("ROLLBACK;"); throw error }
+    }
+
     private func migrate() throws {
         lock.lock()
         defer { lock.unlock() }
@@ -1378,3 +1399,4 @@ public final class LabDatabase: @unchecked Sendable {
         return sqlite3_step(ins) == SQLITE_DONE
     }
 }
+

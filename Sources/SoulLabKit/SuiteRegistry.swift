@@ -94,8 +94,10 @@ public enum SuiteRegistry {
     }
 
     /// The full argument list of one script call for one chunk (without the script path and without the code flag).
-    public static func chunkArguments(suite: SuiteInfo, taskIds: [String], allTaskCount: Int, repeatCount: Int) -> (args: [String], env: [String: String], minutes: Int) {
+    /// `model`: the model Soul answers with in this run (`--model=`, every script takes it); nil = the one in the project's `.env`.
+    public static func chunkArguments(suite: SuiteInfo, taskIds: [String], allTaskCount: Int, repeatCount: Int, model: String? = nil) -> (args: [String], env: [String: String], minutes: Int) {
         var args: [String] = []
+        if let model, !model.isEmpty { args.append("--model=\(model)") }
         if let f = suite.suiteFlag { args.append(f) }
         if taskIds.count < suite.taskCount { args.append("--only=\(taskIds.joined(separator: ","))") }
         if repeatCount > 1 { args.append("--repeat=\(repeatCount)") }

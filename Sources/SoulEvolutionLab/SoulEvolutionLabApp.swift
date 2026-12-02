@@ -13,7 +13,7 @@ struct SoulEvolutionLabApp: App {
         WindowGroup("Soul Evolution Lab") {
             ContentView()
                 .environmentObject(store)
-                .preferredColorScheme(store.isDarkMode ? .dark : .light)
+                .preferredColorScheme(store.preferredScheme)
                 .frame(minWidth: 1140, minHeight: 760)
                 .onAppear {
                     NSApplication.shared.activate(ignoringOtherApps: true)

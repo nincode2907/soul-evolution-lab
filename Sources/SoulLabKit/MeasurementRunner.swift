@@ -37,6 +37,8 @@ public struct MeasurementPlan: Codable, Equatable, Sendable {
     public var ownerIdleSeconds: Int
     /// Set by the owner when the read-only database cannot show his last chat turn and he states he is not chatting.
     public var allowUnknownOwnerActivity: Bool
+    /// Model Soul answers with in this measurement (`--model=`); nil = the model in the project's `.env`.
+    public var soulModel: String?
 
     /// Same plan, same hash: what a permit is bound to. Excludes nothing but the clock (the plan has none).
     public var planHash: String {
@@ -108,7 +110,7 @@ public enum MeasurementPlanner {
     public static func makePlan(
         project: Project, item: ImprovementItem, phase: String, commit: String,
         requests: [SuiteRequest], suites: [SuiteInfo], ownerIdleSeconds: Int = 600,
-        stored: [String: (calls: [Int], tasks: [Int])] = [:], allowUnknownOwnerActivity: Bool = false
+        stored: [String: (calls: [Int], tasks: [Int])] = [:], allowUnknownOwnerActivity: Bool = false, soulModel: String? = nil
     ) throws -> MeasurementPlan {
         var chunks: [MeasurementChunk] = []
         var total = 0
@@ -126,7 +128,8 @@ public enum MeasurementPlanner {
         }
         return MeasurementPlan(
             projectId: project.id, itemId: item.id, phase: phase, commit: commit, requests: requests, chunks: chunks,
-            estimatedCalls: total, ownerIdleSeconds: ownerIdleSeconds, allowUnknownOwnerActivity: allowUnknownOwnerActivity
+            estimatedCalls: total, ownerIdleSeconds: ownerIdleSeconds, allowUnknownOwnerActivity: allowUnknownOwnerActivity,
+            soulModel: soulModel
         )
     }
 
@@ -141,7 +144,7 @@ public enum MeasurementPlanner {
     public static func commandLines(plan: MeasurementPlan, suites: [SuiteInfo], codePath: String?) -> [String] {
         plan.chunks.compactMap { chunk in
             guard let suite = suites.first(where: { $0.id == chunk.suiteId }) else { return nil }
-            let a = SuiteRegistry.chunkArguments(suite: suite, taskIds: chunk.taskIds, allTaskCount: suite.taskCount, repeatCount: chunk.repeatCount)
+            let a = SuiteRegistry.chunkArguments(suite: suite, taskIds: chunk.taskIds, allTaskCount: suite.taskCount, repeatCount: chunk.repeatCount, model: plan.soulModel)
             var parts = ["bash", suite.script.rawValue] + a.args
             if plan.phase == "after", let codePath { parts.append("\(suite.script.codeFlag)\(codePath)") }
             let env = a.env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }
@@ -243,7 +246,7 @@ public final class MeasurementRunner: @unchecked Sendable {
             try waitUntilQuiet(chunk: chunk, plan: plan, repoPath: project.repoPath, onProgress: onProgress)
             onProgress?(.running(chunk: chunk.id, number: number, of: all.count))
 
-            let a = SuiteRegistry.chunkArguments(suite: suite, taskIds: chunk.taskIds, allTaskCount: suite.taskCount, repeatCount: chunk.repeatCount)
+            let a = SuiteRegistry.chunkArguments(suite: suite, taskIds: chunk.taskIds, allTaskCount: suite.taskCount, repeatCount: chunk.repeatCount, model: plan.soulModel)
             var args = [(project.repoPath as NSString).appendingPathComponent(suite.script.rawValue)] + a.args
             if let codePath { args.append("\(suite.script.codeFlag)\(codePath)") }
             var env = a.env

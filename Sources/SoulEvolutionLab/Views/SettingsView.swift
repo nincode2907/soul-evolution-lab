@@ -22,6 +22,25 @@ struct SettingsView: View {
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                 }
 
+                // 0. Providers in use
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("NHÀ CUNG CẤP DÙNG TRONG LAB")
+                        .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                    HStack(spacing: 22) {
+                        ForEach(WorkerProvider.allCases) { p in
+                            Toggle(isOn: Binding(get: { store.enabledProviders.contains(p) }, set: { store.setProvider(p, enabled: $0) })) {
+                                Text(p.displayName).font(.system(size: 13, weight: .medium))
+                            }
+                            .toggleStyle(.checkbox)
+                        }
+                        Spacer()
+                    }
+                    Text("Chỉ nhà cung cấp được tích mới hiện ở các ô chọn model. Tắt một nhà cung cấp thì các vai đang dùng nó chuyển sang nhà cung cấp còn bật.")
+                        .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+                .padding(16)
+                .liquidGlassCard(cornerRadius: 15)
+
                 // 1. Default AI Model (general / command dispatcher)
                 VStack(alignment: .leading, spacing: 12) {
                     Text("AI MODEL MẶC ĐỊNH (QUẢN LÝ & GIAO LỆNH)")
@@ -154,35 +173,53 @@ struct SettingsView: View {
 
                     Divider().overlay(Color.white.opacity(0.08))
 
-                    Text("Đường dẫn cấu hình MySQL chỉ đọc: \(store.paths.mysqlConfigURL.path) (chmod 600)")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundColor(LiquidPalette.textSecondary(scheme))
-                        .textSelection(.enabled)
+                    Text("Lab đọc DB của Soul bằng tài khoản chỉ đọc `soullab_ro` (không có cột `context`). Máy không có `mysql` thì lab dùng `mysql` trong container của Soul qua `docker exec`, không cần cài thêm.")
+                        .font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+
+                    if !store.dbSetupSteps.isEmpty {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(store.dbSetupSteps) { step in
+                                HStack(spacing: 8) {
+                                    Image(systemName: step.ok == true ? "checkmark.circle.fill" : (step.ok == false ? "xmark.circle.fill" : "minus.circle"))
+                                        .foregroundColor(step.ok == true ? LiquidPalette.accentEmerald : (step.ok == false ? LiquidPalette.accentCoral : LiquidPalette.textMuted(scheme)))
+                                    Text(step.title).font(.system(size: 12.5, weight: .semibold)).frame(width: 170, alignment: .leading)
+                                    Text(step.detail).font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
+                                    Spacer()
+                                }
+                            }
+                        }
+                        .padding(10)
+                        .liquidGlassCard(cornerRadius: 10)
+                    }
 
                     HStack(spacing: 10) {
-                        Button("Sao chép SQL tạo soullab_ro") {
-                            let sql = """
-                            CREATE USER IF NOT EXISTS 'soullab_ro'@'%' IDENTIFIED BY '<MAT_KHAU_NG_NHIEN>' WITH MAX_USER_CONNECTIONS 3;
-                            GRANT SELECT (id, conversation_id, request_id, input, output, status, provider, model, error, elapsed_ms, created_at, finished_at, path, timings, model_started_at) ON soulcore.conversation_turns TO 'soullab_ro'@'%';
-                            GRANT SELECT ON soulcore.model_usage TO 'soullab_ro'@'%';
-                            GRANT SELECT ON soulcore.tool_calls TO 'soullab_ro'@'%';
-                            GRANT SELECT ON soulcore.research_calls TO 'soullab_ro'@'%';
-                            GRANT SELECT ON soulcore.memory_candidates TO 'soullab_ro'@'%';
-                            GRANT SELECT ON soulcore.evolution_entries TO 'soullab_ro'@'%';
-                            FLUSH PRIVILEGES;
-                            """
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(sql, forType: .string)
-                            store.bannerSuccess = "Đã sao chép SQL tạo tài khoản soullab_ro."
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle())
-
-                        Button("Kiểm tra lại kết nối") {
-                            store.refreshAll()
+                        Button {
+                            store.createReadOnlyAccount()
+                        } label: {
+                            Label(FileManager.default.fileExists(atPath: store.paths.mysqlConfigURL.path) ? "Tạo lại tài khoản chỉ đọc" : "Tạo tài khoản chỉ đọc", systemImage: "person.badge.key")
                         }
                         .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                        .disabled(store.dbSetupBusy)
+                        .help("Dùng mật khẩu root trong .env của dự án (không hiện ra), tạo mật khẩu ngẫu nhiên cho soullab_ro, cấp quyền chỉ đọc và lưu \(store.paths.mysqlConfigURL.path) (600). Cần Soul đang chạy.")
+
+                        Button("Kiểm tra từng bước") { store.diagnoseDB() }
+                            .buttonStyle(LiquidGlassButtonStyle())
+                            .disabled(store.dbSetupBusy)
+                        if store.dbSetupBusy { ProgressView().controlSize(.small) }
                         Spacer()
                     }
+
+                    Divider().overlay(Color.white.opacity(0.08))
+
+                    HStack(spacing: 14) {
+                        Text("Đủ dữ liệu để chạy vòng nhận xét khi có:").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        Stepper("\(store.scanMinTurns) lượt chat", value: $store.scanMinTurns, in: 5...500, step: 5).font(.system(size: 12.5))
+                        Text("hoặc").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                        Stepper("\(store.scanMinIssues) lượt có vấn đề", value: $store.scanMinIssues, in: 1...100).font(.system(size: 12.5))
+                        Spacer()
+                    }
+                    .onChange(of: store.scanMinTurns) { _ in store.saveScanThresholds() }
+                    .onChange(of: store.scanMinIssues) { _ in store.saveScanThresholds() }
                 }
                 .padding(16)
                 .liquidGlassCard(cornerRadius: 15)
@@ -190,6 +227,7 @@ struct SettingsView: View {
             .padding(.horizontal, 24)
             .padding(.bottom, 24)
         }
+        .onAppear { store.diagnoseDB() }
     }
 
     private func rolePickerRow(
