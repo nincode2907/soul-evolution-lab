@@ -10,6 +10,7 @@ struct HomeView: View {
     @State private var showNewProject = ProcessInfo.processInfo.environment["SOUL_LAB_START"] == "newproject"
     @State private var showAllSuggestions = false
     @State private var filter = ""
+    @State private var spinning = false
 
     private var eco: EcosystemStore { store.eco }
 
@@ -24,14 +25,34 @@ struct HomeView: View {
                 header
                 if !eco.suggestions.isEmpty { todayCard }
                 if eco.entries.isEmpty {
-                    Text(eco.scanning ? "Đang quét các project…" : "Chưa thấy project nào trong \(Portfolio.defaultRoot).")
-                        .font(.system(size: 13)).foregroundColor(LiquidPalette.textMuted(scheme)).padding(20)
+                    if eco.scanning {
+                        Text("Đang quét các project…").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 290, maximum: 420), spacing: 12, alignment: .top)], spacing: 12) {
+                            ForEach(0..<6, id: \.self) { _ in SkeletonCard() }
+                        }
+                    } else {
+                        Text("Chưa thấy project nào trong \(Portfolio.defaultRoot).")
+                            .font(.system(size: 13)).foregroundColor(LiquidPalette.textMuted(scheme)).padding(20)
+                    }
                 }
                 section("ĐANG PHÁT TRIỂN", visible.filter { $0.stage == .building || $0.stage == .newborn })
                 section("NGỦ ĐÔNG (IM HƠN \(LifecycleStage.dormantAfterDays) NGÀY)", visible.filter { $0.stage == .dormant })
                 section("LƯU TRỮ", visible.filter { $0.stage == .archived })
             }
             .padding(20)
+        }
+        .overlay(alignment: .top) {
+            // A rescan with the list already on screen: a thin bar instead of a spinner that moves the layout.
+            if eco.scanning && !eco.entries.isEmpty {
+                ProgressView().progressViewStyle(.linear).controlSize(.small).tint(LiquidPalette.accentBlue)
+                    .padding(.horizontal, 20).transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: eco.scanning)
+        .onChange(of: eco.scanning) { scanning in
+            // The refresh arrow turns while a scan runs and settles when it ends.
+            if scanning { withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spinning = true } }
+            else { withAnimation(.easeOut(duration: 0.25)) { spinning = false } }
         }
         .onAppear { if eco.lastScan == nil { store.refreshEcosystem() } }
         .sheet(isPresented: $showNewProject) { NewProjectSheet().environmentObject(store) }
@@ -52,7 +73,11 @@ struct HomeView: View {
             Button {
                 store.refreshEcosystem()
             } label: {
-                if eco.scanning { ProgressView().controlSize(.small) } else { Label("Quét lại", systemImage: "arrow.clockwise") }
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.clockwise")
+                        .rotationEffect(.degrees(spinning ? 360 : 0))
+                    Text("Quét lại")
+                }
             }
             .buttonStyle(LiquidGlassButtonStyle())
             .disabled(eco.scanning)
@@ -108,7 +133,9 @@ struct HomeView: View {
             Text("\(title) · \(list.count)").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
                 .foregroundColor(LiquidPalette.textMuted(scheme)).padding(.top, 4)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 290, maximum: 420), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
-                ForEach(list) { card($0) }
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, entry in
+                    card(entry).appearAnimation(index: index)
+                }
             }
         }
     }

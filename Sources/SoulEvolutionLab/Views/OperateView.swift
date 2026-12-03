@@ -324,11 +324,7 @@ struct OperateView: View {
                 if let p = store.activeLogPath { Text(URL(fileURLWithPath: p).lastPathComponent).font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)) }
                 Spacer()
             }
-            ScrollView {
-                Text(store.liveLogText).font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                    .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
-            }
-            .frame(height: 200)
+            AutoScrollLog(text: store.liveLogText, height: 200)
         }
         .padding(14)
         .liquidGlassCard(cornerRadius: 14)

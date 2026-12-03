@@ -144,18 +144,23 @@ public enum Portfolio {
     /// Reads git and the registries for every repo. Runs `git` a few times per repo: call it off the main thread.
     public static func scan(root: String = defaultRoot, registry: DevHubRegistry?, labProjects: [Project], archived: Set<String> = [],
                             ignored: Set<String> = defaultIgnored, now: Date = Date()) -> [PortfolioEntry] {
-        findRepos(root: root, ignored: ignored).map { path in
-            let git = gitFacts(repoPath: path)
-            let hub = registry?.project(forRepo: path)
-            let lab = labProjects.first { ($0.repoPath as NSString).standardizingPath == (path as NSString).standardizingPath }
-            return PortfolioEntry(
-                path: path, name: lab?.name ?? hub?.name ?? (path as NSString).lastPathComponent,
-                kind: ProjectKind.detect(repoPath: path), hasGit: git.hasGit, branch: git.branch, lastCommit: git.lastCommit,
-                commitCount: git.commitCount, dirtyFiles: git.dirty, unpushed: git.unpushed, remote: git.remote, devHub: hub,
-                labProjectId: lab?.id,
-                stage: LifecycleStage.derive(lastCommit: git.lastCommit, commitCount: git.commitCount, archived: archived.contains(path), now: now)
-            )
+        findRepos(root: root, ignored: ignored).map {
+            entry(path: $0, registry: registry, labProjects: labProjects, archived: archived, now: now)
         }
+    }
+
+    /// One repo of the portfolio: the «Nhà» screen reads them one by one and shows each as soon as it is known.
+    public static func entry(path: String, registry: DevHubRegistry?, labProjects: [Project], archived: Set<String> = [], now: Date = Date()) -> PortfolioEntry {
+        let git = gitFacts(repoPath: path)
+        let hub = registry?.project(forRepo: path)
+        let lab = labProjects.first { ($0.repoPath as NSString).standardizingPath == (path as NSString).standardizingPath }
+        return PortfolioEntry(
+            path: path, name: lab?.name ?? hub?.name ?? (path as NSString).lastPathComponent,
+            kind: ProjectKind.detect(repoPath: path), hasGit: git.hasGit, branch: git.branch, lastCommit: git.lastCommit,
+            commitCount: git.commitCount, dirtyFiles: git.dirty, unpushed: git.unpushed, remote: git.remote, devHub: hub,
+            labProjectId: lab?.id,
+            stage: LifecycleStage.derive(lastCommit: git.lastCommit, commitCount: git.commitCount, archived: archived.contains(path), now: now)
+        )
     }
 
     struct GitFacts { var hasGit = false; var branch = ""; var lastCommit: Date?; var commitCount = 0; var dirty = 0; var unpushed = 0; var remote = "" }

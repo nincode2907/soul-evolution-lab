@@ -132,10 +132,16 @@ struct ProjectOverviewView: View {
                     ProjectHeader(project: project, subtitle: "Hiểu dự án bằng hình · báo cáo · lộ trình")
                         .id("top")
                     ProjectUnderstandingSection(project: project)
-                    reportSection(project)
-                    roadmapSection
-                    gitSection
+                    if store.projectLoading, store.repoScan == nil {
+                        SkeletonSection(lines: 4, height: 150)
+                        SkeletonSection(lines: 3)
+                    } else {
+                        reportSection(project)
+                        roadmapSection
+                        gitSection
+                    }
                 }
+                .animation(.easeOut(duration: 0.25), value: store.projectLoading)
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)
             }

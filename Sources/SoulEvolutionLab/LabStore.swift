@@ -101,6 +101,8 @@ final class LabStore: ObservableObject {
     @Published var defaultWorkerModel: String = "claude-sonnet-5-5"
     @Published var defaultWorkerEffort: WorkerEffort = .medium
 
+    /// The selected project's files are being read for the first time: its screens show moving placeholders.
+    @Published var projectLoading = false
     @Published var isStopped: Bool = false
     @Published var isBusy: Bool = false
     /// What the running action is doing right now; every step of a multi-step run replaces it (owner 02/12/2026: a log that
@@ -414,6 +416,7 @@ final class LabStore: ObservableObject {
         variantReviews = (try? db.listVariantReviews(projectId: selectedProjectId)) ?? [:]
 
         guard let project = selectedProject else { return }
+        if gitStatus == nil { projectLoading = true }   // first load of this project: the screens show placeholders
         reloadRoundCost()   // job costs are stored in the lab database: show them now, not after the slow CLI probes
         reloadWorktrees()
         let repoPath = project.repoPath
@@ -432,7 +435,25 @@ final class LabStore: ObservableObject {
             let decs = hasEvo ? SoulEvolutionParser.loadDecisions(repoPath: repoPath, defaultBranch: branch) : []
             let logs = hasEvo ? SoulEvolutionParser.loadLeadLog(repoPath: repoPath, limit: 12) : []
             let vars = hasEvo ? SoulEvolutionParser.loadVariants(repoPath: repoPath) : []
+            // What is read from files is on screen now; Soul's database and the CLI probes (seconds each) follow when they
+            // answer, instead of holding the whole page back (owner 03/12/2026: the page stayed empty for too long).
+            await MainActor.run {
+                guard self.selectedProjectId == projectId else { return }
+                self.gitStatus = git
+                self.roadmap = plan
+                self.repoScan = scan
+                self.repoHistory = history
+                self.evolution = evo
+                self.decisions = decs
+                self.leadLogEntries = logs
+                self.variants = vars
+                self.projectLoading = false
+            }
             let bundle = hasEvo ? SoulMySQLClient.loadBundle(paths: pathsCopy) : nil
+            await MainActor.run {
+                guard self.selectedProjectId == projectId else { return }
+                self.dbBundle = bundle
+            }
             let cProbe = WorkerAdapter.probe(.claude)
             let aProbe = WorkerAdapter.probe(.agy)
             let cModels = WorkerAdapter.listModels(for: .claude)

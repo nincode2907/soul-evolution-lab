@@ -40,9 +40,17 @@ struct ContentView: View {
                     statusBanners
                     // Top-aligned and clipped: a screen taller than the window is cut at the bottom,
                     // never centred so that its title slides under the window's title bar.
-                    detailView
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                        .clipped()
+                    // A new screen fades and rises in; the old one fades out first. The id is the screen, not the project,
+                    // so a screen keeps its own state when the owner switches project (it reloads through its own onChange).
+                    ZStack(alignment: .top) {
+                        detailView
+                            .id(String(describing: store.destination))
+                            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)), removal: .opacity))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    .animation(.easeOut(duration: 0.24), value: String(describing: store.destination))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .clipped()
                 }
                 .liquidGlassPanel(cornerRadius: 18, opacity: 0.50)
             }
@@ -385,21 +393,36 @@ struct ContentView: View {
             ProjectIconView(project: project, size: 30)
             VStack(alignment: .leading, spacing: 3) {
                 Text(project.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(LiquidPalette.textPrimary(scheme))
+                    .font(.system(size: 13, weight: selected ? .bold : .semibold))
+                    .foregroundColor(selected ? LiquidPalette.accentBlue : LiquidPalette.textPrimary(scheme))
                     .lineLimit(1)
                 Text("\(openCount) mở · ưu tiên \(project.priority)")
                     .font(.system(size: 11))
                     .lineLimit(1)
-                    .foregroundColor(LiquidPalette.textMuted(scheme))
+                    .foregroundColor(selected ? LiquidPalette.textSecondary(scheme) : LiquidPalette.textMuted(scheme))
             }
             Spacer()
             lightDot(store.projectLight(for: project))
                 .padding(.top, 4)
         }
         .padding(11)
+        .padding(.leading, selected ? 4 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 13, highlighted: selected || dragging)
+        .overlay {
+            // The project the screens on the right belong to: tinted card, strong border, bar on the left edge.
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(LiquidPalette.accentBlue.opacity(selected ? (scheme == .dark ? 0.20 : 0.13) : 0))
+                .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .stroke(LiquidPalette.accentBlue.opacity(selected ? 0.95 : 0), lineWidth: 1.6))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(LiquidPalette.accentBlue).frame(width: 4).padding(.vertical, 9).padding(.leading, 5)
+                        .opacity(selected ? 1 : 0)
+                }
+                .allowsHitTesting(false)
+        }
+        .shadow(color: LiquidPalette.accentBlue.opacity(selected ? 0.38 : 0), radius: 9, y: 2)
+        .animation(.easeOut(duration: 0.2), value: selected)
         .background(GeometryReader { geo in
             Color.clear.onAppear { projectRowHeight = geo.size.height }
         })
@@ -453,10 +476,7 @@ struct ContentView: View {
             case .idle: return LiquidPalette.accentEmerald
             }
         }()
-        return Circle()
-            .fill(color)
-            .frame(width: 7, height: 7)
-            .shadow(color: color.opacity(0.75), radius: 4)
+        return PulsingDot(color: color, size: 7, active: light == .running)
     }
 }
 

@@ -266,9 +266,7 @@ struct ImprovementHubView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(store.isBusy ? LiquidPalette.accentEmerald : LiquidPalette.accentBlue)
-                        .frame(width: 7, height: 7)
+                    PulsingDot(color: store.isBusy ? LiquidPalette.accentEmerald : LiquidPalette.accentBlue, size: 7, active: store.isBusy)
                     Text(store.isBusy ? "LIVE LOG (ĐANG CHẠY)" : "LOG LƯỢT CHẠY GẦN NHẤT")
                         .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                     if let p = store.activeLogPath {
@@ -293,16 +291,7 @@ struct ImprovementHubView: View {
             }
 
             if showLiveLog || store.isBusy {
-                ScrollView {
-                    Text(store.liveLogText.isEmpty ? "(Đang chờ dữ liệu từ tiến trình...)" : store.liveLogText)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(LiquidPalette.textPrimary(scheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                }
-                .frame(height: 150)
-                .padding(10)
-                .liquidGlassCard(cornerRadius: 10)
+                AutoScrollLog(text: store.liveLogText, height: 150)
             }
 
             if store.isBusy, !store.busyMessage.isEmpty {

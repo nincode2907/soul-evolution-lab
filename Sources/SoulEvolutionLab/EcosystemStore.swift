@@ -55,19 +55,42 @@ final class EcosystemStore: ObservableObject {
         let archivedNow = archived
         Task.detached(priority: .userInitiated) {
             let registry = DevHubRegistry.load()
-            let entries = Portfolio.scan(registry: registry, labProjects: labProjects, archived: archivedNow)
+            let paths = Portfolio.findRepos(root: Portfolio.defaultRoot)
             let containers = Runtime.containersByFolder()
-            var runtime: [String: RuntimeStatus] = [:]
-            for e in entries {
-                runtime[e.path] = Runtime.status(repoPath: e.path, ports: e.devHub?.services.compactMap(\.localPort) ?? [], containers: containers)
-            }
-            let suggestions = TodayAdvisor.suggestions(entries: entries, waitingByProject: waitingByProject, running: runtime.mapValues(\.isRunning))
-            let runtimeNow = runtime
             await MainActor.run {
                 self.registry = registry
-                self.entries = entries
-                self.runtime = runtimeNow
-                self.suggestions = suggestions
+                self.entries.removeAll { !paths.contains($0.path) }   // folders that are gone
+            }
+            // Each repo appears as soon as its git facts are read (a few at a time), in the order of the folder list:
+            // the owner sees the first cards at once instead of waiting for all of them (owner 03/12/2026).
+            await withTaskGroup(of: (PortfolioEntry, RuntimeStatus).self) { group in
+                var next = 0
+                func add() {
+                    guard next < paths.count else { return }
+                    let path = paths[next]
+                    next += 1
+                    group.addTask {
+                        let e = Portfolio.entry(path: path, registry: registry, labProjects: labProjects, archived: archivedNow)
+                        return (e, Runtime.status(repoPath: path, ports: e.devHub?.services.compactMap(\.localPort) ?? [], containers: containers))
+                    }
+                }
+                for _ in 0..<4 { add() }
+                for await (entry, status) in group {
+                    add()
+                    await MainActor.run {
+                        self.runtime[entry.path] = status
+                        if let i = self.entries.firstIndex(where: { $0.path == entry.path }) {
+                            self.entries[i] = entry
+                        } else {
+                            let order = paths.firstIndex(of: entry.path) ?? Int.max
+                            let at = self.entries.firstIndex { (paths.firstIndex(of: $0.path) ?? Int.max) > order } ?? self.entries.count
+                            self.entries.insert(entry, at: at)
+                        }
+                    }
+                }
+            }
+            await MainActor.run {
+                self.suggestions = TodayAdvisor.suggestions(entries: self.entries, waitingByProject: waitingByProject, running: self.runtime.mapValues(\.isRunning))
                 self.lastScan = Date()
                 self.scanning = false
             }

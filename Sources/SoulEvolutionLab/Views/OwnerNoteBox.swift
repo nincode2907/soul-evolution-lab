@@ -31,7 +31,8 @@ struct OwnerNoteBox: View {
                     if text.isEmpty {
                         Text(placeholder)
                             .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
-                            .padding(.horizontal, 13).padding(.vertical, 14)
+                            // Same origin as the caret: the card's 7 pt padding plus the editor's 5 pt line-fragment inset.
+                            .padding(.leading, 12).padding(.top, 8).padding(.trailing, 12)
                             .allowsHitTesting(false)
                     }
                 }

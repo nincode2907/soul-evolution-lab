@@ -48,7 +48,14 @@ struct OverviewView: View {
                 if let git = store.gitStatus {
                     gitCard(git)
                 }
+
+                if store.projectLoading, currentEvolution == nil, store.gitStatus == nil {
+                    SkeletonSection(lines: 3, height: 150)
+                    SkeletonSection(lines: 5, height: 190)
+                    SkeletonSection(lines: 2)
+                }
             }
+            .animation(.easeOut(duration: 0.25), value: store.projectLoading)
             .padding(.horizontal, 14)
             .padding(.bottom, 24)
         }

@@ -3,14 +3,21 @@ import SwiftUI
 
 // MARK: - Pointer Cursor Modifier (macOS)
 
+/// Hand cursor over something clickable. macOS 15+ lets the system own the pointer (it can never be left stuck on «hand»);
+/// older systems get push/pop, popped again when the view goes away while hovered (a closed sheet, a reordered list).
 struct PointerCursorModifier: ViewModifier {
+    @State private var pushed = false
+
     func body(content: Content) -> some View {
-        content.onHover { hovering in
-            if hovering {
-                NSCursor.pointingHand.push()
-            } else {
-                NSCursor.pop()
-            }
+        if #available(macOS 15.0, *) {
+            content.pointerStyle(.link)
+        } else {
+            content
+                .onHover { inside in
+                    if inside, !pushed { NSCursor.pointingHand.push(); pushed = true }
+                    else if !inside, pushed { NSCursor.pop(); pushed = false }
+                }
+                .onDisappear { if pushed { NSCursor.pop(); pushed = false } }
         }
     }
 }
