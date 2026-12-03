@@ -14,16 +14,23 @@ public final class ImprovementEngine: @unchecked Sendable {
         project: Project,
         item: ImprovementItem,
         provider: WorkerProvider,
-        model: String
+        model: String,
+        ownerNote: String = ""
     ) throws -> (packet: PacketRecord, content: String) {
         let evidence = try db.listEvidence(itemId: item.id)
+        // Planning again: the current plan goes with the owner's note, so the model adjusts that plan instead of starting over.
+        let previous = try db.latestPlan(itemId: item.id)
+        let adjusting = previous != nil && !ownerNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let built = try BriefBuilder.buildAndWritePacket(
             paths: paths,
             project: project,
             item: item,
             role: .propose,
             evidence: evidence,
-            extraInstruction: "Hãy lập thẻ kế hoạch cải tiến rõ ràng: (1) Mục tiêu, (2) Giả thuyết & điều kiện bác bỏ, (3) Các file dự kiến sửa, (4) Cách kiểm chứng, (5) Rủi ro & ước lượng token."
+            previousPlanText: adjusting ? previous?.cardText : nil,
+            extraInstruction: (adjusting ? "Sếp đã xem kế hoạch hiện tại và muốn chỉnh: sửa kế hoạch đó theo lời sếp (giữ phần sếp không nhắc tới), không viết lại từ đầu. " : "")
+                + "Hãy lập thẻ kế hoạch cải tiến rõ ràng: (1) Mục tiêu, (2) Giả thuyết & điều kiện bác bỏ, (3) Các file dự kiến sửa, (4) Cách kiểm chứng, (5) Rủi ro & ước lượng token.",
+            ownerNote: ownerNote
         )
         let record = try db.savePacket(
             projectId: project.id,
@@ -53,6 +60,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         criticModel: String,
         criticEffort: String? = "high",
         tokenCap: Int = 500_000,
+        ownerNote: String = "",
         onLogPathReady: ((String) -> Void)? = nil,
         onStep: ((String) -> Void)? = nil
     ) throws -> PlanRecord {
@@ -60,6 +68,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             throw LabDBError.invalidTransition("Phải bấm 'Đã xem gói gửi đi' trước khi chạy lập kế hoạch.")
         }
         try db.transitionItem(id: item.id, to: .planning, actor: "owner", note: "Bắt đầu lập kế hoạch (\(mode.label))", payloadHash: packet.sha256)
+        recordOwnerNote(project: project, item: item, state: .planning, ownerNote, context: "khi \(((try? db.latestPlan(itemId: item.id)) ?? nil) != nil ? "chỉnh" : "lập") kế hoạch")
 
         // Every step is reported (status bar + ticket timeline): a round's log ends with «xong» while the next round, or the packet
         // and plan card in between, are still being made (owner 02/12/2026).
@@ -96,6 +105,8 @@ public final class ImprovementEngine: @unchecked Sendable {
                     paths: paths, project: project, item: item, role: .critique, evidence: evidence,
                     previousPlanText: r1.text,
                     extraInstruction: "Hãy phản biện kế hoạch trên: tìm ít nhất 3 điểm yếu, rủi ro vi phạm bất biến hoặc điểm thiếu bằng chứng; đưa phán quyết accept|revise|reject."
+                        + (ownerNote.isEmpty ? "" : " Kiểm cả việc kế hoạch có làm đúng phần «Sếp dặn thêm» không."),
+                    ownerNote: ownerNote
                 )
                 step("Vòng 2/3 · Phản biện · \(who(criticProvider, criticModel))", event: false)
                 let r2 = try WorkerAdapter.run(
@@ -110,7 +121,8 @@ public final class ImprovementEngine: @unchecked Sendable {
                 let sPacket = try BriefBuilder.buildAndWritePacket(
                     paths: paths, project: project, item: item, role: .synthesise, evidence: evidence,
                     previousPlanText: "### Bản đề xuất vòng 1\n\(r1.text)\n\n### Phản biện vòng 2 (\(criticProvider.rawValue)/\(criticModel))\n\(r2.text)",
-                    extraInstruction: "Tổng hợp thành thẻ kế hoạch cuối cùng; với từng điểm phản biện hãy ghi rõ chấp nhận hay bác kèm lý do, và liệt kê phần còn bất đồng cho chủ sở hữu."
+                    extraInstruction: "Tổng hợp thành thẻ kế hoạch cuối cùng; với từng điểm phản biện hãy ghi rõ chấp nhận hay bác kèm lý do, và liệt kê phần còn bất đồng cho chủ sở hữu.",
+                    ownerNote: ownerNote
                 )
                 step("Vòng 3/3 · Tổng hợp · \(who(proposerProvider, proposerModel))", event: false)
                 let r3 = try WorkerAdapter.run(
@@ -152,10 +164,22 @@ public final class ImprovementEngine: @unchecked Sendable {
         return recovered
     }
 
-    /// Step 3: Owner approves plan (only owner may call this).
-    public func approvePlan(item: ImprovementItem, plan: PlanRecord) throws {
+    /// The owner's words are part of the ticket history, word for word (up to 1,500 characters), next to the step they were given for.
+    func recordOwnerNote(project: Project, item: ImprovementItem, state: ItemState, _ note: String, context: String) {
+        let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        try? db.addEvent(projectId: project.id, itemId: item.id, from: state.rawValue, to: state.rawValue, actor: "owner",
+                         note: "Sếp dặn thêm \(context): \(String(text.prefix(1500)))")
+    }
+
+    /// Step 3: Owner approves plan (only owner may call this). A note written with the approval is kept in the history and
+    /// goes to the coder with the next «Ra lệnh code» (the app carries it there).
+    public func approvePlan(item: ImprovementItem, plan: PlanRecord, ownerNote: String = "") throws {
         try db.markPlanApproved(planId: plan.id)
         try db.transitionItem(id: item.id, to: .planApproved, actor: "owner", note: "Chủ sở hữu duyệt kế hoạch v\(plan.version)", payloadHash: plan.cardHash, currentPlanId: plan.id)
+        if let project = ((try? db.listProjects()) ?? []).first(where: { $0.id == item.projectId }) {
+            recordOwnerNote(project: project, item: item, state: .planApproved, ownerNote, context: "khi duyệt kế hoạch v\(plan.version)")
+        }
     }
 
     /// Step 4: Execute approved plan in an isolated worktree, run verify commands, check forbidden paths, produce ResultCard.
@@ -166,6 +190,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         workerProvider: WorkerProvider,
         workerModel: String,
         workerEffort: String? = "medium",
+        ownerNote: String = "",
         onLogPathReady: ((String) -> Void)? = nil,
         onStep: ((String) -> Void)? = nil
     ) throws -> ResultCard {
@@ -191,11 +216,13 @@ public final class ImprovementEngine: @unchecked Sendable {
             branch: branchName, worktreePath: wtURL.path, baseCommit: baseCommit
         )
 
+        recordOwnerNote(project: project, item: item, state: .working, ownerNote, context: "khi ra lệnh code vòng 1")
         let evidence = try db.listEvidence(itemId: item.id)
         let implPacket = try BriefBuilder.buildAndWritePacket(
             paths: paths, project: project, item: item, role: .implement, evidence: evidence,
             previousPlanText: plan.cardText,
-            extraInstruction: "Thực hiện đúng kế hoạch đã được duyệt trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay; đừng dừng lại để hỏi). Không chạm nhánh chính, không sửa đường dẫn cấm."
+            extraInstruction: "Thực hiện đúng kế hoạch đã được duyệt trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay; đừng dừng lại để hỏi). Không chạm nhánh chính, không sửa đường dẫn cấm.",
+            ownerNote: ownerNote
         )
 
         let runRes = try WorkerAdapter.run(

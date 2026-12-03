@@ -19,7 +19,12 @@ struct PlanRoomSheet: View {
     @State private var preparedPacket: PacketRecord?
     @State private var packetContent: String = ""
     @State private var ownerAcknowledged = false
+    /// The owner's order or adjustment for this planning run; part of the packet he previews, so editing it voids the preview.
+    @State private var ownerNote: String = ""
+    @State private var previewedNote: String = ""
     @State private var localError: String?
+
+    private var hasPlan: Bool { ((try? store.db.latestPlan(itemId: item.id)) ?? nil) != nil }
 
     var body: some View {
         ZStack {
@@ -36,6 +41,25 @@ struct PlanRoomSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .frame(width: 260)
+                }
+
+                OwnerNoteBox(
+                    title: hasPlan ? "SẾP CHỈNH KẾ HOẠCH" : "SẾP DẶN THÊM",
+                    placeholder: hasPlan
+                        ? "Ghi điều sếp muốn đổi trong kế hoạch hiện tại (bỏ phần X, thêm kiểm Y, làm theo hướng Z…). AI sửa kế hoạch đó theo lời sếp, không viết lại từ đầu; lời sếp nằm trong gói gửi đi bên dưới."
+                        : "Không bắt buộc. Hướng sếp muốn, điều cần tránh, phạm vi…; lời sếp nằm trong gói gửi đi bên dưới.",
+                    text: $ownerNote, height: 84
+                )
+                .padding(14)
+                .liquidGlassCard(cornerRadius: 14)
+                .onChange(of: ownerNote) { newValue in
+                    store.setOwnerNote(item.id, newValue)   // closing the sheet keeps what the owner wrote
+                    // The packet no longer shows what will be sent: build and read it again.
+                    if preparedPacket != nil, newValue != previewedNote {
+                        preparedPacket = nil
+                        packetContent = ""
+                        ownerAcknowledged = false
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -106,6 +130,7 @@ struct PlanRoomSheet: View {
         }
         .frame(width: 780)
         .onAppear {
+            ownerNote = store.ownerNote(item.id)
             mode = store.defaultPlanMode
             proposerProvider = store.defaultProposerProvider
             proposerModel = store.defaultProposerModel
@@ -119,7 +144,8 @@ struct PlanRoomSheet: View {
     private func buildPreview() {
         guard let proj = store.selectedProject else { return }
         do {
-            let res = try store.engine.preparePlanPacket(project: proj, item: item, provider: proposerProvider, model: proposerModel)
+            let res = try store.engine.preparePlanPacket(project: proj, item: item, provider: proposerProvider, model: proposerModel, ownerNote: ownerNote)
+            previewedNote = ownerNote
             preparedPacket = res.packet
             packetContent = res.content
             ownerAcknowledged = false
@@ -144,7 +170,8 @@ struct PlanRoomSheet: View {
                 proposerEffort: proposerEffort,
                 criticProvider: criticProvider,
                 criticModel: criticModel,
-                criticEffort: criticEffort
+                criticEffort: criticEffort,
+                ownerNote: previewedNote
             )
             dismiss()
         } catch {

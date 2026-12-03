@@ -810,6 +810,10 @@ struct ImprovementHubView: View {
         .frame(height: height)
     }
 
+    private func ownerNoteBinding(_ itemId: Int64) -> Binding<String> {
+        Binding(get: { store.ownerNote(itemId) }, set: { store.setOwnerNote(itemId, $0) })
+    }
+
     /// Always on top: only what waits for the owner now.
     private func decisionPanel(item: ImprovementItem, plan: PlanRecord?, card: ResultCard?, reviews: [ReviewRecord], mergeBlockers: [String]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -822,12 +826,22 @@ struct ImprovementHubView: View {
                 }
             }
 
+            if item.state == .planReady {
+                OwnerNoteBox(
+                    title: "SẾP DẶN THÊM",
+                    placeholder: "Ghi điều sếp muốn: chỉnh kế hoạch (bỏ phần X, thêm kiểm Y…) hoặc lệnh cho worker khi code. «Chỉnh kế hoạch» → AI sửa kế hoạch theo lời sếp (có xem gói gửi đi). «Duyệt» → lời sếp đi cùng lệnh code.",
+                    text: ownerNoteBinding(item.id), height: 78
+                )
+            }
+
             if item.state == .draft || item.state == .failed || item.state == .planReady {
                 HStack(spacing: 10) {
                     Button {
                         showPlanRoom = true
                     } label: {
-                        Label(plan == nil ? "Phân tích & lập kế hoạch" : "Lập lại kế hoạch", systemImage: "sparkles")
+                        Label(plan == nil ? "Phân tích & lập kế hoạch"
+                              : (item.state == .planReady && !store.ownerNote(item.id).isEmpty ? "Chỉnh kế hoạch theo lời sếp" : "Lập lại kế hoạch"),
+                              systemImage: "sparkles")
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: item.state != .planReady))
                     .disabled(store.isBusy || store.isStopped)
@@ -836,7 +850,7 @@ struct ImprovementHubView: View {
                         Button {
                             store.approvePlan(item: item, plan: plan)
                         } label: {
-                            Label("Duyệt kế hoạch v\(plan.version)", systemImage: "checkmark.seal.fill")
+                            Label(store.ownerNote(item.id).isEmpty ? "Duyệt kế hoạch v\(plan.version)" : "Duyệt v\(plan.version) kèm lời sếp", systemImage: "checkmark.seal.fill")
                         }
                         .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
                         Text("Kế hoạch ở tab Tổng quan.").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -846,12 +860,17 @@ struct ImprovementHubView: View {
             }
 
             if item.state == .planApproved, let plan {
+                OwnerNoteBox(
+                    title: "LỆNH THÊM CHO WORKER (ĐI CÙNG KẾ HOẠCH ĐÃ DUYỆT)",
+                    placeholder: "Không bắt buộc. Vd: làm phần A trước, chưa đụng B; giữ nguyên tên hàm cũ; chạy thêm test C. Worker làm đúng kế hoạch và theo lời sếp (không vượt đường dẫn cấm).",
+                    text: ownerNoteBinding(item.id), height: 78
+                )
                 HStack(spacing: 8) {
                     inlineCodeModelPickers
                     Button {
                         store.executeItemAsync(item: item, plan: plan, provider: codeProvider, model: codeModel, effort: codeEffort)
                     } label: {
-                        Label("Ra lệnh code vòng 1", systemImage: "play.fill")
+                        Label(store.ownerNote(item.id).isEmpty ? "Ra lệnh code vòng 1" : "Ra lệnh code vòng 1 kèm lời sếp", systemImage: "play.fill")
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                     .disabled(store.isBusy || store.isStopped)

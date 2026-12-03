@@ -66,6 +66,9 @@ final class LabStore: ObservableObject {
     // Live streaming log & Canary test results (v1.3)
     @Published var activeLogPath: String?
     @Published var liveLogText: String = ""
+    /// What the owner wrote for a ticket's next step (adjust the plan, approve with an order, command the code): kept per ticket,
+    /// also across restarts, and cleared when the step that used it starts. The history keeps it word for word.
+    @Published private(set) var ownerNotes: [Int64: String] = [:]
     /// Last time the followed log grew: a long silence while the lab is busy is shown in the log drawer.
     @Published var liveLogChangedAt = Date()
     private var logPollTask: Task<Void, Never>?
@@ -235,6 +238,9 @@ final class LabStore: ObservableObject {
         if let raw = database.getSetting(key: "worktree_reports"),
            let saved = try? JSONDecoder().decode([String: WorktreeReport].self, from: Data(raw.utf8)) {
             worktreeReports = saved
+        }
+        if let raw = database.getSetting(key: "owner_notes"), let saved = try? JSONDecoder().decode([Int64: String].self, from: Data(raw.utf8)) {
+            self.ownerNotes = saved
         }
         if let raw = database.getSetting(key: "scan_excluded_turns"), let ids = try? JSONDecoder().decode([Int64].self, from: Data(raw.utf8)) {
             self.excludedTurns = Set(ids)
@@ -529,6 +535,13 @@ final class LabStore: ObservableObject {
         }
     }
 
+    func ownerNote(_ itemId: Int64) -> String { ownerNotes[itemId] ?? "" }
+
+    func setOwnerNote(_ itemId: Int64, _ text: String) {
+        if text.isEmpty { ownerNotes.removeValue(forKey: itemId) } else { ownerNotes[itemId] = text }
+        if let data = try? JSONEncoder().encode(ownerNotes) { try? db.setSetting(key: "owner_notes", value: String(decoding: data, as: UTF8.self)) }
+    }
+
     func runPlanAsync(
         item: ImprovementItem,
         packet: PacketRecord,
@@ -539,17 +552,19 @@ final class LabStore: ObservableObject {
         proposerEffort: WorkerEffort,
         criticProvider: WorkerProvider,
         criticModel: String,
-        criticEffort: WorkerEffort
+        criticEffort: WorkerEffort,
+        ownerNote: String = ""
     ) {
         guard let project = selectedProject else { return }
         let models = mode == .threeRound ? [(proposerProvider, proposerModel), (criticProvider, criticModel)] : [(proposerProvider, proposerModel)]
         if askApproval(project: project, models: models, retry: { [weak self] in
-            self?.runPlanAsync(item: item, packet: packet, packetContent: packetContent, mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel, proposerEffort: proposerEffort, criticProvider: criticProvider, criticModel: criticModel, criticEffort: criticEffort)
+            self?.runPlanAsync(item: item, packet: packet, packetContent: packetContent, mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel, proposerEffort: proposerEffort, criticProvider: criticProvider, criticModel: criticModel, criticEffort: criticEffort, ownerNote: ownerNote)
         }) { return }
         beginRun(["propose": (proposerProvider, proposerModel, proposerEffort.rawValue), "synthesise": (proposerProvider, proposerModel, proposerEffort.rawValue), "critique": (criticProvider, criticModel, criticEffort.rawValue)], itemId: item.id)
         isBusy = true
         busyMessage = "Đang lập kế hoạch cho \(item.cycleLabel) #\(item.id) (\(mode.label))..."
         bannerError = nil
+        setOwnerNote(item.id, "")   // the note is in the packet the owner just approved
 
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
@@ -558,6 +573,7 @@ final class LabStore: ObservableObject {
                     project: project, item: item, packet: packet, packetContent: packetContent,
                     mode: mode, proposerProvider: proposerProvider, proposerModel: proposerModel, proposerEffort: proposerEffort.rawValue,
                     criticProvider: criticProvider, criticModel: criticModel, criticEffort: criticEffort.rawValue,
+                    ownerNote: ownerNote,
                     onLogPathReady: { logPath in
                         Task { @MainActor in self.startLiveLogPolling(path: logPath) }
                     },
@@ -582,31 +598,36 @@ final class LabStore: ObservableObject {
         }
     }
 
+    /// Approving with a note keeps it for the coder: it stays in the ticket's box until «Ra lệnh code» sends it.
     func approvePlan(item: ImprovementItem, plan: PlanRecord) {
         do {
-            try engine.approvePlan(item: item, plan: plan)
+            try engine.approvePlan(item: item, plan: plan, ownerNote: ownerNote(item.id))
             bannerSuccess = "Đã duyệt kế hoạch v\(plan.version) cho \(item.cycleLabel) #\(item.id)."
+                + (ownerNote(item.id).isEmpty ? "" : " Lời sếp dặn sẽ đi cùng lệnh code.")
             refreshAll()
         } catch {
             bannerError = error.localizedDescription
         }
     }
 
-    func executeItemAsync(item: ImprovementItem, plan: PlanRecord, provider: WorkerProvider, model: String, effort: WorkerEffort) {
+    func executeItemAsync(item: ImprovementItem, plan: PlanRecord, provider: WorkerProvider, model: String, effort: WorkerEffort, ownerNote: String? = nil) {
         guard let project = selectedProject else { return }
+        let note = (ownerNote ?? self.ownerNote(item.id)).trimmingCharacters(in: .whitespacesAndNewlines)
         if askApproval(project: project, models: [(provider, model)], retry: { [weak self] in
-            self?.executeItemAsync(item: item, plan: plan, provider: provider, model: model, effort: effort)
+            self?.executeItemAsync(item: item, plan: plan, provider: provider, model: model, effort: effort, ownerNote: note)
         }) { return }
         beginRun(["implement": (provider, model, effort.rawValue)], itemId: item.id)
         isBusy = true
         busyMessage = "Đang chạy \(provider.displayName)/\(model) (\(effort.label)) trong worktree cho \(item.cycleLabel) #\(item.id)..."
         bannerError = nil
+        setOwnerNote(item.id, "")   // sent with this command; the history keeps it
 
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             do {
                 let card = try engineRef.executeAndMeasure(
                     project: project, item: item, plan: plan, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue,
+                    ownerNote: note,
                     onLogPathReady: { logPath in Task { @MainActor in self.startLiveLogPolling(path: logPath) } },
                     onStep: { text in Task { @MainActor in self.busyMessage = "#\(item.id) vòng 1 · \(text)" } }
                 )
