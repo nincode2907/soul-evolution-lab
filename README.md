@@ -10,7 +10,17 @@ Thiết kế chi tiết: [docs/design.md](docs/design.md).
 - Không lưu bí mật, token hay nội dung hội thoại trong repo này.
 - Lab chỉ đọc DB SoulCore qua tài khoản chỉ đọc `soullab_ro` (không đọc `memories` và cột `conversation_turns.context`).
 - Không có job đêm của lab (Soul tự chạy phân tích đêm của chính nó; lab chỉ đọc và hiển thị).
-- Mọi thay đổi vào `soul-core` đều đi qua worktree và nút duyệt **Merge** của chủ sở hữu; không tự gộp, không `git push`.
+- Mọi thay đổi mã từ vòng cải tiến đều đi qua worktree và nút duyệt **Merge** của chủ sở hữu; không tự gộp.
+- Khởi động lại service và `git push` chỉ chạy ở màn **Vận hành & Phát hành**, khi chủ sở hữu bấm và sau khi xem đúng lệnh sẽ chạy (quyết định 03/12/2026).
+
+## Hệ sinh thái: vòng đời của mọi project (từ 03/12/2026)
+
+Lab bao trọn vòng đời project của chủ sở hữu: **khởi tạo → cải tiến → kiểm → phát hành → vận hành → phản hồi → ngủ đông**. Chi tiết và bất biến: [docs/ecosystem.md](docs/ecosystem.md).
+
+- **Nhà:** mọi repo trong `~/Desktop/workspace/personal` (git, loại project, giai đoạn, cổng theo Dev Hub, đang chạy hay tắt) và mục «Hôm nay nên làm gì» rút từ dữ kiện, không gọi model.
+- **Tạo project mới:** danh sách việc theo loại project (thư mục, git, tệp nền, khối cổng Dev Hub, Docker hoặc manifest, đăng ký lab, AI dựng nền theo skill `project-ai-bootstrap`, commit, GitHub riêng tư); bấm **Khởi tạo** thì từng dòng tick dần, lỗi ở đâu dừng ở đó và **Chạy tiếp** được.
+- **Vận hành & Phát hành** (theo project): bật / tắt / khởi động lại / log, sức khỏe, khóa `.env` còn thiếu (chỉ so tên khóa), phát hành có điểm quay lại, quét log lỗi thành ticket.
+- Cổng và tên miền đọc từ `dev-hub/projects.yml`; lab không giữ danh sách cổng riêng.
 
 ## Một vòng cải tiến trong lab (theo cách SoulCore chạy từ 21/11/2026)
 

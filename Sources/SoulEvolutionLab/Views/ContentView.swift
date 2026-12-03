@@ -177,16 +177,21 @@ struct ContentView: View {
 
             // Consolidated 3 Core Tabs
             VStack(spacing: 4) {
+                // All projects of the workspace, above the screens of the selected one.
+                navRow(.home, title: "Nhà", icon: "house", badge: store.eco.suggestions.filter { $0.level == .act }.count)
+                Divider().overlay(Color.white.opacity(0.08)).padding(.vertical, 2)
                 // Each project has its own management screens: SoulCore (evolution plugin) keeps its roadmap,
                 // Soul DB and data review; other projects get a report, their own journey and the improvement lab.
                 if isSoulProject {
                     navRow(.overview, title: "Tổng quan & Lộ trình", icon: "map")
                     navRow(.soulJourney, title: "Hành trình Soul", icon: "chart.line.uptrend.xyaxis")
                     navRow(.improvement, title: "Cải tiến & Duyệt", icon: "wand.and.stars", badge: projectInboxCount)
+                    navRow(.operate, title: "Vận hành & Phát hành", icon: "shippingbox")
                 } else {
                     navRow(.overview, title: "Tổng quan", icon: "map")
                     navRow(.soulJourney, title: "Hành trình", icon: "chart.line.uptrend.xyaxis")
                     navRow(.improvement, title: "Lab cải tiến", icon: "flask", badge: projectInboxCount)
+                    navRow(.operate, title: "Vận hành & Phát hành", icon: "shippingbox")
                 }
             }
 
@@ -257,6 +262,7 @@ struct ContentView: View {
                 Text(title)
                     .font(.system(size: 13.5, weight: active ? .semibold : .regular))
                     .foregroundColor(active ? LiquidPalette.textPrimary(scheme) : LiquidPalette.textSecondary(scheme))
+                    .lineLimit(1).minimumScaleFactor(0.8)
                 Spacer()
                 if badge > 0 {
                     Text("\(badge)")
@@ -353,6 +359,10 @@ struct ContentView: View {
     @ViewBuilder
     private var detailView: some View {
         switch store.destination {
+        case .home:
+            HomeView()
+        case .operate:
+            OperateView()
         case .overview:
             if isSoulProject { OverviewView() } else { ProjectOverviewView() }
         case .soulJourney:

@@ -4,6 +4,8 @@ import SoulLabKit
 import SwiftUI
 
 enum SidebarDestination: Hashable {
+    case home           // Nhà: mọi project của sếp, giai đoạn vòng đời, đang chạy hay không, việc nên làm hôm nay
+    case operate        // Vận hành & Phát hành của project đang chọn: chạy/tắt, sức khỏe, phát hành, quay lại
     case overview       // Lộ trình 7 cấp + tiến trình + hiện trạng
     case soulJourney    // Những gì Soul làm, tiến bộ, hiệu năng, ngân sách, quyết định
     case improvement    // Gom: Hộp duyệt + Bằng chứng (Xét dữ liệu) → Phân tích/Đề xuất → Code → Review → Code lại
@@ -62,6 +64,8 @@ final class LabStore: ObservableObject {
     /// Gates, measurement plans and evidence of the improvement round (see RoundStore). Reasons Merge is locked come from
     /// `round.gates`, computed off the main thread (they ask git for the worktree HEAD); a view body must never start a subprocess.
     let round: RoundStore
+    /// The projects' life outside the improvement loop: portfolio, running services, releases, births (see EcosystemStore).
+    let eco: EcosystemStore
 
     // Live streaming log & Canary test results (v1.3)
     @Published var activeLogPath: String?
@@ -177,9 +181,12 @@ final class LabStore: ObservableObject {
         let eng = ImprovementEngine(paths: paths, db: database)
         self.engine = eng
         self.round = RoundStore(engine: eng, db: database)
+        self.eco = EcosystemStore(db: database, paths: paths)
 
         // For screenshots: SOUL_LAB_START=improvement|settings|journey opens that tab first.
         switch ProcessInfo.processInfo.environment["SOUL_LAB_START"] {
+        case "home", "newproject": self.destination = .home
+        case "operate": self.destination = .operate
         case "improvement": self.destination = .improvement
         case "settings": self.destination = .settings
         case "journey": self.destination = .soulJourney
@@ -293,6 +300,23 @@ final class LabStore: ObservableObject {
             self.runMeasurementReport(item: item, runs: runs, provider: choice.provider, model: choice.model, effort: choice.effort)
         }
         round.onLogPath = { [weak self] path in self?.startLiveLogPolling(path: path) }
+
+        eco.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        eco.setBusy = { [weak self] message in
+            self?.isBusy = message != nil
+            self?.busyMessage = message ?? ""
+        }
+        eco.followLog = { [weak self] path in self?.startLiveLogPolling(path: path) }
+        eco.labChanged = { [weak self] in
+            self?.refreshAll()
+            self?.refreshEcosystem()
+        }
+        eco.notify = { [weak self] success, error in
+            if let success { self?.bannerSuccess = success }
+            if let error { self?.bannerError = error }
+        }
 
         let interrupted = eng.recoverInterruptedItems()
         if !interrupted.isEmpty {
@@ -533,6 +557,14 @@ final class LabStore: ObservableObject {
             bannerError = error.localizedDescription
             return nil
         }
+    }
+
+    /// Reads every repo of the workspace again (git, Dev Hub, containers) for the «Nhà» screen.
+    func refreshEcosystem() {
+        let known = (try? db.listProjects()) ?? projects
+        var waiting: [String: Int] = [:]
+        for item in ((try? db.listItems()) ?? allItems) where item.state.needsOwnerAttention { waiting[item.projectId, default: 0] += 1 }
+        eco.refresh(labProjects: known, waitingByProject: waiting)
     }
 
     func ownerNote(_ itemId: Int64) -> String { ownerNotes[itemId] ?? "" }
