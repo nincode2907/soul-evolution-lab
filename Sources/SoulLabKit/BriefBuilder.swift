@@ -39,6 +39,31 @@ public enum BriefBuilder {
         kind == .eval ? alwaysForbiddenPaths : alwaysForbiddenPaths + evalPaths
     }
 
+    /// Rules for a project without the `evolution` plugin (memoryOS, noteOS, Chess…): what holds for any repo the lab works in.
+    /// SoulCore's N1–N6, Q-decisions, eval suites and hot files are its own and never reach another project (owner 03/12/2026).
+    public static let genericInvariantBlocks = """
+    ## 1. Nguyên tắc
+    - Trung thực: không biết thì nói không biết; không bịa số, không giả vờ đã chạy hay đã kiểm.
+    - Chỉ làm trong phạm vi kế hoạch đã duyệt; việc ngoài phạm vi thì ghi lại để chủ sở hữu quyết.
+    - Sửa nguyên nhân gốc: không mã cứng theo một ca để qua test, không tắt hay bỏ test, không nới điều kiện kiểm.
+
+    ## 2. Điều cấm
+    - Không đọc hay sửa `.env` và file bí mật; không đưa giá trị bí mật vào mã, log hay báo cáo. `.env.example` được sửa (giá trị bí mật để trống).
+    - Mọi thay đổi nằm trong worktree của mục; không `git push`, không commit lên nhánh chính, không đổi nhánh chính.
+    - Không chạy `docker compose up|down|restart|build`, không xoá volume hay DB, không ghi vào dữ liệu thật; không đụng project khác hay dịch vụ dùng chung (`codex-server`).
+    - Không cài thêm gói hay đổi phiên bản phụ thuộc khi kế hoạch chưa ghi việc đó.
+    - Quy tắc riêng của dự án (AGENTS.md, CLAUDE.md… ở dưới) có hiệu lực ngang các điều này.
+
+    ## 3. Yêu cầu báo cáo
+    - Trả lời rõ ràng, ngắn gọn, đúng vai; liệt kê file đã sửa.
+    - Nêu lệnh đã tự chạy và kết quả nguyên văn; nêu rõ phần chưa kiểm được và rủi ro.
+    """
+
+    /// The rule blocks a brief of this project carries.
+    public static func invariantBlocks(for project: Project) -> String {
+        project.hasEvolutionPlugin ? fixedInvariantBlocks : genericInvariantBlocks
+    }
+
     static let evalItemException = """
     ## Ngoại lệ cho mục loại «Đánh giá» (Q33)
     - Mục này được chủ sở hữu cho phép sửa `eval/` và `scripts/eval` trong đúng phạm vi kế hoạch đã duyệt. Điều cấm ở khối 3 về hai đường dẫn đó không áp dụng cho mục này.
@@ -91,10 +116,10 @@ public enum BriefBuilder {
         try paths.ensureDirectories()
 
         var sections: [String] = []
-        sections.append("# Soul Evolution Lab — Brief cho vai: \(role.rawValue.uppercased())")
+        sections.append("# My Lab — Brief cho vai: \(role.rawValue.uppercased())")
         sections.append("Dự án: \(project.name) (`\(project.id)`)\nRepo: \(project.repoPath)\nMục #\(item.id): \(item.title) [\(item.kind.label)]")
-        sections.append(fixedInvariantBlocks)
-        if item.kind == .eval {
+        sections.append(invariantBlocks(for: project))
+        if item.kind == .eval, project.hasEvolutionPlugin {
             sections.append(evalItemException)
         }
 
@@ -144,7 +169,15 @@ public enum BriefBuilder {
         return (masked, url, sha, data.count, hasOwnerText)
     }
 
-    public static func violatesForbiddenPaths(_ changedFiles: [String], kind: ItemKind = .fix) -> [String] {
+    /// `evolution`: SoulCore's list (eval suites, private storage, generated docs HTML). Any other project: only secret env files,
+    /// in any folder; `.env.example` is allowed (its rules ask to keep it in step with compose).
+    public static func violatesForbiddenPaths(_ changedFiles: [String], kind: ItemKind = .fix, evolution: Bool = true) -> [String] {
+        guard evolution else {
+            return changedFiles.filter { file in
+                let name = (file as NSString).lastPathComponent
+                return name == ".env" || (name.hasPrefix(".env.") && name != ".env.example")
+            }
+        }
         let forbiddenList = forbiddenPaths(for: kind)
         return changedFiles.filter { file in
             // Docs HTML is generated from the Markdown (`node scripts/docs-build.mjs`) by the lead; a worker must not commit it.

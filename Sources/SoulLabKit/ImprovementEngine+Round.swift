@@ -325,7 +325,7 @@ extension ImprovementEngine {
         guard item.state == .resultReady else { throw LabDBError.invalidTransition("Chỉ review được khi mục ở trạng thái result_ready.") }
         guard let wt = item.worktreePath, FileManager.default.fileExists(atPath: wt) else { throw LabDBError.invalidTransition("Mục chưa có worktree để review.") }
         if let impl = try db.lastImplementer(itemId: item.id), impl.provider == reviewerProvider.rawValue, impl.model == reviewerModel {
-            throw LabDBError.invalidTransition("Người review phải khác model với người code (N4): cả hai đang là \(impl.provider)/\(impl.model).")
+            throw LabDBError.invalidTransition("Người review phải khác model với người code\(project.hasEvolutionPlugin ? " (N4)" : ""): cả hai đang là \(impl.provider)/\(impl.model).")
         }
         if paths.isStopped { throw WorkerError.stoppedByOwner }
         try WorkerAdapter.checkDataPolicy(project: project, provider: reviewerProvider, model: reviewerModel, db: db)
@@ -335,7 +335,8 @@ extension ImprovementEngine {
         let diffFile = try ReviewAdapter.writeDiffFile(worktreePath: wt, patch: diff.patch, itemId: item.id, subRound: item.subRound)
         let comps = comparisons(item: item, project: project)
         let instruction = Self.reviewInstruction(card: card, patch: "", comparisons: comps, diffFile: diffFile, diffBytes: diff.patch.utf8.count,
-                                                 testEvidence: testEvidenceText(item: item, head: GitInspector.headCommit(repoPath: wt)))
+                                                 testEvidence: testEvidenceText(item: item, head: GitInspector.headCommit(repoPath: wt)),
+                                                 soul: project.hasEvolutionPlugin)
         let built = try BriefBuilder.buildAndWritePacket(paths: paths, project: project, item: item, role: .review, evidence: try db.listEvidence(itemId: item.id), previousPlanText: plan?.cardText, extraInstruction: instruction)
         let commit = GitInspector.headCommit(repoPath: wt) ?? "-"
 

@@ -270,7 +270,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         let patchURL = paths.artifactsDir.appendingPathComponent("item-\(item.id).patch")
         try diff.patch.write(to: patchURL, atomically: true, encoding: .utf8)
 
-        let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles, kind: item.kind)
+        let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles, kind: item.kind, evolution: project.hasEvolutionPlugin)
         if !violations.isEmpty {
             reasons.append("Chạm đường dẫn cấm: \(violations.joined(separator: ", "))")
         }
@@ -425,8 +425,27 @@ public final class ImprovementEngine: @unchecked Sendable {
 
     static let reviewPatchLimit = 80_000
 
+    static let soulReviewChecks = """
+    1. Bản vá có làm đúng kế hoạch đã duyệt không; phần nào của kế hoạch chưa làm.
+    2. Lỗi logic, ca biên, hồi quy có thể xảy ra ở chỗ khác đang dùng mã bị sửa.
+    3. Vi phạm bất biến N1–N6 hoặc điều cấm ở trên.
+    4. Bản vá có chỉ thêm regex hay từ khóa cứng để qua đúng một ca không (không được nhận; việc hiểu ngôn ngữ thuộc về bước hiểu yêu cầu bằng model).
+    5. Test đi kèm có thật sự kiểm hành vi mới không.
+    6. Số đo dưới đây có đủ để nói «tốt hơn» không (N6); nếu thiếu, nêu cần đo thêm gì.
+    """
+
+    static let genericReviewChecks = """
+    1. Bản vá có làm đúng kế hoạch đã duyệt không; phần nào của kế hoạch chưa làm.
+    2. Lỗi logic, ca biên, hồi quy có thể xảy ra ở chỗ khác đang dùng mã bị sửa.
+    3. Vi phạm điều cấm ở trên hoặc quy tắc riêng của dự án (AGENTS.md…).
+    4. Có mã cứng chỉ để qua một ca test, test bị tắt hay điều kiện kiểm bị nới không.
+    5. Test đi kèm có thật sự kiểm hành vi mới không.
+    6. Lệnh kiểm đã chạy có đủ cho thấy bản vá đúng không; nếu thiếu, nêu cần kiểm thêm gì.
+    """
+
+    /// `soul`: SoulCore's review (N1–N6, Q29 regex rule, measured suites). Any other project gets the same review without them.
     static func reviewInstruction(card: ResultCard, patch: String, comparisons: [SuiteComparison], diffFile: String? = nil, diffBytes: Int = 0,
-                                  testEvidence: String = "") -> String {
+                                  testEvidence: String = "", soul: Bool = true) -> String {
         var measured = comparisons.map { c -> String in
             let b = c.before.map { "\($0.score)/\($0.total) ở \($0.commit)" } ?? "chưa đo"
             let a = c.after.map { "\($0.score)/\($0.total) ở \($0.commit)" } ?? "chưa đo"
@@ -453,20 +472,12 @@ public final class ImprovementEngine: @unchecked Sendable {
         Bạn là người review độc lập, không phải người viết bản vá này. Thư mục làm việc hiện tại là worktree đã có bản vá: hãy đọc các file liên quan để kiểm, đừng chỉ dựa vào diff. Bạn không sửa file và không chạy lệnh ghi. Được dùng lệnh hoặc công cụ CHỈ ĐỌC để đọc mã (cat, sed -n, rg, grep, ls, git diff, git show, git log): phiên đã khoá chỉ đọc nên không cần xin phép. Đây là phiên tự động, không có ai trả lời câu hỏi: đừng hỏi lại, cứ đọc rồi kết luận.
 
         Kiểm theo thứ tự:
-        1. Bản vá có làm đúng kế hoạch đã duyệt không; phần nào của kế hoạch chưa làm.
-        2. Lỗi logic, ca biên, hồi quy có thể xảy ra ở chỗ khác đang dùng mã bị sửa.
-        3. Vi phạm bất biến N1–N6 hoặc điều cấm ở trên.
-        4. Bản vá có chỉ thêm regex hay từ khóa cứng để qua đúng một ca không (không được nhận; việc hiểu ngôn ngữ thuộc về bước hiểu yêu cầu bằng model).
-        5. Test đi kèm có thật sự kiểm hành vi mới không.
-        6. Số đo dưới đây có đủ để nói «tốt hơn» không (N6); nếu thiếu, nêu cần đo thêm gì.
+        \(soul ? Self.soulReviewChecks : Self.genericReviewChecks)
 
         Kết quả lệnh kiểm:
         \(card.verifySummary)
-        \(testEvidence.isEmpty ? "" : "\nKết quả test của lab trên worktree (PHPUnit, kỳ vọng trên tin nhắn thật):\n\(testEvidence)\n")
-
-        Số đo trước/sau:
-        \(measured)
-
+        \(testEvidence.isEmpty ? "" : "\nKết quả test của lab trên worktree\(soul ? " (PHPUnit, kỳ vọng trên tin nhắn thật)" : ""):\n\(testEvidence)\n")
+        \(soul || !comparisons.isEmpty ? "\nSố đo trước/sau:\n\(measured)\n" : "")
         Diff stat:
         \(card.diffStat)
 
