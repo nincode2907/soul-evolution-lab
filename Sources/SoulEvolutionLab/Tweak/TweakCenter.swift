@@ -257,6 +257,12 @@ final class TweakCenter: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self else { return }
             let shot = self.capture(anchorId: a.id, rank: a.instance, into: self.tweakStore.dir.appendingPathComponent("pending", isDirectory: true))
+            // The whole window is only worth asking about with its picture: stay in edit mode and say so, so the owner can try again.
+            if shot == nil, a.isWholeWindow {
+                EditModeState.shared.capturing = false
+                self.store?.bannerError = "Không chụp được ảnh cả cửa sổ. Bấm «Chọn cả cửa sổ» để thử lại."
+                return
+            }
             // Leave edit mode before the outlines come back, so they never show again after the pick.
             EditModeState.shared.exit()
             EditModeState.shared.capturing = false

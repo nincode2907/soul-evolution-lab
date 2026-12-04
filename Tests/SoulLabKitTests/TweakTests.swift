@@ -57,6 +57,11 @@ struct TweakTests {
         // Together with an ordinary region, the whole window still needs a plan.
         let mixed = [TweakItem(anchor: Self.anchor("home.card"), text: "nhỏ"), TweakItem(anchor: w, text: "nhỏ")]
         #expect(TweakContext.suggestLane(kind: .change, items: mixed).lane == .full)
+        // Together with a project slot, the whole window must not fall into the config-only lane.
+        let withSlot = [TweakItem(anchor: Self.anchor("slot.overview"), text: "thêm số container"), TweakItem(anchor: w, text: "sáng hơn")]
+        let slotLane = TweakContext.suggestLane(kind: .change, items: withSlot)
+        #expect(slotLane.lane == .full)
+        #expect(slotLane.reason.contains("Cả cửa sổ"))
     }
 
     @Test func bugGoesQuickWithoutRegion() {

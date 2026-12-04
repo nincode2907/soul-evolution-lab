@@ -137,10 +137,11 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "cursorarrow.rays")
-                    Text(editMode.on ? "Đang chọn vùng" : "Sửa")
+                    // While photographing, show the button as it normally looks so the «before» picture is clean.
+                    Text(editMode.on && !editMode.capturing ? "Đang chọn vùng" : "Sửa")
                 }
             }
-            .buttonStyle(LiquidGlassButtonStyle(prominent: editMode.on))
+            .buttonStyle(LiquidGlassButtonStyle(prominent: editMode.on && !editMode.capturing))
             .help("Chế độ sửa (⌥E): bấm vào vùng muốn đổi của chính My Lab rồi gõ yêu cầu.")
             .editable("topbar.tweak", "Nút Sửa")
 
