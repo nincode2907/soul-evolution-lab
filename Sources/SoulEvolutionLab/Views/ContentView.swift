@@ -58,6 +58,8 @@ struct ContentView: View {
             }
             .padding(.top, 28)
             .padding([.horizontal, .bottom], 8)
+            // The whole window as one region («Chọn cả cửa sổ» in the edit-mode bar): its frame only, no outline.
+            .editableFrame(EditAnchor.wholeWindowId, "Cả cửa sổ")
 
             // Edit mode and the basket float at the bottom: the top bar stays usable.
             VStack {
@@ -65,7 +67,8 @@ struct ContentView: View {
                 HStack(alignment: .bottom, spacing: 12) {
                     Spacer()
                     EditModeBar()
-                    BasketCapsule()
+                    // Out of the «before» picture while a region is photographed.
+                    if !editMode.capturing { BasketCapsule() }
                 }
                 .padding(.leading, 250).padding([.trailing, .bottom], 18)
             }

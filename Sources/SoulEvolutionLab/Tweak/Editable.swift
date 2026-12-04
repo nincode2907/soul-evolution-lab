@@ -7,6 +7,27 @@ extension View {
     func editable(_ id: String, _ title: String, file: String = #filePath, line: Int = #line) -> some View {
         modifier(EditableModifier(anchor: EditAnchor(id: id, title: title, file: EditAnchor.sourceRelative(file), line: line)))
     }
+
+    /// Records where a region is without drawing an outline over it: for the whole window, picked from the edit-mode bar
+    /// (an outline over the whole window would cover that bar and its «Thoát» button).
+    func editableFrame(_ id: String, _ title: String, file: String = #filePath, line: Int = #line) -> some View {
+        modifier(EditableFrameModifier(anchor: EditAnchor(id: id, title: title, file: EditAnchor.sourceRelative(file), line: line)))
+    }
+}
+
+struct EditableFrameModifier: ViewModifier {
+    let anchor: EditAnchor
+    @State private var instance = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { TweakCenter.shared.setFrame(anchor, instance, geo.frame(in: .global)) }
+                    .onChange(of: geo.frame(in: .global)) { TweakCenter.shared.setFrame(anchor, instance, $0) }
+                    .onDisappear { TweakCenter.shared.setFrame(anchor, instance, nil) }
+            })
+    }
 }
 
 struct EditableModifier: ViewModifier {
@@ -77,11 +98,19 @@ struct EditModeBar: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            if mode.on {
+            // Hidden at once (no animation) while a region is photographed, so it is never in the «before» picture.
+            if mode.on && !mode.capturing {
                 HStack(spacing: 10) {
                     Image(systemName: "cursorarrow.rays")
-                    Text("Chế độ sửa: bấm vào vùng muốn đổi. Thoát: ⌥E hoặc Esc.")
+                    Text("Chế độ sửa: bấm vào vùng muốn đổi, hoặc «Chọn cả cửa sổ». Thoát: ⌥E hoặc Esc.")
                         .font(.system(size: 12.5, weight: .semibold))
+                    Button {
+                        center.pickWholeWindow()
+                    } label: {
+                        Label("Chọn cả cửa sổ", systemImage: "macwindow")
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                    .help("Chọn cả cửa sổ đang mở (thanh bên và màn đang xem) làm một vùng.")
                     Button("Thoát") { mode.toggle() }
                         .buttonStyle(LiquidGlassButtonStyle())
                 }

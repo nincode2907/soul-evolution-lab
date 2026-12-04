@@ -204,6 +204,10 @@ public enum TweakContext {
         if let p = files.first(where: isProtected) {
             return (.full, "Vùng nằm trong phần được bảo vệ (\((p as NSString).lastPathComponent)): đi ticket đầy đủ.")
         }
+        // The whole window's file only lays the window out: a quick fix there could not reach the screen's own files.
+        if anchors.contains(where: \.isWholeWindow) {
+            return (.full, "Cả cửa sổ: chưa rõ chỗ sửa, để kế hoạch xác định.")
+        }
         let text = items.map(\.text).joined(separator: " ").lowercased()
         let heavy = ["logic", "dữ liệu", "database", " db", "luồng", "pipeline", "migrate", "tự động chạy", "quy trình", "thuật toán",
                      "thêm màn", "màn mới", "trang mới", "kiến trúc"]
