@@ -130,16 +130,19 @@ struct ProjectOverviewView: View {
             if let project = store.selectedProject {
                 VStack(alignment: .leading, spacing: 20) {
                     ProjectHeader(project: project, subtitle: "Hiểu dự án bằng hình · báo cáo · lộ trình")
+                        .editable("project.header", "Đầu trang project")
                         .id("top")
                     ProjectUnderstandingSection(project: project)
+                        .editable("project.understanding", "Hiểu dự án (sơ đồ, sức khỏe)")
                     if store.projectLoading, store.repoScan == nil {
                         SkeletonSection(lines: 4, height: 150)
                         SkeletonSection(lines: 3)
                     } else {
-                        reportSection(project)
-                        roadmapSection
-                        gitSection
+                        reportSection(project).editable("project.report", "Báo cáo project")
+                        roadmapSection.editable("project.roadmap", "Lộ trình project")
+                        gitSection.editable("project.git", "Git của project")
                     }
+                    ProjectSlotsSection(place: .overview)
                 }
                 .animation(.easeOut(duration: 0.25), value: store.projectLoading)
                 .padding(.horizontal, 24)
@@ -375,6 +378,11 @@ struct ProjectOverviewView: View {
                             }
                         }
                     }
+                    if TweakFlags.on("t5"), let project = store.selectedProject {
+                        Divider().overlay(Color.white.opacity(0.08))
+                        GitCommitPanel(project: project)
+                            .id(project.id)
+                    }
                     Divider().overlay(Color.white.opacity(0.08))
                     WorktreesPanel()
                 }
@@ -412,8 +420,9 @@ struct ProjectJourneyView: View {
                     }
                     .padding(8)
                     .liquidGlassCard(cornerRadius: 13)
+                    .editable("journey.tabs", "Thanh tab hành trình")
 
-                    if subTab == 0 { timeline } else { costSection }
+                    if subTab == 0 { timeline.editable("journey.timeline", "Dòng thời gian") } else { costSection.editable("journey.cost", "Chi phí & lượt AI") }
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)

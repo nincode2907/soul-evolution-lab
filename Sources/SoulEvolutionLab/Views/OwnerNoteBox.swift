@@ -37,5 +37,6 @@ struct OwnerNoteBox: View {
                     }
                 }
         }
+        .editable("ownerNote", "Ô sếp dặn")
     }
 }

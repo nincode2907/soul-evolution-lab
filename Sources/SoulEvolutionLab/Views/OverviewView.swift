@@ -31,23 +31,25 @@ struct OverviewView: View {
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
-                headerSection
+                headerSection.editable("soul.header", "Đầu trang SoulCore")
 
                 if let evo = currentEvolution {
-                    roadmapSection(evo)
-                    level3GatesSection(evo)
+                    roadmapSection(evo).editable("soul.roadmap", "Lộ trình 7 cấp")
+                    level3GatesSection(evo).editable("soul.gates", "Các cửa của cấp")
                     DisclosureGroup {
                         LevelGatesView(level: evo.level).padding(.top, 8)
                     } label: {
                         Text("Từng cửa: bằng chứng và cái gì làm nó tiến (đợt cải tiến, thời gian, hay sếp dùng thật)")
                             .font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.textSecondary(scheme))
                     }
-                    waitingAndNextSection(evo)
+                    waitingAndNextSection(evo).editable("soul.next", "Đang chờ và bước tiếp")
                 }
 
                 if let git = store.gitStatus {
-                    gitCard(git)
+                    gitCard(git).editable("soul.git", "Thẻ git")
                 }
+
+                ProjectSlotsSection(place: .overview)
 
                 if store.projectLoading, currentEvolution == nil, store.gitStatus == nil {
                     SkeletonSection(lines: 3, height: 150)

@@ -21,6 +21,7 @@ struct SettingsView: View {
                         .font(.system(size: 13))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                 }
+                .editable("settings.header", "Đầu trang cài đặt")
 
                 // 0. Providers in use
                 VStack(alignment: .leading, spacing: 10) {

@@ -22,8 +22,8 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                header
-                if !eco.suggestions.isEmpty { todayCard }
+                header.editable("home.header", "Đầu trang Nhà")
+                if !eco.suggestions.isEmpty { todayCard.editable("home.today", "Việc nên làm hôm nay") }
                 if eco.entries.isEmpty {
                     if eco.scanning {
                         Text("Đang quét các project…").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -134,7 +134,7 @@ struct HomeView: View {
                 .foregroundColor(LiquidPalette.textMuted(scheme)).padding(.top, 4)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 290, maximum: 420), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
                 ForEach(Array(list.enumerated()), id: \.element.id) { index, entry in
-                    card(entry).appearAnimation(index: index)
+                    card(entry).editable("home.projectCard", "Thẻ project").appearAnimation(index: index)
                 }
             }
         }

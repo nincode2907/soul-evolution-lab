@@ -140,18 +140,19 @@ struct ImprovementHubView: View {
                 }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: true))
             }
+            .editable("improve.header", "Đầu trang cải tiến")
 
             // Pipeline 5-step interactive bar
-            pipelineBar
+            pipelineBar.editable("improve.pipeline", "Thanh các bước ticket")
 
             // Live Streaming Log Drawer (auto-visible when activeLogPath exists & toggled)
             if store.activeLogPath != nil || store.isBusy {
-                liveLogDrawer
+                liveLogDrawer.editable("improve.liveLog", "Log đang chạy")
             }
 
             // Main body: Evidence view for Stage 1, or Split Items+Inspector for Stages 2–4 & All
             if stage == .evidence && isSoulProject {
-                evidenceStageView
+                evidenceStageView.editable("improve.evidence", "Bằng chứng (xét dữ liệu)")
             } else {
                 itemsPipelineWorkspace
             }
@@ -291,7 +292,7 @@ struct ImprovementHubView: View {
             }
 
             if showLiveLog || store.isBusy {
-                AutoScrollLog(text: store.liveLogText, height: 150)
+                AutoScrollLog(text: store.liveLogText, height: 150, running: store.isBusy)
             }
 
             if store.isBusy, !store.busyMessage.isEmpty {
@@ -549,7 +550,7 @@ struct ImprovementHubView: View {
                 } else {
                     ScrollView(showsIndicators: false) {
                         VStack(spacing: 8) {
-                            ForEach(stageFilteredItems.filter { !$0.state.isTerminal }) { item in itemRow(item) }
+                            ForEach(stageFilteredItems.filter { !$0.state.isTerminal }) { item in itemRow(item).editable("improve.ticketRow", "Dòng ticket") }
                             let resolved = stageFilteredItems.filter { $0.state.isTerminal }
                                 .sorted { ($0.closedAt ?? $0.updatedAt) > ($1.closedAt ?? $1.updatedAt) }
                             if !resolved.isEmpty {
@@ -572,7 +573,7 @@ struct ImprovementHubView: View {
                                 .buttonStyle(.plain)
                                 .pointerCursor()
                                 if showResolved {
-                                    ForEach(resolved) { item in itemRow(item) }
+                                    ForEach(resolved) { item in itemRow(item).editable("improve.ticketRow", "Dòng ticket") }
                                 }
                             }
                         }
@@ -583,7 +584,7 @@ struct ImprovementHubView: View {
 
             // Right detail inspector
             if let item = selectedItem {
-                itemDetailInspector(item)
+                itemDetailInspector(item).editable("improve.ticket", "Chi tiết ticket")
             } else {
                 Text("Chọn một mục để xem chi tiết quy trình.")
                     .foregroundColor(LiquidPalette.textMuted(scheme))
@@ -854,16 +855,31 @@ struct ImprovementHubView: View {
                     placeholder: "Không bắt buộc. Vd: làm phần A trước, chưa đụng B; giữ nguyên tên hàm cũ; chạy thêm test C. Worker làm đúng kế hoạch và theo lời sếp (không vượt đường dẫn cấm).",
                     text: ownerNoteBinding(item.id), height: 78
                 )
-                HStack(spacing: 8) {
-                    inlineCodeModelPickers
-                    Button {
-                        store.executeItemAsync(item: item, plan: plan, provider: codeProvider, model: codeModel, effort: codeEffort)
-                    } label: {
-                        Label(store.ownerNote(item.id).isEmpty ? "Ra lệnh code vòng 1" : "Ra lệnh code vòng 1 kèm lời sếp", systemImage: "play.fill")
+                if TweakFlags.on("t2") {
+                    // The button keeps its label on one line; when the row is too narrow it drops under the pickers.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            inlineCodeModelPickers
+                            runCodeRound1Button(item: item, plan: plan)
+                            Spacer(minLength: 0)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            inlineCodeModelPickers
+                            runCodeRound1Button(item: item, plan: plan)
+                        }
                     }
-                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                    .disabled(store.isBusy || store.isStopped)
-                    Spacer()
+                } else {
+                    HStack(spacing: 8) {
+                        inlineCodeModelPickers
+                        Button {
+                            store.executeItemAsync(item: item, plan: plan, provider: codeProvider, model: codeModel, effort: codeEffort)
+                        } label: {
+                            Label(store.ownerNote(item.id).isEmpty ? "Ra lệnh code vòng 1" : "Ra lệnh code vòng 1 kèm lời sếp", systemImage: "play.fill")
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                        .disabled(store.isBusy || store.isStopped)
+                        Spacer()
+                    }
                 }
             }
 
@@ -1075,7 +1091,6 @@ struct ImprovementHubView: View {
     private func diffTab(item: ImprovementItem, card: ResultCard?) -> some View {
         if let card {
             let files = PatchFile.split((try? String(contentsOfFile: card.patchPath, encoding: .utf8)) ?? "")
-            let picked = files.first { $0.path == diffFile[item.id] } ?? files.first
             VStack(alignment: .leading, spacing: 8) {
                 Text("KIỂM TRA CỦA LAB").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                 if !card.reasons.isEmpty {
@@ -1094,52 +1109,7 @@ struct ImprovementHubView: View {
             if files.isEmpty {
                 Text("Chưa có thay đổi nào so với điểm tách nhánh.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
             } else {
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(files) { f in
-                            Button { diffFile[item.id] = f.path } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text((f.path as NSString).lastPathComponent).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                                    HStack(spacing: 6) {
-                                        Text((f.path as NSString).deletingLastPathComponent).font(.system(size: 10)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
-                                        Spacer()
-                                        Text("+\(f.added)").font(.system(size: 10.5, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.accentEmerald)
-                                        Text("−\(f.removed)").font(.system(size: 10.5, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.accentCoral)
-                                    }
-                                }
-                                .padding(.horizontal, 8).padding(.vertical, 6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .foregroundColor(LiquidPalette.textPrimary(scheme))
-                                .background(RoundedRectangle(cornerRadius: 8).fill(picked?.path == f.path ? LiquidPalette.accentBlue.opacity(0.16) : Color.clear))
-                            }
-                            .buttonStyle(.plain)
-                            .pointerCursor()
-                        }
-                    }
-                    .frame(width: 230)
-                    .padding(6)
-                    .liquidGlassCard(cornerRadius: 12)
-
-                    if let picked {
-                        ScrollView([.vertical, .horizontal]) {
-                            LazyVStack(alignment: .leading, spacing: 1) {
-                                ForEach(Array(picked.lines.prefix(2000).enumerated()), id: \.offset) { _, line in
-                                    Text(line.isEmpty ? " " : line)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundColor(diffLineColor(line))
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 6)
-                                        .background(diffLineBg(line))
-                                        .textSelection(.enabled)
-                                }
-                            }
-                        }
-                        .frame(minHeight: 420)
-                        .padding(6)
-                        .liquidGlassCard(cornerRadius: 12)
-                    }
-                }
+                PatchDiffView(files: files, selection: Binding(get: { diffFile[item.id] }, set: { diffFile[item.id] = $0 }))
             }
         } else {
             Text("Chưa có thay đổi: ticket chưa code.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -1523,6 +1493,18 @@ struct ImprovementHubView: View {
         }
     }
 
+    private func runCodeRound1Button(item: ImprovementItem, plan: PlanRecord) -> some View {
+        Button {
+            store.executeItemAsync(item: item, plan: plan, provider: codeProvider, model: codeModel, effort: codeEffort)
+        } label: {
+            Label(store.ownerNote(item.id).isEmpty ? "Ra lệnh code vòng 1" : "Ra lệnh code vòng 1 kèm lời sếp", systemImage: "play.fill")
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+        .disabled(store.isBusy || store.isStopped)
+    }
+
     private var inlineCodeModelPickers: some View {
         ModelPickerRow(provider: $codeProvider, model: $codeModel, effort: $codeEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100, remember: "ticket.code")
     }
@@ -1628,20 +1610,6 @@ struct ImprovementHubView: View {
             stage = .plan
         }
         selectedTurnIds.removeAll()
-    }
-
-    private func diffLineColor(_ line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") { return LiquidPalette.accentEmerald }
-        if line.hasPrefix("-") && !line.hasPrefix("---") { return LiquidPalette.accentCoral }
-        if line.hasPrefix("@@") { return LiquidPalette.accentBlue }
-        return LiquidPalette.textSecondary(scheme)
-    }
-
-    private func diffLineBg(_ line: String) -> Color {
-        if line.hasPrefix("+") && !line.hasPrefix("+++") { return LiquidPalette.accentEmerald.opacity(0.10) }
-        if line.hasPrefix("-") && !line.hasPrefix("---") { return LiquidPalette.accentCoral.opacity(0.10) }
-        if line.hasPrefix("@@") { return LiquidPalette.accentBlue.opacity(0.10) }
-        return Color.clear
     }
 
     private func statePill(_ state: ItemState, item: ImprovementItem? = nil) -> some View {

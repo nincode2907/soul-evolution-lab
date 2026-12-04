@@ -34,13 +34,14 @@ struct SoulJourneyView: View {
             }
             .padding(8)
             .liquidGlassCard(cornerRadius: 13)
+            .editable("soulJourney.tabs", "Thanh tab hành trình Soul")
 
             if subTab == 0 {
-                progressAndLogSection
+                progressAndLogSection.editable("soulJourney.progress", "Tiến bộ & nhật ký")
             } else if subTab == 1 {
-                performanceAndBudgetSection
+                performanceAndBudgetSection.editable("soulJourney.performance", "Hiệu năng & chi phí")
             } else if subTab == 2 {
-                decisionsSection
+                decisionsSection.editable("soulJourney.decisions", "Sổ quyết định")
             } else {
                 AnswerCompareView()
             }

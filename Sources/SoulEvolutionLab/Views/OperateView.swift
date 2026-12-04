@@ -29,11 +29,12 @@ struct OperateView: View {
         ScrollView {
             if let project = store.selectedProject {
                 VStack(alignment: .leading, spacing: 14) {
-                    header(project)
-                    runSection(project)
-                    releaseSection(project)
-                    feedbackSection(project)
-                    if !store.liveLogText.isEmpty { logSection }
+                    header(project).editable("operate.header", "Đầu trang vận hành")
+                    runSection(project).editable("operate.run", "Chạy / tắt project")
+                    releaseSection(project).editable("operate.release", "Phát hành")
+                    feedbackSection(project).editable("operate.feedback", "Phản hồi từ log")
+                    ProjectSlotsSection(place: .operate)
+                    if !store.liveLogText.isEmpty { logSection.editable("operate.log", "Log vận hành") }
                 }
                 .padding(20)
             }
@@ -324,7 +325,7 @@ struct OperateView: View {
                 if let p = store.activeLogPath { Text(URL(fileURLWithPath: p).lastPathComponent).font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)) }
                 Spacer()
             }
-            AutoScrollLog(text: store.liveLogText, height: 200)
+            AutoScrollLog(text: store.liveLogText, height: 200, running: store.isBusy)
         }
         .padding(14)
         .liquidGlassCard(cornerRadius: 14)
