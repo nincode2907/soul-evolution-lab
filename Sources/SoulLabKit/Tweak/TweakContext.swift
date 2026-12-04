@@ -1,0 +1,446 @@
+import Foundation
+
+/// What the model reads for one request: only the region's code, the data it uses, the theme and a map of the repo,
+/// instead of searching the whole lab.
+public enum TweakContext {
+    /// Files a quick change may not touch: the ticket engine, the lab database and «Sửa My Lab» itself.
+    /// A change there goes through a full ticket.
+    public static let protectedPaths = [
+        "Sources/SoulLabKit/ImprovementEngine.swift",
+        "Sources/SoulLabKit/ImprovementEngine+Round.swift",
+        "Sources/SoulLabKit/LabDatabase.swift",
+        "Sources/SoulLabKit/Tweak/",
+        "Sources/SoulEvolutionLab/Tweak/",
+        "Package.swift",
+        "scripts/",
+    ]
+
+    public static func isProtected(_ path: String) -> Bool {
+        protectedPaths.contains { $0.hasSuffix("/") ? path.hasPrefix($0) : path == $0 }
+    }
+
+    /// The lab's own repo: where this file was compiled from, when it is still there.
+    public static func labRepoPath(compiledFrom file: String = #filePath) -> String? {
+        // For trying «Sửa My Lab» on a clone without touching the real repo.
+        if let override = ProcessInfo.processInfo.environment["SOUL_LAB_REPO"], !override.isEmpty { return override }
+        var url = URL(fileURLWithPath: file)
+        for _ in 0..<4 { url.deleteLastPathComponent() }   // Tweak → SoulLabKit → Sources → repo
+        let repo = url.path
+        return FileManager.default.fileExists(atPath: (repo as NSString).appendingPathComponent("Package.swift")) ? repo : nil
+    }
+
+    // MARK: Source of a region
+
+    public struct Snippet: Equatable, Sendable {
+        public var path: String
+        public var startLine: Int
+        public var endLine: Int
+        public var declName: String
+        public var code: String
+        /// Only the head and a window around the region are in `code`.
+        public var truncated: Bool = false
+    }
+
+    /// The top-level declaration that holds `line` (a `struct … : View` most of the time). A declaration longer than
+    /// `maxLines` is cut to its head (stored properties) plus a window around the line.
+    public static func snippet(source: String, path: String, line: Int, maxLines: Int = 260, window: Int = 90) -> Snippet {
+        let lines = source.components(separatedBy: "\n")
+        let target = min(max(line - 1, 0), max(lines.count - 1, 0))
+        let declRe = try! NSRegularExpression(pattern: #"^(?:public |private |fileprivate |internal |@MainActor )*(?:final )?(struct|class|enum|extension|protocol|func|actor)\s+([A-Za-z_][A-Za-z0-9_]*)"#)
+        func declName(_ s: String) -> String? {
+            let ns = s as NSString
+            guard let m = declRe.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) else { return nil }
+            return ns.substring(with: m.range(at: 2))
+        }
+        var start = 0
+        var name = ""
+        var i = target
+        while i >= 0 {
+            if let n = declName(lines[i]) { start = i; name = n; break }
+            i -= 1
+        }
+        // The end: braces opened by the declaration close again (strings and comments are rare enough in views to ignore).
+        var depth = 0
+        var opened = false
+        var end = lines.count - 1
+        scan: for j in start..<lines.count {
+            for ch in lines[j] {
+                if ch == "{" { depth += 1; opened = true }
+                if ch == "}" { depth -= 1 }
+                if opened && depth == 0 { end = j; break scan }
+            }
+        }
+        if end < target { end = min(lines.count - 1, target + window) }
+        func numbered(_ range: ClosedRange<Int>) -> String {
+            range.map { "\(String(format: "%4d", $0 + 1))  \(lines[$0])" }.joined(separator: "\n")
+        }
+        if end - start + 1 <= maxLines {
+            return Snippet(path: path, startLine: start + 1, endLine: end + 1, declName: name, code: numbered(start...end))
+        }
+        // Long view: its head (properties before `var body`) and the part around the region.
+        var headEnd = start
+        for j in start...end where lines[j].contains("var body") { headEnd = j; break }
+        headEnd = min(headEnd, start + 60)
+        let lo = max(headEnd + 1, target - window)
+        let hi = min(end, target + window)
+        var code = numbered(start...headEnd)
+        if lo > headEnd + 1 { code += "\n      …" }
+        if lo <= hi { code += "\n" + numbered(lo...hi) }
+        if hi < end { code += "\n      …" }
+        return Snippet(path: path, startLine: start + 1, endLine: end + 1, declName: name, code: code, truncated: true)
+    }
+
+    /// A region marked where a section is called (`headerSection.editable(…)`, `card(e).editable(…)`): the code of the members
+    /// named on that line (`private var headerSection: some View`, `private func card(`), so the model sees the section itself.
+    public static func memberSnippets(source: String, path: String, line: Int, maxLines: Int = 220) -> [Snippet] {
+        let lines = source.components(separatedBy: "\n")
+        guard line >= 1, line <= lines.count else { return [] }
+        // The call may sit a few lines above the modifier (`VStack { … }` chains): look at the line and the 3 before it.
+        let window = lines[max(0, line - 4)...(line - 1)].joined(separator: "\n")
+        let idRe = try! NSRegularExpression(pattern: #"\b([a-z][A-Za-z0-9_]*)\b"#)
+        let ns = window as NSString
+        var names: [String] = []
+        for m in idRe.matches(in: window, range: NSRange(location: 0, length: ns.length)) {
+            let n = ns.substring(with: m.range(at: 1))
+            if !names.contains(n), !["body", "some", "var", "let", "func", "private", "if", "else", "self"].contains(n) { names.append(n) }
+        }
+        var out: [Snippet] = []
+        for name in names {
+            let declRe = try! NSRegularExpression(pattern: #"^\s*(?:private |fileprivate )?(?:var\s+"# + name + #"\s*:\s*some View|func\s+"# + name + #"\s*\()"#)
+            guard let idx = lines.firstIndex(where: { declRe.firstMatch(in: $0, range: NSRange(location: 0, length: ($0 as NSString).length)) != nil }),
+                  idx + 1 != line else { continue }
+            var depth = 0, opened = false, end = idx
+            scan: for j in idx..<lines.count {
+                for ch in lines[j] {
+                    if ch == "{" { depth += 1; opened = true }
+                    if ch == "}" { depth -= 1 }
+                    if opened && depth == 0 { end = j; break scan }
+                }
+            }
+            end = min(end, idx + maxLines - 1)
+            let code = (idx...end).map { "\(String(format: "%4d", $0 + 1))  \(lines[$0])" }.joined(separator: "\n")
+            out.append(Snippet(path: path, startLine: idx + 1, endLine: end + 1, declName: name, code: code))
+            if out.count >= 3 { break }
+        }
+        return out
+    }
+
+    /// Store members a piece of view code reads (`store.selectedProject`, `store.eco.portfolio`).
+    public static func storeMembers(in code: String) -> [String] {
+        let re = try! NSRegularExpression(pattern: #"\b(?:store\.eco|store|eco|tweaks)\.([a-zA-Z_][a-zA-Z0-9_]*)"#)
+        let ns = code as NSString
+        var out: [String] = []
+        for m in re.matches(in: code, range: NSRange(location: 0, length: ns.length)) {
+            let name = ns.substring(with: m.range(at: 1))
+            if name != "eco", !out.contains(name) { out.append(name) }
+        }
+        return out
+    }
+
+    /// Declaration line of each member in the store files: `@Published var portfolio: [PortfolioEntry] = []`.
+    public static func declarations(of members: [String], in files: [(path: String, source: String)]) -> [String] {
+        var out: [String] = []
+        for name in members {
+            let re = try! NSRegularExpression(pattern: #"^\s*(?:@Published\s+)?(?:private\(set\)\s+)?(?:public\s+)?(?:var|let|func)\s+"# + NSRegularExpression.escapedPattern(for: name) + #"\b"#)
+            outer: for file in files {
+                for (n, line) in file.source.components(separatedBy: "\n").enumerated() {
+                    if re.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) != nil {
+                        out.append("\((file.path as NSString).lastPathComponent):\(n + 1)  \(line.trimmingCharacters(in: .whitespaces))")
+                        break outer
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Theme names a change should use instead of new colours: palette entries and view modifiers.
+    public static func themeVocabulary(sources: [String]) -> String {
+        let re = try! NSRegularExpression(pattern: #"^\s*(?:static\s+(?:let|func)\s+([a-zA-Z]+)|func\s+([a-zA-Z]+)\()"#)
+        var names: [String] = []
+        for s in sources {
+            for line in s.components(separatedBy: "\n") {
+                let ns = line as NSString
+                guard let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { continue }
+                for r in 1...2 where m.range(at: r).location != NSNotFound {
+                    let n = ns.substring(with: m.range(at: r))
+                    if n != "body", n != "makeBody", !names.contains(n) { names.append(n) }
+                }
+            }
+        }
+        return names.joined(separator: ", ")
+    }
+
+    /// `TypeName → path:line` for every type of the repo: the model goes straight to a file instead of searching.
+    public static func typeIndex(repoPath: String) -> String {
+        let root = URL(fileURLWithPath: repoPath).appendingPathComponent("Sources").resolvingSymlinksInPath()
+        let base = root.deletingLastPathComponent().path
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return "" }
+        let re = try! NSRegularExpression(pattern: #"^(?:public |private |fileprivate |@MainActor )*(?:final )?(?:struct|class|enum|protocol|actor)\s+([A-Za-z_][A-Za-z0-9_]*)"#)
+        var rows: [String] = []
+        for case let url as URL in walker where url.pathExtension == "swift" {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            let full = url.resolvingSymlinksInPath().path
+            let rel = full.hasPrefix(base + "/") ? String(full.dropFirst(base.count + 1)) : url.lastPathComponent
+            for (n, line) in text.components(separatedBy: "\n").enumerated() {
+                let ns = line as NSString
+                if let m = re.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
+                    rows.append("\(ns.substring(with: m.range(at: 1))) → \(rel):\(n + 1)")
+                }
+            }
+        }
+        return rows.sorted().joined(separator: "\n")
+    }
+
+    // MARK: Lane
+
+    /// Which way a request should go, and why (the owner can change it).
+    public static func suggestLane(kind: TweakKind, items: [TweakItem]) -> (lane: TweakLane, reason: String) {
+        let anchors = items.compactMap(\.anchor)
+        if anchors.contains(where: \.isSlot) {
+            return (.config, "Vùng là ô riêng của project: chỉ cần ghi cấu hình, không build lại.")
+        }
+        let files = Set(anchors.map(\.repoRelativePath))
+        if let p = files.first(where: isProtected) {
+            return (.full, "Vùng nằm trong phần được bảo vệ (\((p as NSString).lastPathComponent)): đi ticket đầy đủ.")
+        }
+        let text = items.map(\.text).joined(separator: " ").lowercased()
+        let heavy = ["logic", "dữ liệu", "database", " db", "luồng", "pipeline", "migrate", "tự động chạy", "quy trình", "thuật toán",
+                     "thêm màn", "màn mới", "trang mới", "kiến trúc"]
+        if let word = heavy.first(where: { text.contains($0) }) {
+            return (.full, "Yêu cầu chạm tới «\(word.trimmingCharacters(in: .whitespaces))»: cần kế hoạch và review.")
+        }
+        if kind == .bug {
+            return (.quick, "Sửa lỗi: viết test tái hiện (nếu lỗi ở phần lõi) rồi sửa, lab build và kiểm.")
+        }
+        if anchors.isEmpty {
+            return (.full, "Không chọn vùng nào: chưa biết sửa ở đâu, để kế hoạch xác định.")
+        }
+        if files.count > 3 {
+            return (.full, "Chạm \(files.count) file khác nhau: rộng hơn một lần sửa nhanh.")
+        }
+        return (.quick, "\(anchors.count) vùng trong \(files.count) file: sửa nhanh, lab build và chụp trước/sau.")
+    }
+
+    /// Files the change may touch without asking: the region's files; for a bug, any source file.
+    public static func allowedFiles(_ request: TweakRequest) -> [String] {
+        if request.kind == .bug { return ["Sources/", "Tests/"] }
+        return Array(Set(request.items.compactMap { $0.anchor?.repoRelativePath } + request.extraAllowed)).sorted()
+    }
+
+    public static func scope(changed: [String], request: TweakRequest) -> (outOfScope: [String], protected: [String]) {
+        let allowed = allowedFiles(request)
+        let protected = changed.filter(isProtected)
+        let out = changed.filter { path in
+            !isProtected(path) && !allowed.contains { $0.hasSuffix("/") ? path.hasPrefix($0) : path == $0 }
+        }
+        return (out, protected)
+    }
+
+    // MARK: Briefs
+
+    public struct Inputs: Sendable {
+        public var repoPath: String
+        public var rules: [OwnerRule]
+        public var history: [TweakRequest]
+        public init(repoPath: String, rules: [OwnerRule], history: [TweakRequest]) {
+            self.repoPath = repoPath; self.rules = rules; self.history = history
+        }
+    }
+
+    static func read(_ repo: String, _ rel: String) -> String {
+        (try? String(contentsOfFile: (repo as NSString).appendingPathComponent(rel), encoding: .utf8)) ?? ""
+    }
+
+    /// The brief of a quick change or a bug fix.
+    public static func quickBrief(_ request: TweakRequest, _ inputs: Inputs) -> String {
+        let repo = inputs.repoPath
+        var s = """
+        # My Lab — \(request.kind == .bug ? "Sửa lỗi" : "Sửa nhanh") #\(request.id)
+
+        Em đang sửa chính app My Lab của sếp: SwiftUI cho macOS 13 trở lên, SwiftPM, hai target `SoulLabKit` (lõi, có test) và
+        `SoulEvolutionLab` (giao diện). Thư mục hiện tại là bản tách riêng của repo: sửa thẳng file ở đây, không tạo nhánh, không commit,
+        không chạy lệnh build (lab tự build và kiểm sau khi em xong). Chữ hiện cho sếp viết tiếng Việt.
+
+        """
+        if request.kind == .bug, let bug = request.bug {
+            s += """
+            ## Lỗi sếp gặp
+            \(bug.error)
+
+            """
+            if !bug.ticketState.isEmpty { s += "Trạng thái ticket liên quan: \(bug.ticketState)\n" }
+            if !bug.projectId.isEmpty { s += "Project đang chọn: \(bug.projectId)\n" }
+            if !bug.commit.isEmpty { s += "Commit đang chạy: \(bug.commit)\n" }
+            if !bug.trail.isEmpty {
+                s += "\n## Những thao tác cuối của sếp (cũ → mới)\n" + bug.trail.suffix(20).map { "- \($0)" }.joined(separator: "\n") + "\n"
+            }
+            if !bug.logTail.isEmpty { s += "\n## Đoạn log quanh lỗi\n```\n\(String(bug.logTail.suffix(6000)))\n```\n" }
+            if !bug.crashReport.isEmpty { s += "\n## Báo cáo app tự tắt\n```\n\(String(bug.crashReport.prefix(6000)))\n```\n" }
+            s += """
+
+            ## Cách sửa lỗi
+            1. Tìm nguyên nhân trong mã (bản đồ kiểu → file ở cuối giúp đi thẳng tới file).
+            2. Nếu lỗi nằm trong `Sources/SoulLabKit`: viết TRƯỚC một test tái hiện trong `Tests/SoulLabKitTests` (Swift Testing: `@Test`,
+               `#expect`) mà trên mã cũ phải hỏng, rồi mới sửa cho test qua. Lab sẽ chạy test đó trên mã cũ và mã mới để chứng minh.
+            3. Nếu đây không phải lỗi của My Lab (mạng, CLI hết hạn mức, repo của project, cấu hình máy…): KHÔNG sửa file nào,
+               chỉ giải thích nguyên nhân và việc sếp cần làm.
+
+            """
+        }
+        let items = request.items.filter { !$0.text.isEmpty || $0.anchor != nil }
+        if !items.isEmpty {
+            s += "## Sếp yêu cầu\n"
+            for (n, item) in items.enumerated() {
+                if let a = item.anchor {
+                    s += "\(n + 1). Vùng «\(a.title)» (`\(a.id)`, \(a.repoRelativePath) dòng \(a.line)): \(item.text)\n"
+                } else {
+                    s += "\(n + 1). \(item.text)\n"
+                }
+                if let img = item.beforeImage { s += "   Ảnh vùng lúc sếp yêu cầu: \(img) (mở file ảnh để xem)\n" }
+            }
+            s += "\n"
+        }
+        if !request.feedback.isEmpty {
+            s += "## Sếp xem bản trước và dặn chỉnh lại\n" + request.feedback.map { "- \($0)" }.joined(separator: "\n") + "\n"
+            s += "Bản trước đã có trong thư mục này (mã hiện tại): sửa tiếp từ đó.\n\n"
+        }
+        let allowed = allowedFiles(request)
+        if request.kind == .change {
+            s += """
+            ## Phạm vi
+            Chỉ sửa: \(allowed.joined(separator: ", ")).
+            Bắt buộc sửa file khác thì được, nhưng phải nêu lý do ở câu trả lời: sếp sẽ duyệt riêng phần đó.
+
+            """
+        }
+        s += "Không đụng (phần chạy ticket, dữ liệu, cơ chế sửa này): " + protectedPaths.joined(separator: ", ") + "\n\n"
+        if let old = request.cleanupOf {
+            s += """
+            ## Dọn cờ
+            Sếp giữ hẳn thay đổi #\(old): ở mọi chỗ `TweakFlags.on("t\(old)")` / `TweakFlags.pick("t\(old)", mới, cũ)`, giữ phần mới,
+            xoá phần cũ và lệnh gọi cờ. Không đổi gì khác.
+
+            """
+        } else if request.kind == .change {
+            s += """
+            ## Cờ bật/tắt
+            Đặt mã mới sau cờ `"\(request.flagId)"` để sếp tắt được mà không phải build lại (`TweakFlags` có sẵn trong `SoulLabKit`, đã import):
+            - một giá trị: `.padding(TweakFlags.pick("\(request.flagId)", 14, 10))`
+            - một khối: `if TweakFlags.on("\(request.flagId)") { mới } else { cũ }`
+            Giữ nguyên mã cũ ở nhánh còn lại. Chỗ nào không bọc được (đổi kiểu dữ liệu, thêm hàm) thì thôi.
+
+            """
+        }
+        let rules = inputs.rules.filter(\.enabled)
+        if !rules.isEmpty {
+            s += "## Luật của sếp (rút ra từ những lần sửa trước)\n" + rules.map { "- \($0.text)" }.joined(separator: "\n") + "\n\n"
+        }
+        let anchorIds = Set(request.items.compactMap { $0.anchor?.id })
+        let past = inputs.history.filter { r in r.id != request.id && r.items.contains { $0.anchor.map { anchorIds.contains($0.id) } ?? false } }
+            .suffix(4)
+        if !past.isEmpty {
+            s += "## Những lần sửa trước ở vùng này\n"
+            for r in past {
+                var line = "- #\(r.id) (\(r.state.label)): \(r.items.map(\.text).joined(separator: " / "))"
+                if !r.changedFiles.isEmpty { line += " → " + r.changedFiles.joined(separator: ", ") }
+                if !r.rejectReason.isEmpty { line += " · sếp bỏ vì: \(r.rejectReason)" }
+                s += line + "\n"
+            }
+            s += "\n"
+        }
+        // Code of each region, once per declaration.
+        var seen = Set<String>()
+        var members: [String] = []
+        for a in request.items.compactMap(\.anchor) {
+            let src = read(repo, a.repoRelativePath)
+            guard !src.isEmpty else { continue }
+            let snip = snippet(source: src, path: a.repoRelativePath, line: a.line)
+            let key = "\(snip.path):\(snip.startLine)"
+            if !seen.contains(key) {
+                seen.insert(key)
+                s += "## Mã của vùng: \(snip.path) dòng \(snip.startLine)–\(snip.endLine) (`\(snip.declName)`)\n```swift\n\(snip.code)\n```\n\n"
+                members += storeMembers(in: snip.code).filter { !members.contains($0) }
+            }
+            for m in memberSnippets(source: src, path: a.repoRelativePath, line: a.line) {
+                let mk = "\(m.path):\(m.startLine)"
+                if seen.contains(mk) || (m.startLine >= snip.startLine && m.endLine <= snip.endLine && !snip.truncated) { continue }
+                seen.insert(mk)
+                s += "## Phần vùng «\(a.title)» gọi tới: `\(m.declName)` (\(m.path) dòng \(m.startLine)–\(m.endLine))\n```swift\n\(m.code)\n```\n\n"
+                members += storeMembers(in: m.code).filter { !members.contains($0) }
+            }
+        }
+        if !members.isEmpty {
+            let stores = ["Sources/SoulEvolutionLab/LabStore.swift", "Sources/SoulEvolutionLab/EcosystemStore.swift"].map { ($0, read(repo, $0)) }
+            let decls = declarations(of: members, in: stores)
+            if !decls.isEmpty { s += "## Dữ liệu vùng dùng (khai báo)\n" + decls.joined(separator: "\n") + "\n\n" }
+        }
+        let theme = themeVocabulary(sources: [read(repo, "Sources/SoulEvolutionLab/Theme/LiquidGlassTheme.swift"),
+                                              read(repo, "Sources/SoulEvolutionLab/Theme/Motion.swift")])
+        if !theme.isEmpty {
+            s += "## Màu và hiệu ứng có sẵn (dùng lại, không đặt màu mới)\n\(theme)\n\n"
+        }
+        s += "## Bản đồ kiểu → file\n" + typeIndex(repoPath: repo) + "\n\n"
+        s += """
+        ## Trả lời
+        Cuối cùng viết 2–5 dòng tiếng Việt cho sếp: đã đổi gì, ở file nào, có đặt sau cờ không; sửa ngoài phạm vi thì vì sao;
+        không sửa gì thì vì sao.
+        """
+        return s
+    }
+
+    /// Second try after the lab's build or tests failed on the model's change.
+    public static func fixBrief(_ request: TweakRequest, failure: String, what: String) -> String {
+        """
+        # My Lab — #\(request.id): \(what) hỏng sau thay đổi của em
+
+        Thư mục hiện tại đã có thay đổi của em. Lab vừa \(what.lowercased()) và hỏng:
+        ```
+        \(String(failure.suffix(8000)))
+        ```
+        Sửa cho qua, giữ đúng ý sếp: \(request.items.map(\.text).joined(separator: " / "))
+        Không chạy lệnh build, không commit. Cuối cùng viết 1–3 dòng tiếng Việt: đã sửa gì.
+        """
+    }
+
+    /// Config lane: the model writes the project's panels as JSON.
+    public static func configBrief(request: TweakRequest, project: Project, current: [ProjectSlot], repoListing: String) -> String {
+        let currentJSON = (try? String(decoding: JSONEncoder.pretty.encode(current), as: UTF8.self)) ?? "[]"
+        return """
+        # My Lab — Ô riêng của project \(project.name) (#\(request.id))
+
+        Sếp muốn: \(request.items.map(\.text).joined(separator: " / "))
+
+        My Lab hiện các «ô» riêng cho từng project ở trang Tổng quan (`overview`) và Vận hành (`operate`). Em chỉ đọc repo
+        (thư mục hiện tại) để biết lệnh, file và cổng thật, rồi trả về TOÀN BỘ danh sách ô mới của project dưới dạng JSON.
+
+        Kiểu ô (`kind`):
+        - `command`: chạy lệnh shell trong repo, hiện phần cuối kết quả. `value` = lệnh (chỉ đọc, chạy dưới 20 giây).
+        - `metric`: chạy lệnh, lấy con số đầu tiên khớp `pattern` (regex, nhóm 1), hiện kèm `unit`.
+        - `file`: hiện phần cuối một file trong repo. `value` = đường dẫn tương đối, không có `..`.
+        - `link`: một đường link (`http(s)://…`).
+        - `button`: nút chạy lệnh khi sếp bấm (lệnh có thể ghi). `value` = lệnh.
+
+        Mỗi ô: `{"id": "chu-thuong-gach-noi", "place": "overview" | "operate", "kind": …, "title": "tiếng Việt ngắn",
+        "value": …, "pattern": "", "unit": "", "note": "một câu giải thích"}`. Giữ các ô hiện có trừ khi sếp muốn bỏ/sửa.
+
+        Ô hiện có:
+        ```json
+        \(currentJSON)
+        ```
+
+        Các file ở gốc repo:
+        \(repoListing)
+
+        Trả lời: một dòng tiếng Việt nói em đổi gì, rồi đúng một khối ```json … ``` chứa mảng ô.
+        """
+    }
+}
+
+extension JSONEncoder {
+    static var pretty: JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return e
+    }
+}

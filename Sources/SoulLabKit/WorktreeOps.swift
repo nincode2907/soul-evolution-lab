@@ -200,9 +200,11 @@ public extension ImprovementEngine {
         return (try db.getItem(id: item.id), plan)
     }
 
-    /// True when the item works in a worktree the lab did not create (outside `~/.soul-lab/worktrees`).
+    /// True when the item works in a worktree the lab did not create for it. The lab creates exactly one per ticket
+    /// (`worktrees/<project>/item-<id>`); anything else (the owner's own, «Sửa My Lab»'s workspace) is never deleted with the ticket.
     func isAdoptedWorktree(_ item: ImprovementItem) -> Bool {
         guard let wt = item.worktreePath else { return false }
-        return !URL(fileURLWithPath: wt).standardizedFileURL.path.hasPrefix(paths.worktreesDir.standardizedFileURL.path)
+        let own = paths.worktreePath(projectId: item.projectId, itemId: item.id).standardizedFileURL.path
+        return URL(fileURLWithPath: wt).standardizedFileURL.path != own
     }
 }

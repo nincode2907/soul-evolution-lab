@@ -111,6 +111,9 @@ public enum ProcessRunner {
         liveLogURL: URL? = nil,
         killGraceSeconds: Double = ProcessRunner.killGraceSeconds
     ) throws -> CommandOutput {
+        if PreviewGuard.isPreview, PreviewGuard.blocks(executable: executable, arguments: arguments) {
+            return CommandOutput(exitCode: 126, stdout: "", stderr: "Bản xem thử của My Lab không chạy lệnh ghi vào repo thật.", durationMs: 0)
+        }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments

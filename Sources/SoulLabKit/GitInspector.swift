@@ -110,7 +110,8 @@ public enum GitInspector {
                     branch = String(line.dropFirst(7)).replacingOccurrences(of: "refs/heads/", with: "")
                 }
             }
-            if !path.isEmpty {
+            // «Sửa My Lab» keeps its own long-lived worktree: it is not a branch for the owner to continue, merge or delete.
+            if !path.isEmpty, !TweakWorkspace.isTweakWorkspace(path) {
                 let isMain = URL(fileURLWithPath: path).standardizedFileURL.path == normalizedMain
                 result.append(WorktreeInfo(path: path, head: head, branch: branch, isMain: isMain))
             }
