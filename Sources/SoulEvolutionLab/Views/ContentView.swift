@@ -12,6 +12,8 @@ struct ContentView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var dragConsumed: CGFloat = 0
     @State private var projectRowHeight: CGFloat = 58
+    @ObservedObject private var tweaks = TweakCenter.shared
+    @ObservedObject private var editMode = EditModeState.shared
 
     private var isSoulProject: Bool { store.selectedProject?.hasEvolutionPlugin == true }
 
@@ -56,6 +58,32 @@ struct ContentView: View {
             }
             .padding(.top, 28)
             .padding([.horizontal, .bottom], 8)
+
+            // Edit mode and the basket float at the bottom: the top bar stays usable.
+            VStack {
+                Spacer()
+                HStack(alignment: .bottom, spacing: 12) {
+                    Spacer()
+                    EditModeBar()
+                    BasketCapsule()
+                }
+                .padding(.leading, 250).padding([.trailing, .bottom], 18)
+            }
+            .animation(.easeOut(duration: 0.2), value: tweaks.basket.count)
+        }
+        .sheet(item: $tweaks.draft) { d in
+            TweakComposerSheet(draft: d)
+                .environmentObject(store)
+                .preferredColorScheme(store.preferredScheme)
+        }
+        .sheet(isPresented: $tweaks.showCenter) {
+            TweakCenterView()
+                .environmentObject(store)
+                .preferredColorScheme(store.preferredScheme)
+        }
+        .onChange(of: store.isRunningSomething) { busy in
+            // A new build waiting for a quiet moment: open it as soon as the running work ends.
+            if !busy, tweaks.pendingRestart != nil, tweaks.canRestart { tweaks.restartNow() }
         }
         .alert(
             "Cho phép gửi mã tới model này?",
@@ -94,6 +122,37 @@ struct ContentView: View {
                 }
             }
             Spacer()
+
+            if PreviewGuard.isPreview {
+                LiquidPill(text: "BẢN XEM THỬ · dữ liệu sao chép · không ghi vào repo", dotColor: LiquidPalette.accentAmber,
+                           tint: LiquidPalette.accentAmber, filled: true)
+            }
+
+            // «Sửa My Lab»: pick a region of the screen and say what to change (⌥E).
+            Button {
+                editMode.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "cursorarrow.rays")
+                    Text(editMode.on ? "Đang chọn vùng" : "Sửa")
+                }
+            }
+            .buttonStyle(LiquidGlassButtonStyle(prominent: editMode.on))
+            .help("Chế độ sửa (⌥E): bấm vào vùng muốn đổi của chính My Lab rồi gõ yêu cầu.")
+            .editable("topbar.tweak", "Nút Sửa")
+
+            Button {
+                tweaks.showCenter = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: tweaks.activeCount > 0 ? "hammer.fill" : "wand.and.rays")
+                    if tweaks.readyCount + tweaks.activeCount > 0 {
+                        Text("\(tweaks.readyCount + tweaks.activeCount)").font(.system(size: 11, weight: .bold, design: .rounded))
+                    }
+                }
+            }
+            .buttonStyle(LiquidGlassButtonStyle(prominent: tweaks.readyCount > 0, tint: LiquidPalette.accentAmber))
+            .help("Sửa My Lab (⌥⇧E): các yêu cầu sửa, ảnh trước/sau, duyệt và quay lại.")
 
             // Dark / Light Mode toggle
             Button {
@@ -146,6 +205,7 @@ struct ContentView: View {
         .padding(.horizontal, 14)
         .padding(.top, 10)
         .padding(.bottom, 6)
+        .editable("topbar", "Thanh trên cùng")
     }
 
     /// The lab's logo (`MyLabLogo.png` in the app bundle); the old symbol when running outside the bundle.
@@ -182,6 +242,7 @@ struct ContentView: View {
                 Spacer()
             }
             .padding(.top, 4)
+            .editable("sidebar.brand", "Logo và tên app")
 
             // Consolidated 3 Core Tabs
             VStack(spacing: 4) {
@@ -202,6 +263,7 @@ struct ContentView: View {
                     navRow(.operate, title: "Vận hành & Phát hành", icon: "shippingbox")
                 }
             }
+            .editable("sidebar.nav", "Menu các màn")
 
             Divider().overlay(Color.white.opacity(0.08))
 
@@ -235,6 +297,7 @@ struct ContentView: View {
                     }
                 }
             }
+            .editable("sidebar.projects", "Danh sách dự án")
 
             Spacer(minLength: 4)
 
@@ -251,6 +314,7 @@ struct ContentView: View {
                 }
                 .padding(10)
                 .liquidGlassCard(cornerRadius: 11)
+                .editable("sidebar.budget", "Soul hôm nay")
             }
         }
         .padding(12)
@@ -342,11 +406,48 @@ struct ContentView: View {
                 if store.bannerItemId != nil {
                     Button("Xem") { store.openBannerItem() }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
                 }
+                if !PreviewGuard.isPreview {
+                    Button {
+                        tweaks.fixError(err)
+                    } label: { Label("Sửa lỗi này", systemImage: "ladybug") }
+                        .buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentCoral))
+                        .help("Lab gom lỗi, log, thao tác cuối của sếp và commit đang chạy, rồi nhờ AI tìm nguyên nhân và sửa.")
+                }
                 Button("Đóng") { store.bannerError = nil }.buttonStyle(LiquidGlassButtonStyle())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background(LiquidPalette.accentCoral.opacity(0.16))
+        }
+        if let crash = tweaks.crashOffer {
+            HStack {
+                Image(systemName: "exclamationmark.octagon.fill").foregroundColor(LiquidPalette.accentCoral)
+                Text(crash.error + " Nhờ AI đọc báo cáo và sửa?").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                Spacer()
+                Button { tweaks.fixCrash() } label: { Label("Sửa lỗi này", systemImage: "ladybug") }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentCoral))
+                Button("Bỏ qua") { tweaks.crashOffer = nil }.buttonStyle(LiquidGlassButtonStyle())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(LiquidPalette.accentCoral.opacity(0.16))
+        }
+        if let pending = tweaks.pendingRestart {
+            HStack {
+                Image(systemName: "arrow.triangle.2.circlepath").foregroundColor(LiquidPalette.accentEmerald)
+                Text(tweaks.canRestart
+                     ? "Bản mới của My Lab (#\(pending.id)) đã build xong."
+                     : "Bản mới của My Lab (#\(pending.id)) đã build xong: tự mở lại khi việc đang chạy kết thúc.")
+                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                Spacer()
+                Button("Mở lại ngay") { tweaks.restartNow() }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .disabled(!tweaks.canRestart)
+                Button("Để sau") { tweaks.pendingRestart = nil }.buttonStyle(LiquidGlassButtonStyle())
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background(LiquidPalette.accentEmerald.opacity(0.15))
         }
         if let ok = store.bannerSuccess {
             HStack {
@@ -406,19 +507,14 @@ struct ContentView: View {
                 .padding(.top, 4)
         }
         .padding(11)
-        .padding(.leading, selected ? 4 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 13, highlighted: selected || dragging)
         .overlay {
-            // The project the screens on the right belong to: tinted card, strong border, bar on the left edge.
+            // The project the screens on the right belong to: tinted card and strong border.
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(LiquidPalette.accentBlue.opacity(selected ? (scheme == .dark ? 0.20 : 0.13) : 0))
                 .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .stroke(LiquidPalette.accentBlue.opacity(selected ? 0.95 : 0), lineWidth: 1.6))
-                .overlay(alignment: .leading) {
-                    Capsule().fill(LiquidPalette.accentBlue).frame(width: 4).padding(.vertical, 9).padding(.leading, 5)
-                        .opacity(selected ? 1 : 0)
-                }
                 .allowsHitTesting(false)
         }
         .shadow(color: LiquidPalette.accentBlue.opacity(selected ? 0.38 : 0), radius: 9, y: 2)

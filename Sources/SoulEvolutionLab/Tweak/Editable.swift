@@ -1,0 +1,280 @@
+import SoulLabKit
+import SwiftUI
+
+extension View {
+    /// Marks a region the owner can pick in edit mode (⌥E). The compiler fills in where the view is written,
+    /// so a request goes straight to the right file and line.
+    func editable(_ id: String, _ title: String, file: String = #filePath, line: Int = #line) -> some View {
+        modifier(EditableModifier(anchor: EditAnchor(id: id, title: title, file: EditAnchor.sourceRelative(file), line: line)))
+    }
+}
+
+struct EditableModifier: ViewModifier {
+    let anchor: EditAnchor
+    @ObservedObject private var mode = EditModeState.shared
+    /// This copy of the region (a list repeats the same region once per row).
+    @State private var instance = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .background(GeometryReader { geo in
+                Color.clear
+                    .onAppear { TweakCenter.shared.setFrame(anchor, instance, geo.frame(in: .global)) }
+                    .onChange(of: geo.frame(in: .global)) { TweakCenter.shared.setFrame(anchor, instance, $0) }
+                    .onDisappear { TweakCenter.shared.setFrame(anchor, instance, nil) }
+            })
+            .overlay {
+                if mode.on && !mode.capturing {
+                    EditableOverlay(anchor: anchor, instance: instance, hovered: mode.hovered == hoverKey)
+                }
+            }
+    }
+}
+
+extension EditableModifier {
+    var hoverKey: String { "\(anchor.id)/\(instance.uuidString)" }
+}
+
+private struct EditableOverlay: View {
+    let anchor: EditAnchor
+    let instance: UUID
+    let hovered: Bool
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(LiquidPalette.accentBlue.opacity(hovered ? 0.10 : 0.001))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(LiquidPalette.accentBlue.opacity(hovered ? 0.95 : 0.28),
+                            style: StrokeStyle(lineWidth: hovered ? 2 : 1, dash: hovered ? [] : [5, 4]))
+            )
+            .overlay(alignment: .topLeading) {
+                if hovered {
+                    HStack(spacing: 4) {
+                        Image(systemName: "pencil")
+                        Text(anchor.title)
+                    }
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Capsule().fill(LiquidPalette.accentBlue))
+                    .padding(5)
+                    .transition(.opacity)
+                }
+            }
+            .contentShape(Rectangle())
+            .onHover { EditModeState.shared.hover("\(anchor.id)/\(instance.uuidString)", $0) }
+            .onTapGesture { TweakCenter.shared.pick(anchor, instance: instance) }
+            .pointerCursor()
+            .animation(.easeOut(duration: 0.12), value: hovered)
+    }
+}
+
+/// The strip on top of the window in edit mode, and the basket of changes waiting to go together.
+struct EditModeBar: View {
+    @ObservedObject private var mode = EditModeState.shared
+    @ObservedObject private var center = TweakCenter.shared
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if mode.on {
+                HStack(spacing: 10) {
+                    Image(systemName: "cursorarrow.rays")
+                    Text("Chế độ sửa: bấm vào vùng muốn đổi. Thoát: ⌥E hoặc Esc.")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Button("Thoát") { mode.toggle() }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(LiquidPalette.accentBlue.opacity(0.92)))
+                .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: mode.on)
+    }
+}
+
+struct BasketCapsule: View {
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var center = TweakCenter.shared
+
+    var body: some View {
+        if !center.basket.isEmpty {
+            HStack(spacing: 10) {
+                Image(systemName: "basket.fill").foregroundColor(LiquidPalette.accentBlue)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Giỏ: \(center.basket.count) chỉnh").font(.system(size: 12.5, weight: .semibold))
+                    Text(center.basket.compactMap { $0.anchor?.title }.joined(separator: " · "))
+                        .font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
+                }
+                .frame(maxWidth: 260, alignment: .leading)
+                Button("Làm hết") { center.submitBasket() }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .help("Gửi mọi chỉnh trong giỏ thành một yêu cầu: build và kiểm một lần.")
+                Button { center.basket = [] } label: { Image(systemName: "xmark") }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                    .help("Bỏ giỏ")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .liquidGlassCard(cornerRadius: 14, highlighted: true)
+            .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// What the owner writes after picking a region (or pressing «Sửa lỗi này»).
+struct TweakComposerSheet: View {
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject private var center = TweakCenter.shared
+    @State var draft: TweakDraft
+    @State private var showContext = false
+    @State private var provider: WorkerProvider = .claude
+    @State private var model = ""
+    @State private var effort: WorkerEffort = .medium
+    /// Until the owner touches the picker, it follows the default of the chosen lane.
+    @State private var modelTouched = false
+    @State private var settingModel = false
+
+    private var suggestion: (lane: TweakLane, reason: String) { center.suggestedLane(for: draft) }
+    private var lane: TweakLane { draft.lane ?? suggestion.lane }
+    private var canSend: Bool { draft.kind == .bug || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: draft.kind == .bug ? "ladybug.fill" : "pencil.and.outline")
+                    .font(.system(size: 18)).foregroundColor(draft.kind == .bug ? LiquidPalette.accentCoral : LiquidPalette.accentBlue)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(draft.kind == .bug ? "Sửa lỗi này" : "Sửa vùng «\(draft.anchor?.title ?? "")»")
+                        .font(.system(size: 16, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                    if let a = draft.anchor {
+                        Text("\(a.repoRelativePath):\(a.line) · \(a.id)")
+                            .font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    }
+                }
+                Spacer()
+            }
+
+            if let img = draft.beforeImage, let image = NSImage(contentsOfFile: img) {
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .frame(maxHeight: 180)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(LiquidPalette.accentBlue.opacity(0.4)))
+            }
+
+            if let bug = draft.bug {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(bug.error).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
+                        .lineLimit(6)
+                    DisclosureGroup(isExpanded: $showContext) {
+                        ScrollView {
+                            Text(contextText(bug)).font(.system(size: 10.5, design: .monospaced)).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: 150)
+                    } label: {
+                        Text("Lab gửi kèm: \(bug.trail.count) thao tác cuối, \(bug.logTail.isEmpty ? "không có" : "đoạn") log\(bug.crashReport.isEmpty ? "" : ", báo cáo tự tắt"), commit \(bug.commit.prefix(8))")
+                            .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    }
+                }
+                .padding(10)
+                .liquidGlassCard(cornerRadius: 10)
+            }
+
+            OwnerNoteBox(title: draft.kind == .bug ? "SẾP MÔ TẢ THÊM (KHÔNG BẮT BUỘC)" : "SẾP MUỐN ĐỔI GÌ",
+                         placeholder: draft.kind == .bug ? "Ví dụ: bấm Duyệt kế hoạch thì hiện lỗi này" : "Ví dụ: thẻ to hơn, chữ đậm hơn, thêm số ticket đang mở",
+                         text: $draft.text, height: 80)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("CÁCH XỬ LÝ").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                    Spacer()
+                    if let t = center.typicalText(lane) {
+                        Text(t).font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    }
+                }
+                Picker("", selection: Binding(get: { lane }, set: { draft.lane = $0 })) {
+                    ForEach(TweakLane.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                Text(draft.lane == nil || draft.lane == suggestion.lane ? "Lab gợi ý: \(suggestion.reason)" : lane.detail)
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("MODEL").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                if lane == .full {
+                    Text("Ticket chọn model ở từng bước (kế hoạch, code, review) như mọi ticket.")
+                        .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                } else {
+                    ModelPickerRow(provider: $provider, model: $model, effort: $effort, providerWidth: 100, modelWidth: nil, effortWidth: 96)
+                    Text(modelTouched ? "Sếp chọn riêng cho yêu cầu này." : "Mặc định theo Cài đặt (\(lane == .config ? "AI mặc định" : "vai code")).")
+                        .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+            }
+
+            HStack {
+                Button("Huỷ") { center.draft = nil }.buttonStyle(LiquidGlassButtonStyle())
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                if draft.kind == .change, lane != .full {
+                    Button {
+                        center.addToBasket(withModel(draft))
+                    } label: { Label("Thêm vào giỏ", systemImage: "basket") }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                        .disabled(!canSend)
+                        .help("Chọn tiếp vùng khác, rồi «Làm hết» một lần")
+                }
+                Button {
+                    center.submit(withModel(draft))
+                } label: { Label(lane == .full ? "Tạo ticket" : "Làm ngay", systemImage: "paperplane.fill") }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .disabled(!canSend)
+                    .keyboardShortcut(.return, modifiers: .command)
+            }
+        }
+        .padding(20)
+        .frame(width: 600)
+        .background(LiquidCanvasBackground())
+        .onAppear { applyDefault() }
+        .onChange(of: lane) { _ in if !modelTouched { applyDefault() } }
+        .onChange(of: provider) { _ in if !settingModel { modelTouched = true } }
+        .onChange(of: model) { _ in if !settingModel { modelTouched = true } }
+        .onChange(of: effort) { _ in if !settingModel { modelTouched = true } }
+    }
+
+    /// The picker shows the settings default of the lane (the coder for code, the AI default for panels).
+    private func applyDefault() {
+        settingModel = true
+        let d = center.defaultModel(for: lane)
+        provider = d.provider
+        model = d.model
+        effort = d.effort
+        DispatchQueue.main.async { settingModel = false }
+    }
+
+    private func withModel(_ d: TweakDraft) -> TweakDraft {
+        var x = d
+        x.lane = draft.lane
+        if lane != .full, !model.isEmpty {
+            x.provider = provider
+            x.model = model
+            x.effort = effort
+        }
+        return x
+    }
+
+    private func contextText(_ bug: BugContext) -> String {
+        var s = ""
+        if !bug.ticketState.isEmpty { s += "Ticket: \(bug.ticketState)\n" }
+        if !bug.trail.isEmpty { s += "Thao tác:\n" + bug.trail.suffix(20).joined(separator: "\n") + "\n" }
+        if !bug.logTail.isEmpty { s += "\nLog:\n" + String(bug.logTail.suffix(2500)) + "\n" }
+        if !bug.crashReport.isEmpty { s += "\nTự tắt:\n" + String(bug.crashReport.prefix(2500)) }
+        return s
+    }
+}

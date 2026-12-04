@@ -22,6 +22,13 @@ Lab bao trọn vòng đời project của chủ sở hữu: **khởi tạo → c
 - **Vận hành & Phát hành** (theo project): bật / tắt / khởi động lại / log, sức khỏe, khóa `.env` còn thiếu (chỉ so tên khóa), phát hành có điểm quay lại, quét log lỗi thành ticket.
 - Cổng và tên miền đọc từ `dev-hub/projects.yml`; lab không giữ danh sách cổng riêng.
 
+## Sửa My Lab ngay trong lab (từ 03/12/2026)
+
+**⌥E** bật chế độ sửa: bấm vào vùng muốn đổi rồi gõ yêu cầu. Lab chụp vùng, gửi AI đúng đoạn mã của vùng đó, chọn cách xử lý
+(chỉ cấu hình / sửa nhanh / ticket đầy đủ), build và kiểm trong bản tách dùng lâu dài, chụp lại vùng trên bản mới để so trước/sau.
+**⌥⇧E** mở màn duyệt: áp dụng (merge, build, mở lại đúng màn), chỉnh lại, bỏ, quay lại, tắt/bật bằng cờ. Có thêm nút «Sửa lỗi này»
+trên thông báo lỗi và «Ô riêng của project» cấu hình được không cần build lại. Chi tiết và bất biến: [docs/tweak.md](docs/tweak.md).
+
 ## Một vòng cải tiến trong lab (theo cách SoulCore chạy từ 21/11/2026)
 
 Mỗi bước là một nút bấm của chủ sở hữu (decisions.md Q34); lab không tự chạy bước kế. **Không việc nào tốn token hay lần gọi model được bắt đầu khi sếp chưa xác nhận đúng kế hoạch đó trong app.**

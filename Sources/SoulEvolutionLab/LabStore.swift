@@ -18,7 +18,9 @@ final class LabStore: ObservableObject {
     let db: LabDatabase
     let engine: ImprovementEngine
 
-    @Published var destination: SidebarDestination = .overview
+    @Published var destination: SidebarDestination = .overview {
+        didSet { if destination != oldValue { TweakCenter.shared.note("Mở màn \(TweakCenter.screenName(destination))") } }
+    }
     /// Light / Dark / Hệ thống (follows macOS).
     @Published var appearance: AppearanceMode = .system
     var preferredScheme: ColorScheme? {
@@ -110,7 +112,12 @@ final class LabStore: ObservableObject {
     @Published var busyMessage: String = "" { didSet { if busyMessage != oldValue { busyMessageSince = Date() } } }
     @Published private(set) var busyMessageSince = Date()
     // A message that names a ticket («… #6 …») gets «Xem» (owner 02/12/2026: every message about a ticket can open it).
-    @Published var bannerError: String? { didSet { if bannerError != oldValue { bannerItemId = ticketId(in: bannerError) } } }
+    @Published var bannerError: String? {
+        didSet {
+            if bannerError != oldValue { bannerItemId = ticketId(in: bannerError) }
+            if let e = bannerError, e != oldValue { TweakCenter.shared.note("Lỗi hiện ra: \(e)") }
+        }
+    }
     @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerItemId = ticketId(in: bannerSuccess) } } }
     /// The tab «Xem» opens in the ticket.
     @Published var focusTab: TicketTab?
@@ -320,6 +327,9 @@ final class LabStore: ObservableObject {
             if let error { self?.bannerError = error }
         }
 
+        SlotsModel.shared.db = database
+        TweakCenter.shared.attach(self)
+
         let interrupted = eng.recoverInterruptedItems()
         if !interrupted.isEmpty {
             bannerError = "Lần trước My Lab tắt giữa chừng: " + interrupted.map { "#\($0.id) (\($0.state.label))" }.joined(separator: ", ")
@@ -491,6 +501,7 @@ final class LabStore: ObservableObject {
 
     func selectProject(_ id: String) {
         guard id != selectedProjectId else { return refreshAll() }
+        TweakCenter.shared.note("Chọn project \(id)")
         selectedProjectId = id
         // Data of the previous project must not show under the new one while it loads.
         gitStatus = nil
@@ -653,6 +664,7 @@ final class LabStore: ObservableObject {
 
     /// Approving with a note keeps it for the coder: it stays in the ticket's box until «Ra lệnh code» sends it.
     func approvePlan(item: ImprovementItem, plan: PlanRecord) {
+        TweakCenter.shared.note("Duyệt kế hoạch #\(item.id)")
         do {
             try engine.approvePlan(item: item, plan: plan, ownerNote: ownerNote(item.id))
             bannerSuccess = "Đã duyệt kế hoạch v\(plan.version) cho \(item.cycleLabel) #\(item.id)."
@@ -739,6 +751,7 @@ final class LabStore: ObservableObject {
     }
 
     func mergeItem(item: ImprovementItem, card: ResultCard) {
+        TweakCenter.shared.note("Gộp ticket #\(item.id)")
         guard let project = selectedProject else { return }
         do {
             let commit = try engine.mergeItem(project: project, item: item, card: card)
@@ -750,6 +763,7 @@ final class LabStore: ObservableObject {
     }
 
     func discardItem(item: ImprovementItem, card: ResultCard?) {
+        TweakCenter.shared.note("Bỏ ticket #\(item.id)")
         guard let project = selectedProject else { return }
         do {
             try engine.discardItem(project: project, item: item, card: card)
