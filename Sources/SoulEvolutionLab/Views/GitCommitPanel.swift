@@ -281,6 +281,10 @@ final class GitCommitModel: ObservableObject {
     @Published var bumpReason = ""
     /// Version tags that are only on this machine (asked from the remote when the owner looks at push).
     @Published var unpushedTags: [String] = []
+    /// «Kiểm tra push» in progress, and what the last check found.
+    @Published var checkingPush = false
+    @Published var pushCheckText: String?
+    @Published var pushCheckGood = true
     private var repo: String?
 
     /// Files not in any commit that is still waiting.
@@ -513,6 +517,60 @@ final class GitCommitModel: ObservableObject {
         store.refreshAll()
     }
 
+    /// «Kiểm tra push» with feedback: `checkingPush` drives the spinner, `pushCheckText` says what was found.
+    /// Reads git only (the tag list asks the remote). Stays visible for a moment so a fast check is still seen.
+    func checkPush(store: LabStore, repo: String) {
+        guard !checkingPush else { return }
+        checkingPush = true
+        pushCheckText = nil
+        let hashes = groups.compactMap { g in g.hash.map { (g.id, $0) } }
+        Task.detached(priority: .userInitiated) {
+            let started = Date()
+            let checks = hashes.map { ($0.0, GitCommitOps.pushCheck(repo: repo, hash: $0.1)) }
+            let ahead = CommitGit.ahead(repo: repo)
+            let upstream = CommitGit.upstreamDescription(repo: repo)
+            let tags = CommitGit.unpushedVersionTags(repo: repo)
+            let wait = 0.7 - Date().timeIntervalSince(started)
+            if wait > 0 { try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            await MainActor.run {
+                for (id, check) in checks {
+                    if let i = self.groups.firstIndex(where: { $0.id == id }) { self.groups[i].push = check }
+                }
+                self.ahead = ahead
+                self.upstream = upstream
+                self.unpushedTags = tags
+                let time = Date().formatted(date: .omitted, time: .standard)
+                var good = true
+                var text: String
+                if let ahead, let upstream {
+                    if ahead > 0 {
+                        good = false
+                        text = "Còn \(ahead) commit chưa push lên \(upstream)."
+                    } else {
+                        text = "Đã push hết: \(upstream) khớp với remote."
+                    }
+                } else {
+                    good = false
+                    text = "Nhánh này chưa có remote để so sánh."
+                }
+                if !tags.isEmpty {
+                    good = false
+                    text += " Tag chưa lên remote: \(tags.joined(separator: ", "))."
+                }
+                if !hashes.isEmpty {
+                    let notPushed = checks.filter { $0.1 != .pushed }.count
+                    if notPushed > 0 { good = false }
+                    text += notPushed == 0 ? " \(hashes.count) commit vừa làm ở đây đều đã push." : " \(notPushed)/\(hashes.count) commit vừa làm ở đây chưa push."
+                }
+                self.pushCheckGood = good
+                self.pushCheckText = "\(text) (kiểm lúc \(time))"
+                self.checkingPush = false
+            }
+        }
+        reload(repo: repo)
+        store.refreshAll()
+    }
+
     /// Version tags missing on the remote. Asks the remote, so only when the owner opens the panel or checks push.
     func refreshTags() {
         guard let repo else { return }
@@ -715,12 +773,28 @@ struct GitCommitPanel: View {
                         .progressViewStyle(.linear).tint(LiquidPalette.accentEmerald).frame(width: 110)
                 }
             }
-            Spacer()
-            Button {
-                model.recheck(store: store, repo: project.repoPath)
-            } label: { Label("Kiểm tra push", systemImage: "arrow.clockwise") }
+            if TweakFlags.on("t6") {
+                pushCheckResult
+                Spacer(minLength: 8)
+                Button {
+                    model.checkPush(store: store, repo: project.repoPath)
+                } label: {
+                    HStack(spacing: 6) {
+                        if model.checkingPush { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                        Text(model.checkingPush ? "Đang kiểm tra…" : "Kiểm tra push")
+                    }
+                }
                 .buttonStyle(LiquidGlassButtonStyle())
+                .disabled(model.checkingPush)
                 .help("Hỏi lại git: các commit đã commit và đã push chưa. Không đổi gì.")
+            } else {
+                Spacer()
+                Button {
+                    model.recheck(store: store, repo: project.repoPath)
+                } label: { Label("Kiểm tra push", systemImage: "arrow.clockwise") }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                    .help("Hỏi lại git: các commit đã commit và đã push chưa. Không đổi gì.")
+            }
             if (model.ahead ?? 0) > 0 || !model.unpushedTags.isEmpty {
                 let ahead = model.ahead ?? 0
                 Button { confirmPush = true } label: {
@@ -754,6 +828,29 @@ struct GitCommitPanel: View {
         }
         .padding(8)
         .liquidGlassCard(cornerRadius: 10)
+    }
+
+    /// What the last «Kiểm tra push» found: green tick when everything is on the remote, amber otherwise.
+    @ViewBuilder private var pushCheckResult: some View {
+        Group {
+            if model.checkingPush {
+                Text("Đang hỏi git và remote…")
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+            } else if let text = model.pushCheckText {
+                let color = model.pushCheckGood ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: model.pushCheckGood ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundColor(color)
+                    Text(text)
+                        .font(.system(size: 11.5, weight: .medium)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .transition(.opacity.combined(with: .move(edge: .leading)))
+        .animation(.easeOut(duration: 0.25), value: model.checkingPush)
+        .animation(.easeOut(duration: 0.25), value: model.pushCheckText)
     }
 
     // MARK: Commit cards
