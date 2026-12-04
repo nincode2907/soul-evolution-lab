@@ -183,7 +183,7 @@ struct ImprovementHubView: View {
             Button("Xoá #\(item.id)", role: .destructive) { store.deleteItem(item); deletingItem = nil }
             Button("Giữ lại", role: .cancel) { deletingItem = nil }
         } message: { item in
-            Text("«\(item.title)» cùng kế hoạch, lượt gọi model, số đo và lịch sử của nó sẽ bị xoá khỏi lab. \(item.worktreePath != nil && !store.engine.isAdoptedWorktree(item) ? "Worktree lab tạo cho ticket này cũng bị xoá." : "")")
+            Text("“\(item.title)” cùng kế hoạch, lượt gọi model, số đo và lịch sử của nó sẽ bị xoá khỏi lab. \(item.worktreePath != nil && !store.engine.isAdoptedWorktree(item) ? "Worktree lab tạo cho ticket này cũng bị xoá." : "")")
         }
         .onAppear {
             focusRequestedItem()
@@ -544,7 +544,7 @@ struct ImprovementHubView: View {
                 if stageFilteredItems.isEmpty {
                     VStack(spacing: 6) {
                         Text("Chưa có mục nào ở chặng này").font(.system(size: 13.5, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                        Text(isSoulProject ? "Tạo mục mới hoặc chọn lượt lỗi từ chặng 1. Xét dữ liệu." : "Bấm «Tạo mục» để giao việc cải tiến đầu tiên cho dự án.").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme)).multilineTextAlignment(.center)
+                        Text(isSoulProject ? "Tạo mục mới hoặc chọn lượt lỗi từ chặng 1. Xét dữ liệu." : "Bấm “Tạo mục” để giao việc cải tiến đầu tiên cho dự án.").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme)).multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
@@ -669,7 +669,7 @@ struct ImprovementHubView: View {
         return Group {
             if mergeMode {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Chọn các ticket nháp chưa có worktree để gộp thành một ticket nhiều vấn đề. Ticket cũ được đóng với ghi chú «đã gộp vào #…», không xoá.")
+                    Text("Chọn các ticket nháp chưa có worktree để gộp thành một ticket nhiều vấn đề. Ticket cũ được đóng với ghi chú “đã gộp vào #…”, không xoá.")
                         .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
                     HStack(spacing: 8) {
                         Button {
@@ -726,12 +726,15 @@ struct ImprovementHubView: View {
                 // scrolls inside the box, otherwise the page's minimum height exceeds the window and AppKit pushes the
                 // whole window content up. A short one keeps its own height. (No GeometryReader here: it loops with
                 // the window's layout and crashes.)
-                ViewThatFits(in: .vertical) {
-                    decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
-                    // Smaller boxes on smaller windows.
-                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 380)
-                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 240)
-                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 150)
+                // t9: while the analysis is running (.planning) the «SẾP CẦN QUYẾT» box is hidden; the old behaviour stays when the flag is off.
+                if !(TweakFlags.on("t9") && item.state == .planning) {
+                    ViewThatFits(in: .vertical) {
+                        decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+                        // Smaller boxes on smaller windows.
+                        decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 380)
+                        decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 240)
+                        decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 150)
+                    }
                 }
                 TicketTabBar(selection: tab, badges: tabBadges(item: item, card: card, reviews: reviews, mergeBlockers: mergeBlockers))
                 ScrollView(showsIndicators: false) {
@@ -819,7 +822,7 @@ struct ImprovementHubView: View {
             if item.state == .planReady {
                 OwnerNoteBox(
                     title: "SẾP DẶN THÊM",
-                    placeholder: "Ghi điều sếp muốn: chỉnh kế hoạch (bỏ phần X, thêm kiểm Y…) hoặc lệnh cho worker khi code. «Chỉnh kế hoạch» → AI sửa kế hoạch theo lời sếp (có xem gói gửi đi). «Duyệt» → lời sếp đi cùng lệnh code.",
+                    placeholder: "Ghi điều sếp muốn: chỉnh kế hoạch (bỏ phần X, thêm kiểm Y…) hoặc lệnh cho worker khi code. “Chỉnh kế hoạch” → AI sửa kế hoạch theo lời sếp (có xem gói gửi đi). “Duyệt” → lời sếp đi cùng lệnh code.",
                     text: ownerNoteBinding(item.id), height: 78
                 )
             }
@@ -894,7 +897,11 @@ struct ImprovementHubView: View {
                 }
             }
 
-            if !item.state.isTerminal, plan != nil, [.planApproved, .working, .measuring, .resultReady, .failed].contains(item.state) {
+            // Real-model testing is a Soul thing. Another project only sees a plan approved earlier, at any open step (also while
+            // its plan waits for approval again), so it can still be withdrawn; once withdrawn the section is gone.
+            if !item.state.isTerminal, plan != nil,
+               isSoulProject ? [.planApproved, .working, .measuring, .resultReady, .failed].contains(item.state)
+                             : store.testPlan(itemId: item.id) != nil {
                 testPlanSection(item: item)
             }
 
@@ -1098,7 +1105,7 @@ struct ImprovementHubView: View {
                 }
                 Text(card.verifySummary).font(.system(size: 12, design: .monospaced)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
                 if item.kind == .eval {
-                    Text("Mục loại Đánh giá: bản vá được sửa eval/ và scripts/eval (Q33), nên bộ đo «sau» có thể khác bộ đo «trước». Đọc kỹ diff của bộ đo trước khi Merge.")
+                    Text("Mục loại Đánh giá: bản vá được sửa eval/ và scripts/eval (Q33), nên bộ đo “sau” có thể khác bộ đo “trước”. Đọc kỹ diff của bộ đo trước khi Merge.")
                         .font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber)
                 }
             }
@@ -1272,13 +1279,13 @@ struct ImprovementHubView: View {
             }
 
             if let r = current, r.verdict == "accept" {
-                Text("Người review (\(r.provider)/\(r.model)) đã ưng bản hiện tại\(openFindings.isEmpty ? "." : ", còn \(openFindings.count) ý nhỏ: «Duyệt xong» sẽ ghi là sếp không sửa thêm.")")
+                Text("Người review (\(r.provider)/\(r.model)) đã ưng bản hiện tại\(openFindings.isEmpty ? "." : ", còn \(openFindings.count) ý nhỏ: “Duyệt xong” sẽ ghi là sếp không sửa thêm.")")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentEmerald)
             } else if let r = current {
                 Text("Người review (\(r.provider)/\(r.model)) \(r.verdict == "reject" ? "bác bản này" : "chưa ưng")\(openFindings.isEmpty ? "" : ": \(openFindings.count) phát hiện chưa xử lý"). Sếp duyệt thì vòng \(nextLabel) sửa theo các ý đó rồi review lại.")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentAmber)
             } else if card.verdict == "offer" {
-                Text(reviewing ? "Đang review độc lập bản hiện tại…" : "Bản hiện tại chưa có review: bấm «Review độc lập» bên dưới.")
+                Text(reviewing ? "Đang review độc lập bản hiện tại…" : "Bản hiện tại chưa có review: bấm “Review độc lập” bên dưới.")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentAmber)
             }
 
@@ -1331,7 +1338,7 @@ struct ImprovementHubView: View {
             }
             let others = mergeBlockers.filter { !$0.lowercased().contains("review") }
             if current?.verdict == "accept", !others.isEmpty {
-                Text("Merge còn chờ \(others.count) cửa: \(others.prefix(3).joined(separator: "; "))\(others.count > 3 ? "…" : "") (xem «Cửa Merge»).")
+                Text("Merge còn chờ \(others.count) cửa: \(others.prefix(3).joined(separator: "; "))\(others.count > 3 ? "…" : "") (xem “Cửa Merge”).")
                     .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
             }
         }
@@ -1386,10 +1393,11 @@ struct ImprovementHubView: View {
                 Image(systemName: "checkmark.seal.fill").foregroundColor(LiquidPalette.accentEmerald)
                 Text("Kế hoạch test: \(p.line)").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme)).lineLimit(2)
                 Spacer()
-                Button("Đổi") { store.withdrawTestPlan(item: item) }
+                Button(isSoulProject ? "Đổi" : "Bỏ") { store.withdrawTestPlan(item: item) }
                     .buttonStyle(LiquidGlassButtonStyle())
                     .disabled(store.round.running)
-                    .help("Bỏ kế hoạch này rồi duyệt kế hoạch mới")
+                    .help(isSoulProject ? "Bỏ kế hoạch này rồi duyệt kế hoạch mới"
+                          : "Project này không test bằng model thật: bỏ kế hoạch cũ để các vòng code sau không chạy nó nữa")
             }
         } else {
             let spec = store.expectationSpec(itemId: item.id)
@@ -1463,25 +1471,29 @@ struct ImprovementHubView: View {
         let commit = WorkerReports.all(db: store.db, itemId: item.id).last { $0.subRound == item.subRound }?.commit
             ?? item.worktreePath.flatMap { GitInspector.headCommit(repoPath: $0) }
         let lines = store.roundTestLines(item: item, commit: commit)
-        HStack(alignment: .top, spacing: 8) {
-            Text("TEST \(item.codeRoundLabel.uppercased())").font(.system(size: 10.5, weight: .heavy)).foregroundColor(LiquidPalette.textMuted(scheme))
-                .padding(.top, 2)
-            if lines.isEmpty {
-                Text(store.testPlan(itemId: item.id) == nil ? "Chưa test bằng model thật: duyệt kế hoạch test bên dưới." : "Chưa có kết quả test cho bản này.")
-                    .font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber)
-            } else {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                        HStack(spacing: 5) {
-                            Image(systemName: l.ok == true ? "checkmark.circle.fill" : (l.ok == false ? "xmark.circle.fill" : "minus.circle"))
-                                .font(.system(size: 11))
-                                .foregroundColor(l.ok == true ? LiquidPalette.accentEmerald : (l.ok == false ? LiquidPalette.accentCoral : LiquidPalette.textMuted(scheme)))
-                            Text(l.text).font(.system(size: 12)).foregroundColor(LiquidPalette.textPrimary(scheme))
+        let hasPlan = store.testPlan(itemId: item.id) != nil
+        // Other projects have no real-model test to ask for: the row shows only when there is a result to report.
+        if isSoulProject || !lines.isEmpty {
+            HStack(alignment: .top, spacing: 8) {
+                Text("TEST \(item.codeRoundLabel.uppercased())").font(.system(size: 10.5, weight: .heavy)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    .padding(.top, 2)
+                if lines.isEmpty {
+                    Text(hasPlan ? "Chưa có kết quả test cho bản này." : "Chưa test bằng model thật: duyệt kế hoạch test bên dưới.")
+                        .font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber)
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                            HStack(spacing: 5) {
+                                Image(systemName: l.ok == true ? "checkmark.circle.fill" : (l.ok == false ? "xmark.circle.fill" : "minus.circle"))
+                                    .font(.system(size: 11))
+                                    .foregroundColor(l.ok == true ? LiquidPalette.accentEmerald : (l.ok == false ? LiquidPalette.accentCoral : LiquidPalette.textMuted(scheme)))
+                                Text(l.text).font(.system(size: 12)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                            }
                         }
                     }
                 }
+                Spacer()
             }
-            Spacer()
         }
     }
 
