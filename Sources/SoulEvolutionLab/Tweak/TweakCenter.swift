@@ -40,6 +40,8 @@ struct TweakDraft: Identifiable {
     var provider: WorkerProvider?
     var model: String?
     var effort: WorkerEffort?
+    /// “Duyệt checklist trước khi code” as ticked in the composer.
+    var askChecklist: Bool?
 }
 
 /// The commit the AI proposes when the owner settles an applied request («Chốt»): the owner reads and edits it, then confirms.
@@ -51,6 +53,8 @@ struct CommitDraft: Equatable {
     var overlap: [String]
     var version: ProjectVersion?
     var bump: ProjectVersion.Bump
+    /// How the new version is written (the owner's choice when he confirmed «Áp dụng», else a tag).
+    var mode: ProjectVersion.WriteMode = .tag
     var aiBump: ProjectVersion.Bump
     var reason: String
     var model: String
@@ -75,6 +79,12 @@ final class TweakCenter: ObservableObject {
     @Published private(set) var liveLog: [Int: String] = [:]
     /// A config-lane request waiting for its project's data policy answer.
     @Published var scopeConfirmed: Set<Int> = []
+    /// «Duyệt checklist trước khi code»: the AI writes what it will code, the owner approves, then it codes. On unless the owner turns it off.
+    /// The composer starts ticked or not from the owner's last choice. A new key: the first version of this switch sat in the wrong place
+    /// (the header of “Sửa My Lab”) and its stored value says nothing about what the owner wants.
+    @Published var askChecklist: Bool = (UserDefaults.standard.object(forKey: "tweak.askChecklist.v2") as? Bool) ?? true {
+        didSet { UserDefaults.standard.set(askChecklist, forKey: "tweak.askChecklist.v2") }
+    }
     @Published var commitDrafts: [Int: CommitDraft] = [:]
     @Published private(set) var commitBusy: Set<Int> = []
     @Published var commitNotes: [Int: String] = [:]
@@ -126,7 +136,7 @@ final class TweakCenter: ObservableObject {
         var changed = false
         for i in requests.indices where requests[i].state.isActive {
             requests[i].state = .failed
-            requests[i].error = "My Lab tắt khi yêu cầu này đang chạy. Bấm «Thử lại»."
+            requests[i].error = "My Lab tắt khi yêu cầu này đang chạy. Bấm “Thử lại”."
             changed = true
         }
         if changed { save() }
@@ -303,16 +313,19 @@ final class TweakCenter: ObservableObject {
     func addToBasket(_ d: TweakDraft) {
         basket.append(TweakItem(anchor: d.anchor, text: d.text, beforeImage: d.beforeImage))
         if let p = d.provider, let m = d.model { basketModel = (p, m, d.effort ?? .medium) }
+        if let ask = d.askChecklist { askChecklist = ask }
         draft = nil
         note("Thêm vào giỏ: \(d.text)")
     }
 
     func submit(_ d: TweakDraft) {
+        if let ask = d.askChecklist { askChecklist = ask }   // the next composer starts from this choice
         let items = [TweakItem(anchor: d.anchor, text: d.text, beforeImage: d.beforeImage)]
         let suggestion = TweakContext.suggestLane(kind: d.kind, items: items)
         let lane = d.lane ?? suggestion.lane
-        create(kind: d.kind, lane: lane, reason: d.lane == nil || d.lane == suggestion.lane ? suggestion.reason : "Sếp chọn «\(lane.label)».",
+        create(kind: d.kind, lane: lane, reason: d.lane == nil || d.lane == suggestion.lane ? suggestion.reason : "Sếp chọn “\(lane.label)”.",
                items: items, bug: d.bug) { req in
+            if let ask = d.askChecklist { req.askChecklist = ask }
             if let p = d.provider, let m = d.model {
                 req.provider = p.rawValue
                 req.model = m
@@ -327,8 +340,10 @@ final class TweakCenter: ObservableObject {
         let suggestion = TweakContext.suggestLane(kind: .change, items: basket)
         // A basket of config panels and code regions goes as code: config only when every item is a panel.
         let chosen = basketModel
+        let ask = askChecklist
         create(kind: .change, lane: suggestion.lane, reason: suggestion.reason, items: basket, bug: nil) { req in
             if let (p, m, e) = chosen { req.provider = p.rawValue; req.model = m; req.effort = e.rawValue }
+            req.askChecklist = ask
         }
         basket = []
         basketModel = nil
@@ -374,10 +389,13 @@ final class TweakCenter: ObservableObject {
         save()
     }
 
+    /// One writer, in order: two saves racing on a concurrent queue could leave the older state on disk.
+    private static let saveQueue = DispatchQueue(label: "vn.soulcore.tweak.save", qos: .utility)
+
     private func save() {
         let copy = requests
         let ts = tweakStore
-        DispatchQueue.global(qos: .utility).async { ts.saveRequests(copy) }
+        Self.saveQueue.async { ts.saveRequests(copy) }
     }
 
     /// One request works at a time (they share the warm workspace); the next queued one starts when it ends.
@@ -435,6 +453,9 @@ final class TweakCenter: ObservableObject {
         let db = store.db
         let folder = tweakStore.folder(for: id)
         let windowSize = windowSizeText
+        // A checklist first when the owner asked for one, before the first round only (a rework goes on from the code), and never for
+        // the mechanical flag cleanup.
+        let needsPlan = (req.askChecklist ?? askChecklist) && req.plan == nil && req.feedback.isEmpty && req.cleanupOf == nil
         update(id) {
             $0.state = .working
             $0.startedAt = Date()
@@ -471,6 +492,24 @@ final class TweakCenter: ObservableObject {
                     let dest = imageDir.appendingPathComponent("t\(id)-\(i + 1).png")
                     try? FileManager.default.removeItem(at: dest)
                     briefRequest.items[i].beforeImage = (try? FileManager.default.copyItem(atPath: img, toPath: dest.path)) != nil ? dest.path : nil
+                }
+                if needsPlan {
+                    setState(.planning)
+                    report("plan", "AI lập checklist (\(model))", .running, "")
+                    let planBrief = TweakContext.quickBrief(briefRequest, inputs, mode: .plan)
+                    try? planBrief.write(to: folder.appendingPathComponent("brief-plan.md"), atomically: true, encoding: .utf8)
+                    let planned = try WorkerAdapter.run(paths: paths, db: db, project: project, itemId: 0, role: .diagnose, provider: provider,
+                                                        model: model, effort: effort, brief: planBrief, cwd: ws.path, onLogPathReady: follow)
+                    guard planned.ok, let plan = TweakPlan.parse(planned.text) else {
+                        throw TweakRunner.Failure.step("AI không lập được checklist đọc được. Thử lại hoặc đổi model.\n\(String(planned.text.suffix(500)))")
+                    }
+                    report("plan", "AI lập checklist (\(model))", .done, "\(plan.items.count) việc, chờ sếp duyệt")
+                    await MainActor.run { [weak self] in
+                        self?.update(id) { $0.plan = plan; $0.state = .awaitingPlan }
+                        self?.note("Checklist #\(id): \(plan.items.count) việc chờ duyệt")
+                        self?.finish(id)
+                    }
+                    return
                 }
                 let brief = TweakContext.quickBrief(briefRequest, inputs)
                 try? brief.write(to: folder.appendingPathComponent("brief-\(r.feedback.count).md"), atomically: true, encoding: .utf8)
@@ -688,9 +727,9 @@ final class TweakCenter: ObservableObject {
 
     private func makeTicket(_ id: Int) {
         guard let store, let req = request(id), let project = labProject() else { return }
-        var summary = "Từ «Sửa My Lab» #\(id).\n\n"
+        var summary = "Từ “Sửa My Lab” #\(id).\n\n"
         for item in req.items {
-            if let a = item.anchor { summary += "- Vùng «\(a.title)» (\(a.repoRelativePath):\(a.line)): \(item.text)\n" } else if !item.text.isEmpty { summary += "- \(item.text)\n" }
+            if let a = item.anchor { summary += "- Vùng “\(a.title)” (\(a.repoRelativePath):\(a.line)): \(item.text)\n" } else if !item.text.isEmpty { summary += "- \(item.text)\n" }
         }
         if let bug = req.bug {
             summary += "\nLỗi: \(bug.error)\n"
@@ -720,12 +759,15 @@ final class TweakCenter: ObservableObject {
     // MARK: Owner decisions
 
     /// «Thử lại» starts over from the repo's current commit (the old branch may predate a fix the owner just committed).
-    func retry(_ id: Int) {
+    /// `keepPlan`: the approved checklist still stands (the code under it moved, not the owner's mind): code it again directly.
+    func retry(_ id: Int, keepPlan: Bool = false) {
         guard let req = request(id) else { return }
         if let ws = workspace, !req.branch.isEmpty { TweakRunner.dropBranch(ws, branch: req.branch) }
+        let plan = keepPlan ? req.plan : nil
         update(id) {
             $0.state = .queued
             $0.error = ""
+            $0.plan = plan
             $0.branch = ""
             $0.baseCommit = ""
             $0.changedFiles = []
@@ -743,7 +785,7 @@ final class TweakCenter: ObservableObject {
         let folder = tweakStore.folder(for: id)
         let binary = folder.appendingPathComponent("SoulEvolutionLab-preview").path
         guard FileManager.default.fileExists(atPath: binary) else {
-            store.bannerError = "Không còn bản build của yêu cầu #\(id): bấm «Thử lại»."
+            store.bannerError = "Không còn bản build của yêu cầu #\(id): bấm “Thử lại”."
             return
         }
         let anchored = req.items.compactMap(\.anchor)
@@ -803,7 +845,9 @@ final class TweakCenter: ObservableObject {
     }
 
     /// Apply: config is saved at once; code is merged, the app rebuilt and reopened on the screen the owner is on.
-    func apply(_ id: Int) {
+    /// `bump` / `mode`: the version the owner chose when he confirmed. On a merge it is written now (a tag on the merge commit, the merge
+    /// message, or a version-file commit); on a patch (uncommitted code) there is no commit yet, so the choice waits for «Chốt».
+    func apply(_ id: Int, bump: ProjectVersion.Bump = .none, mode: ProjectVersion.WriteMode = .tag) {
         guard let store, let req = request(id), req.state == .ready else { return }
         if req.lane == .config {
             guard let slots = try? JSONDecoder().decode([ProjectSlot].self, from: Data(req.configPayload.utf8)) else { return }
@@ -826,24 +870,57 @@ final class TweakCenter: ObservableObject {
         note("Áp dụng yêu cầu sửa #\(id)")
         Task.detached {
             // Built on committed code: a merge commit. Built on uncommitted code: a patch on the files (no commit).
-            let merged = TweakRunner.isInHistory(repo: ws.repo, base: req.baseCommit)
-                ? TweakRunner.apply(repo: ws.repo, branch: req.branch, changed: req.changedFiles, message: "Sửa My Lab #\(id): \(req.title)")
+            let inHistory = TweakRunner.isInHistory(repo: ws.repo, base: req.baseCommit)
+            let baseSubject = "Sửa My Lab #\(id): \(req.title)"
+            var version: ProjectVersion?
+            if inHistory, bump != .none, let v = ProjectVersion.detect(repo: ws.repo) { version = v.writing(as: mode) }
+            let next = version?.next(bump)
+            var message = baseSubject
+            if let v = version, let next, case .commitSubject = v.source { message = ProjectVersion.subject(baseSubject, with: next.text) }
+            let merged = inHistory
+                ? TweakRunner.apply(repo: ws.repo, branch: req.branch, changed: req.changedFiles, message: message)
                 : TweakRunner.applyPatch(repo: ws.repo, base: req.baseCommit, branch: req.branch, patchFile: folder.appendingPathComponent("applied.patch"))
             guard merged.ok else {
                 await MainActor.run { [weak self] in
                     self?.update(id) { $0.state = .ready; $0.setStep("apply", "Gộp vào repo lab và build app", .failed, merged.error) }
+                    // The same error again must show again (a banner with an unchanged text does not).
+                    self?.store?.bannerError = nil
                     self?.store?.bannerError = merged.error
                 }
                 return
             }
             TweakRunner.dropBranch(ws, branch: req.branch)
+            // The version of a merge goes in right after it; a patch keeps the owner's choice for «Chốt».
+            var tag: String?
+            var versionNote = ""
+            if let v = version, let next {
+                switch v.source {
+                case .tag:
+                    let t = CommitGit.createTag(repo: ws.repo, name: next.text, message: baseSubject)
+                    if t.ok { tag = next.text } else { versionNote = "không gắn được tag \(next.text): \(t.message)" }
+                case .file(let name):
+                    let r = GitCommitOps.commitApplying(repo: ws.repo, subject: "Nâng phiên bản lên \(next.text)", body: "", pathspec: [name], version: v, bump: bump)
+                    if r.hash == nil { versionNote = r.error ?? "không sửa được \(name)" }
+                case .commitSubject:
+                    break
+                }
+            }
+            let tagged = tag, note = versionNote
+            // Kept even when the owner chose «Giữ nguyên»: that is a choice, and «Chốt» must not ask the AI's advice over it.
+            let chosenBump: String? = bump.rawValue
+            let chosenMode: String? = mode.rawValue
+            let versionText = next?.text
             let build = TweakRunner.buildApp(repo: ws.repo, log: folder.appendingPathComponent("app-build.log"))
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                if !note.isEmpty { self.store?.bannerError = "Phiên bản #\(id): \(note)" }
                 if build.exitCode != 0 {
                     self.update(id) {
                         $0.state = .applied
                         $0.mergeCommit = merged.mergeCommit
+                        $0.versionTag = tagged
+                        $0.versionBump = chosenBump
+                        $0.versionMode = chosenMode
                         $0.setStep("apply", "Gộp vào repo lab và build app", .failed, "đã gộp, build app hỏng: " + String(TweakRunner.buildErrors(build).suffix(300)))
                     }
                     self.store?.bannerError = "Đã gộp #\(id) nhưng build app hỏng. Xem log trong yêu cầu sửa."
@@ -852,7 +929,12 @@ final class TweakCenter: ObservableObject {
                 self.update(id) {
                     $0.state = .applied
                     $0.mergeCommit = merged.mergeCommit
-                    $0.setStep("apply", "Gộp vào repo lab và build app", .done, "\(build.durationMs / 1000) giây")
+                    $0.versionTag = tagged
+                    $0.versionBump = chosenBump
+                    $0.versionMode = chosenMode
+                    var detail = "\(build.durationMs / 1000) giây"
+                    if let versionText, inHistory { detail += " · phiên bản \(versionText)" } else if bump != .none, !inHistory { detail += " · phiên bản \(bump.label.lowercased()) ghi khi Chốt" }
+                    $0.setStep("apply", "Gộp vào repo lab và build app", .done, detail)
                 }
                 self.restartWhenQuiet(self.request(id))
             }
@@ -909,6 +991,42 @@ final class TweakCenter: ObservableObject {
         }
     }
 
+    // MARK: The checklist before coding
+
+    /// The owner edits the checklist (tick, text, add, remove).
+    func updatePlan(_ id: Int, _ plan: TweakPlan) {
+        guard request(id)?.state == .awaitingPlan else { return }
+        update(id) { $0.plan = plan }
+    }
+
+    /// The owner approved the ticked jobs: the AI codes exactly those.
+    func approvePlan(_ id: Int) {
+        guard var plan = request(id)?.plan, request(id)?.state == .awaitingPlan, !plan.enabledItems.isEmpty else { return }
+        plan.approved = true
+        update(id) {
+            $0.plan = plan
+            $0.state = .queued
+            $0.error = ""
+            $0.steps.removeAll { $0.id == "plan" }
+        }
+        note("Duyệt checklist #\(id): \(plan.enabledItems.count) việc")
+        pump()
+    }
+
+    /// The owner is not happy with the checklist: the AI writes another with his note.
+    func replanChecklist(_ id: Int, note text: String) {
+        guard request(id)?.state == .awaitingPlan else { return }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        update(id) {
+            if !t.isEmpty { $0.planNotes = ($0.planNotes ?? []) + [t] }
+            $0.plan = nil
+            $0.state = .queued
+            $0.steps.removeAll { $0.id == "plan" }
+        }
+        note("Viết lại checklist #\(id)")
+        pump()
+    }
+
     // MARK: Settling an applied request: the commit
 
     /// «Áp dụng» on code that was not committed put the change on the files only. «Chốt» turns it into a commit.
@@ -925,6 +1043,18 @@ final class TweakCenter: ObservableObject {
             guard let want = wanted[f], let have = current[f] else { return false }
             return want != have
         }
+    }
+
+    /// True when «Áp dụng» will merge (the change was built on committed code); false when it will patch the files.
+    func appliesAsMerge(_ req: TweakRequest) -> Bool {
+        guard let repo = workspace?.repo, !req.baseCommit.isEmpty else { return true }
+        return TweakRunner.isInHistory(repo: repo, base: req.baseCommit)
+    }
+
+    /// The repo of the lab, for the version the owner picks before applying.
+    func detectVersion() async -> ProjectVersion? {
+        guard let repo = workspace?.repo else { return nil }
+        return await Task.detached { ProjectVersion.detect(repo: repo) }.value
     }
 
     /// The AI reads the change and proposes the commit text and whether to raise the version. Nothing is committed here.
@@ -951,10 +1081,13 @@ final class TweakCenter: ObservableObject {
                 guard res.ok, let p = CommitProposal.parse(res.text) else {
                     throw TweakRunner.Failure.step("AI không trả về nội dung commit đọc được. Thử lại hoặc đổi model mặc định.")
                 }
-                let bump = version == nil ? ProjectVersion.Bump.none : p.bump
+                // The owner already chose a version when he confirmed «Áp dụng»: that is the starting point, the AI's advice stays visible.
+                let chosen = req.versionBump.flatMap { ProjectVersion.Bump(rawValue: $0) }
+                let bump = version == nil ? ProjectVersion.Bump.none : (chosen ?? p.bump)
+                let mode = req.versionMode.flatMap { ProjectVersion.WriteMode(rawValue: $0) } ?? .tag
                 await MainActor.run { [weak self] in
-                    self?.commitDrafts[id] = CommitDraft(subject: p.subject, body: p.body, files: files, overlap: overlap, version: version, bump: bump,
-                                                         aiBump: bump, reason: p.reason, model: model, cost: res.costUSD)
+                    self?.commitDrafts[id] = CommitDraft(subject: p.subject, body: p.body, files: files, overlap: overlap, version: version, bump: bump, mode: mode,
+                                                         aiBump: version == nil ? .none : p.bump, reason: p.reason, model: model, cost: res.costUSD)
                     self?.commitBusy.remove(id)
                 }
             } catch {
@@ -981,7 +1114,8 @@ final class TweakCenter: ObservableObject {
         let repo = ws.repo, files = req.changedFiles
         let bump = draft.version == nil ? ProjectVersion.Bump.none : draft.bump
         Task.detached {
-            let r = GitCommitOps.commitApplying(repo: repo, subject: draft.subject, body: draft.body, pathspec: files, version: draft.version, bump: bump)
+            let r = GitCommitOps.commitApplying(repo: repo, subject: draft.subject, body: draft.body, pathspec: files,
+                                                version: draft.version?.writing(as: draft.mode), bump: bump)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.commitBusy.remove(id)
@@ -994,7 +1128,7 @@ final class TweakCenter: ObservableObject {
                 self.commitDrafts[id] = nil
                 var done = "Đã commit \(hash)"
                 if let v = r.versionText { done += ", phiên bản \(v)" }
-                if r.tag != nil { done += " (tag chỉ nằm trên máy: vào «Git của project» bấm Push để đẩy kèm)" }
+                if r.tag != nil { done += " (tag chỉ nằm trên máy: vào “Git của project” bấm Push để đẩy kèm)" }
                 if let e = r.error { done += ". " + e }
                 self.commitNotes[id] = done
                 self.note("Chốt yêu cầu #\(id): commit \(hash)")
@@ -1114,7 +1248,8 @@ final class TweakCenter: ObservableObject {
         return String(WorkerAdapter.readableLog(text).suffix(8000))
     }
 
-    var readyCount: Int { requests.filter { $0.state == .ready }.count }
+    /// Waiting for the owner: a result to review or a checklist to approve.
+    var readyCount: Int { requests.filter { $0.state == .ready || $0.state == .awaitingPlan }.count }
     var activeCount: Int { requests.filter { $0.state.isActive }.count }
 
     // MARK: Pictures
@@ -1175,6 +1310,18 @@ final class TweakCenter: ObservableObject {
             clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: min(max(0, target), maxY)))
             sv.reflectScrolledClipView(clip)
             try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+    }
+
+    /// For trying the checklist step without clicking: `SOUL_LAB_AUTOAPPROVE=1` approves every checklist that is waiting,
+    /// now or once it arrives (ten minutes at most).
+    func runAutoApproveIfAsked() {
+        guard !PreviewGuard.isPreview, ProcessInfo.processInfo.environment["SOUL_LAB_AUTOAPPROVE"] != nil else { return }
+        Task { @MainActor in
+            for _ in 0..<1200 {
+                if let r = requests.first(where: { $0.state == .awaitingPlan }) { approvePlan(r.id) }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
         }
     }
 

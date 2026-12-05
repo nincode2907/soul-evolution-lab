@@ -105,7 +105,7 @@ public final class ImprovementEngine: @unchecked Sendable {
                     paths: paths, project: project, item: item, role: .critique, evidence: evidence,
                     previousPlanText: r1.text,
                     extraInstruction: "Hãy phản biện kế hoạch trên: tìm ít nhất 3 điểm yếu, rủi ro vi phạm bất biến hoặc điểm thiếu bằng chứng; đưa phán quyết accept|revise|reject."
-                        + (ownerNote.isEmpty ? "" : " Kiểm cả việc kế hoạch có làm đúng phần «Sếp dặn thêm» không."),
+                        + (ownerNote.isEmpty ? "" : " Kiểm cả việc kế hoạch có làm đúng phần “Sếp dặn thêm” không."),
                     ownerNote: ownerNote
                 )
                 step("Vòng 2/3 · Phản biện · \(who(criticProvider, criticModel))", event: false)
@@ -158,7 +158,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         let stuck = ((try? db.listItems()) ?? []).filter { $0.state.isActive }
         var recovered: [ImprovementItem] = []
         for item in stuck {
-            let note = "My Lab đã tắt khi ticket đang «\(item.state.label)»: bước dở dang không xong, cần chạy lại."
+            let note = "My Lab đã tắt khi ticket đang “\(item.state.label)”: bước dở dang không xong, cần chạy lại."
             if (try? db.transitionItem(id: item.id, to: .failed, actor: "engine", note: note)) != nil { recovered.append(item) }
         }
         return recovered
@@ -236,7 +236,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         }
 
         return try finishCode(project: project, item: item, worktreePath: wtURL.path, baseCommit: baseCommit,
-                              note: "Đang kiểm diff và chạy lệnh kiểm", doneNote: "Kết quả sẵn sàng",
+                              note: "Đang kiểm diff và chạy lệnh kiểm", doneNote: "Code vòng 1 xong",
                               workerReport: runRes.text, by: "\(workerProvider.displayName) · \(workerModel)", onStep: onStep)
     }
 
@@ -251,11 +251,14 @@ public final class ImprovementEngine: @unchecked Sendable {
         var reasons: [String] = []
         var verifyLines: [String] = []
         do {
+            let subject = RoundHistory.commitSubject(itemId: item.id, sub: sub, title: item.title,
+                                                     planCard: (try? db.latestPlan(itemId: item.id))?.cardText,
+                                                     fixed: roundPointIds(itemId: item.id, sub: sub))
             if let c = try GitInspector.commitPending(worktreePath: worktreePath,
-                                                     message: "Vòng \(sub + 1): \(item.title)\n\nMy Lab commit thay worker (worker không được chạy git).") {
-                verifyLines.append("lab commit thay worker: \(c.files) file → \(c.commit)")
+                                                     message: "\(subject)\n\nMy Lab commit thay người code (người code không được chạy git).") {
+                verifyLines.append("lab commit \(c.files) file của vòng \(sub + 1) → \(c.commit)")
                 try? db.addEvent(projectId: project.id, itemId: item.id, from: ItemState.measuring.rawValue, to: ItemState.measuring.rawValue,
-                                 actor: "engine", note: "Worker để lại \(c.files) file chưa commit: lab commit thay (\(c.commit))")
+                                 actor: "engine", note: "Lab commit \(c.files) file của vòng \(sub + 1) (\(c.commit))")
             }
         } catch {
             reasons.append("Lab không commit được phần worker để lại: \(error.localizedDescription)")
@@ -267,7 +270,8 @@ public final class ImprovementEngine: @unchecked Sendable {
             WorkerReports.save(db: db, projectId: project.id, itemId: item.id, r)
         }
         let diff = try GitInspector.diffSummary(worktreePath: worktreePath, baseRef: baseCommit)
-        let patchURL = paths.artifactsDir.appendingPathComponent("item-\(item.id).patch")
+        // One file per round (`item-26-r2.patch`): each result card keeps the patch it was made from.
+        let patchURL = paths.artifactsDir.appendingPathComponent("item-\(item.id)-r\(sub + 1).patch")
         try diff.patch.write(to: patchURL, atomically: true, encoding: .utf8)
 
         let violations = BriefBuilder.violatesForbiddenPaths(diff.changedFiles, kind: item.kind, evolution: project.hasEvolutionPlugin)
@@ -282,6 +286,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         let hotTouched = RoundPlanner.hotFiles(in: diff.changedFiles, hot: roundConfig(for: project).hotFiles)
         if !hotTouched.isEmpty { verifyLines.append("file dùng chung đã chạm: \(hotTouched.joined(separator: ", "))") }
         var allVerifyPassed = true
+        var checkWords: [String] = []
         let verifyCommands = project.verifyCommands.sorted(by: { $0.key < $1.key })
         for (i, (name, cmd)) in verifyCommands.enumerated() {
             onStep?("Đang chạy lệnh kiểm \(i + 1)/\(verifyCommands.count): \(name)")
@@ -289,6 +294,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             let ok = (out?.exitCode ?? 1) == 0
             if !ok { allVerifyPassed = false }
             verifyLines.append("\(name): \(ok ? "ĐẠT" : "TRƯỢT (exit \(out?.exitCode ?? -1))")")
+            checkWords.append("\(name) \(ok ? "ĐẠT" : "TRƯỢT")")
         }
         if !allVerifyPassed { reasons.append("Có lệnh kiểm trượt.") }
 
@@ -303,7 +309,10 @@ public final class ImprovementEngine: @unchecked Sendable {
             verdict: verdict,
             reasons: reasons.joined(separator: "; ")
         )
-        try db.transitionItem(id: item.id, to: .resultReady, actor: "engine", note: "\(doneNote) (verdict: \(verdict))")
+        // «Code vòng 3 xong · build ĐẠT, test ĐẠT · chờ review»: no internal word («offer»), and nothing the review may contradict next.
+        let checks = checkWords.isEmpty ? "chưa cấu hình lệnh kiểm" : checkWords.joined(separator: ", ")
+        let outcome = reasons.isEmpty ? "chờ review" : "chưa đưa ra duyệt được: \(reasons.joined(separator: "; "))"
+        try db.transitionItem(id: item.id, to: .resultReady, actor: "engine", note: "\(doneNote) · \(checks) · \(outcome)")
         return card
     }
 
@@ -316,7 +325,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             throw LabDBError.invalidTransition("Ticket chưa có worktree.")
         }
         return try finishCode(project: project, item: item, worktreePath: wt, baseCommit: base,
-                              note: "Sếp bấm «Kiểm lại kết quả»", doneNote: "Kiểm lại xong")
+                              note: "Sếp bấm “Kiểm lại kết quả”", doneNote: "Kiểm lại xong")
     }
 
     /// Step 5a: Owner merges result card. Allowed only when every gate before the merge is green or waived with a reason
@@ -370,7 +379,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             throw LabDBError.invalidTransition("Mục chưa có worktree để code lại.")
         }
         let nextSub = try db.incrementSubRound(itemId: item.id)
-        try db.transitionItem(id: item.id, to: .working, actor: "owner", note: "Vòng \(nextSub + 1) — Code lại theo góp ý: \(String(feedback.prefix(120)))")
+        try db.transitionItem(id: item.id, to: .working, actor: "owner", note: reworkNote(itemId: item.id, round: nextSub, feedback: feedback))
 
         let evidence = try db.listEvidence(itemId: item.id)
         let prevDiff = (try? GitInspector.diffSummary(worktreePath: wtPath, baseRef: baseCommit).stat) ?? ""
@@ -395,7 +404,7 @@ public final class ImprovementEngine: @unchecked Sendable {
         }
 
         return try finishCode(project: project, item: item, worktreePath: wtPath, baseCommit: baseCommit,
-                              note: "Đang kiểm lại sau khi code lại", doneNote: "Kết quả sau code lại sẵn sàng",
+                              note: "Đang kiểm lại sau khi code lại", doneNote: "Code vòng \(nextSub + 1) xong",
                               workerReport: runRes.text, by: "\(workerProvider.displayName) · \(workerModel)", onStep: onStep)
     }
 
@@ -424,19 +433,21 @@ public final class ImprovementEngine: @unchecked Sendable {
     }
 
     static let reviewPatchLimit = 80_000
+    /// Reason a «PHẠM VI: ngoài» finding starts as left aside with (the owner can still bring it back with «Sửa»).
+    public static let outOfScopeReason = "Ngoài phạm vi ticket: nên tách ticket riêng."
 
     static let soulReviewChecks = """
     1. Bản vá có làm đúng kế hoạch đã duyệt không; phần nào của kế hoạch chưa làm.
-    2. Lỗi logic, ca biên, hồi quy có thể xảy ra ở chỗ khác đang dùng mã bị sửa.
+    2. Lỗi logic, ca biên, hồi quy do chính các dòng bản vá thêm hoặc sửa gây ra, kể cả ở chỗ khác đang dùng mã đó.
     3. Vi phạm bất biến N1–N6 hoặc điều cấm ở trên.
     4. Bản vá có chỉ thêm regex hay từ khóa cứng để qua đúng một ca không (không được nhận; việc hiểu ngôn ngữ thuộc về bước hiểu yêu cầu bằng model).
     5. Test đi kèm có thật sự kiểm hành vi mới không.
-    6. Số đo dưới đây có đủ để nói «tốt hơn» không (N6); nếu thiếu, nêu cần đo thêm gì.
+    6. Số đo dưới đây có đủ để nói “tốt hơn” không (N6); nếu thiếu, nêu cần đo thêm gì.
     """
 
     static let genericReviewChecks = """
     1. Bản vá có làm đúng kế hoạch đã duyệt không; phần nào của kế hoạch chưa làm.
-    2. Lỗi logic, ca biên, hồi quy có thể xảy ra ở chỗ khác đang dùng mã bị sửa.
+    2. Lỗi logic, ca biên, hồi quy do chính các dòng bản vá thêm hoặc sửa gây ra, kể cả ở chỗ khác đang dùng mã đó.
     3. Vi phạm điều cấm ở trên hoặc quy tắc riêng của dự án (AGENTS.md…).
     4. Có mã cứng chỉ để qua một ca test, test bị tắt hay điều kiện kiểm bị nới không.
     5. Test đi kèm có thật sự kiểm hành vi mới không.
@@ -483,11 +494,24 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         \(patchBlock)
 
-        Trả lời bằng tiếng Việt. Mỗi phát hiện là một mục đánh số, đúng khung sau (sếp quyết từ dòng Ý CHÍNH, nên dòng đó phải tự đủ nghĩa):
+        Phạm vi review là ticket này, không phải cả tính năng xung quanh:
+        - TRONG phạm vi: lỗi do chính bản vá gây ra, hoặc phần kế hoạch đã duyệt chưa làm hay làm sai.
+        - NGOÀI phạm vi: lỗi đã có trước bản vá, hoặc đòi làm thêm điều kế hoạch không hứa (mở rộng tính năng, ca hiếm của tính năng khác). Vẫn được nêu để sếp tách ticket riêng, nhưng không được dùng để bắt code lại.
+
+        Mức độ (đừng xếp mọi ý là «vừa»):
+        - nặng: hỏng luồng chính của kế hoạch, mất hay hỏng dữ liệu, build hoặc test vỡ.
+        - vừa: sai ở một ca người dùng gặp thường xuyên.
+        - nhẹ: ca hiếm, thẩm mỹ, câu chữ, dọn mã.
+
+        Trả lời bằng tiếng Việt, viết cho sếp đọc: dùng tên màn và nút người dùng thấy, hạn chế tên biến hay thuật ngữ nội bộ. Mỗi phát hiện là một mục đánh số, đúng khung sau (sếp quyết từ dòng Ý CHÍNH, nên dòng đó phải tự đủ nghĩa):
         1. [nặng|vừa|nhẹ] Ý CHÍNH: <một câu dưới 25 chữ: lỗi gì và nên làm gì; không ghi tên file>
+           PHẠM VI: trong | ngoài
            NÊN: sửa | có thể bỏ qua
            Chi tiết: <`đường/dẫn/file:dòng`, lập luận, cách sửa đề nghị>
-        Sau các phát hiện, nêu rõ phần bạn không kiểm được. Dòng cuối cùng của câu trả lời phải đúng một trong ba dạng:
+        Sau các phát hiện, nêu tối đa 3 dòng về phần bạn không kiểm được; không liệt kê các lệnh đã dùng để đọc mã.
+
+        Phán quyết: revise chỉ khi còn ít nhất một phát hiện TRONG phạm vi ở mức nặng hoặc vừa. Chỉ còn ý nhẹ hoặc ý ngoài phạm vi thì accept (các ý đó vẫn ghi ở trên). reject khi bản vá đi sai hướng so với kế hoạch.
+        Dòng cuối cùng của câu trả lời phải đúng một trong ba dạng:
         PHÁN QUYẾT: accept
         PHÁN QUYẾT: revise
         PHÁN QUYẾT: reject

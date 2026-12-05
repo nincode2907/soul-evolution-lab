@@ -360,7 +360,7 @@ struct ExpectationPanel: View {
             Button("Huỷ", role: .cancel) { moving = nil }
         } message: {
             let title = moving.flatMap { n in spec.numberedIssues.first { $0.number == n }?.issue.title } ?? ""
-            Text("V\(moving ?? 0) «\(title)» rời ticket #\(item.id): cổng «Kỳ vọng» không tính nó nữa, và nó thành một ticket nháp riêng cho vòng sau. Code đã sửa trong worktree không bị đụng tới.")
+            Text("V\(moving ?? 0) “\(title)” rời ticket #\(item.id): cổng “Kỳ vọng” không tính nó nữa, và nó thành một ticket nháp riêng cho vòng sau. Code đã sửa trong worktree không bị đụng tới.")
         }
     }
 

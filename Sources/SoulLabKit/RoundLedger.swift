@@ -136,9 +136,14 @@ public struct ReviewFinding: Codable, Equatable, Sendable, Identifiable {
     public var gist: String = ""
     /// «NÊN: có thể bỏ qua»: the reviewer says the point may be left as it is.
     public var skippable: Bool = false
+    /// «NỐI TIẾP: 7#3»: this point is what is left of a point of the previous round's review (its id); empty = a new point.
+    public var continues: String = ""
+    /// «PHẠM VI: ngoài»: not caused by this patch nor a part of the plan left undone (an older bug, or a wish to extend the
+    /// feature). It starts as left aside, to become a ticket of its own; it never keeps a ticket going round after round.
+    public var outOfScope: Bool = false
     public var id: String { "\(reviewId)#\(index)" }
 
-    enum CodingKeys: String, CodingKey { case reviewId, index, severity, location, text, disposition, reason, gist, skippable }
+    enum CodingKeys: String, CodingKey { case reviewId, index, severity, location, text, disposition, reason, gist, skippable, continues, outOfScope }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -151,6 +156,8 @@ public struct ReviewFinding: Codable, Equatable, Sendable, Identifiable {
         reason = (try? c.decode(String.self, forKey: .reason)) ?? ""
         gist = (try? c.decode(String.self, forKey: .gist)) ?? ""
         skippable = (try? c.decode(Bool.self, forKey: .skippable)) ?? false
+        continues = (try? c.decode(String.self, forKey: .continues)) ?? ""
+        outOfScope = (try? c.decode(Bool.self, forKey: .outOfScope)) ?? false
     }
 
     /// What the decision box shows: the reviewer's «Ý CHÍNH», else the first sentence of the finding without file names.
@@ -212,7 +219,7 @@ public struct BudgetEntry: Codable, Equatable, Sendable {
     public var suite: String
     public var phase: String
     public var calls: Int
-    public var source: String   // «chunk» (real, from result.json) | «partial» (a chunk that failed after spending)
+    public var source: String   // “chunk” (real, from result.json) | “partial” (a chunk that failed after spending)
     public var day: String
     public var at: String
 }

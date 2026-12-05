@@ -122,7 +122,7 @@ public enum BaseSuiteComparator {
                 reasons.append("Bộ `\(c.suite)` tụt \(c.regressedCount) ca: \(ids)")
             }
             if let after = c.after, let head = worktreeHead, !head.isEmpty, head != "-", after.commit != head {
-                reasons.append("Bộ `\(c.suite)` đo «sau» ở \(after.commit), worktree nay ở \(head): cần đo lại")
+                reasons.append("Bộ `\(c.suite)` đo “sau” ở \(after.commit), worktree nay ở \(head): cần đo lại")
             }
         }
         return reasons

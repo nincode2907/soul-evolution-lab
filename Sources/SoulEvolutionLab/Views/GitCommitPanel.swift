@@ -276,6 +276,7 @@ final class GitCommitModel: ObservableObject {
     @Published var undoing: UUID?
     /// The project's version as its repo states it, the AI's advice on raising it, and the owner's choice.
     @Published var version: ProjectVersion?
+    @Published var writeMode: ProjectVersion.WriteMode = .commitSubject
     @Published var bump: ProjectVersion.Bump = .none
     @Published var aiBump: ProjectVersion.Bump?
     @Published var bumpReason = ""
@@ -343,6 +344,8 @@ final class GitCommitModel: ObservableObject {
                 self.ahead = ahead
                 self.upstream = upstream
                 self.headShort = head
+                // The first time a version is seen the repo's own way is the default; after that the owner's choice stands.
+                if self.version == nil, let version { self.writeMode = version.nativeMode }
                 self.version = version
                 if version == nil { self.bump = .none; self.aiBump = nil }
                 self.warnings = Dictionary(uniqueKeysWithValues: deps.compactMap { key, notes in UUID(uuidString: key).map { ($0, notes) } })
@@ -461,7 +464,7 @@ final class GitCommitModel: ObservableObject {
         error = nil
         let specs = g.files.flatMap { path in changes.first { $0.path == path }?.pathspec ?? [path] }
         let useBump = applyBump && bump != .none && id == bumpTargetId && version != nil
-        let ver = version, chosen = useBump ? bump : ProjectVersion.Bump.none
+        let ver = version?.writing(as: writeMode), chosen = useBump ? bump : ProjectVersion.Bump.none
         let subject = g.subject, body = g.body
         let result = await Task.detached(priority: .userInitiated) { () -> (GitCommitOps.VersionedCommit, GitPushCheck?) in
             let r = GitCommitOps.commitApplying(repo: repo, subject: subject, body: body, pathspec: specs, version: ver, bump: chosen)
@@ -654,8 +657,8 @@ struct GitCommitPanel: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let version = model.version, !model.pending.isEmpty {
-                VersionBumpRow(version: version, bump: $model.bump, aiBump: model.aiBump, reason: model.bumpReason,
-                               effect: version.effect(of: model.bump, subject: model.pending.last?.subject ?? ""))
+                VersionBumpRow(version: version, bump: $model.bump, aiBump: model.aiBump, reason: model.bumpReason, mode: $model.writeMode,
+                               effect: version.writing(as: model.writeMode).effect(of: model.bump, subject: model.pending.last?.subject ?? ""))
             }
             if !model.groups.isEmpty {
                 // The list scrolls by itself, so the action bar below stays in sight however many commits there are.
@@ -697,7 +700,7 @@ struct GitCommitPanel: View {
             Button("Commit, giữ phiên bản") { runPending(applyBump: false) }
             Button("Huỷ", role: .cancel) { pendingCommit = nil }
         } message: {
-            Text(model.version.map { $0.effect(of: model.bump, subject: model.pending.last?.subject ?? "") } ?? "")
+            Text(model.version.map { $0.writing(as: model.writeMode).effect(of: model.bump, subject: model.pending.last?.subject ?? "") } ?? "")
         }
         .alert("Hoàn tác commit \(undoHash)?", isPresented: Binding(get: { undoTarget != nil }, set: { if !$0 { undoTarget = nil } })) {
             Button("Hoàn tác") { if let id = undoTarget { model.undo(id, store: store, repo: project.repoPath) }; undoTarget = nil }
@@ -900,7 +903,7 @@ struct GitCommitPanel: View {
             HStack(spacing: 8) {
                 Toggle("", isOn: Binding(get: { !model.unchecked.contains(g.id) }, set: { model.setChecked(g.id, $0) }))
                     .toggleStyle(.checkbox).labelsHidden()
-                    .help("Bỏ tick thì «Commit tất cả» bỏ qua commit này.")
+                    .help("Bỏ tick thì “Commit tất cả” bỏ qua commit này.")
                 HStack(spacing: 8) {
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
                         .foregroundColor(LiquidPalette.textMuted(scheme))

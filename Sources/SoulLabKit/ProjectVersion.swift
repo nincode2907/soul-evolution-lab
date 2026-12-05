@@ -34,9 +34,48 @@ public struct ProjectVersion: Equatable, Sendable {
         }
     }
 
+    /// How a new version is written down. The repo's own way is the default; a tag works in any repo and keeps small bumps
+    /// out of the commit history.
+    public enum WriteMode: String, CaseIterable, Codable, Sendable {
+        case tag, commitSubject, file
+        public var label: String {
+            switch self {
+            case .tag: return "Tag git"
+            case .commitSubject: return "Tiêu đề commit"
+            case .file: return "File phiên bản"
+            }
+        }
+    }
+
     public var numbers: [Int]
     public var prefix: String
     public var source: Source
+
+    /// The way this repo states its version.
+    public var nativeMode: WriteMode {
+        switch source {
+        case .tag: return .tag
+        case .commitSubject: return .commitSubject
+        case .file: return .file
+        }
+    }
+
+    /// The ways a new version can be written here: a tag and the commit subject always; the file only when the version lives in one.
+    public var modes: [WriteMode] {
+        if case .file = source { return [.file, .tag, .commitSubject] }
+        return [.tag, .commitSubject]
+    }
+
+    /// The same version, to be written another way.
+    public func writing(as mode: WriteMode) -> ProjectVersion {
+        var v = self
+        switch mode {
+        case .tag: v.source = .tag(text)
+        case .commitSubject: v.source = .commitSubject("")
+        case .file: if case .file = source {} else { v.source = .tag(text) }   // no file to edit: fall back to a tag
+        }
+        return v
+    }
 
     public init(numbers: [Int], prefix: String = "", source: Source) {
         self.numbers = numbers; self.prefix = prefix; self.source = source
@@ -54,7 +93,7 @@ public struct ProjectVersion: Equatable, Sendable {
         let ns = s as NSString
         var nums: [Int] = []
         for i in 2...4 where m.range(at: i).location != NSNotFound { nums.append(Int(ns.substring(with: m.range(at: i))) ?? 0) }
-        guard nums.count >= 2 else { return nil }   // «7» alone is a number, not a version
+        guard nums.count >= 2 else { return nil }   // “7” alone is a number, not a version
         return (ns.substring(with: m.range(at: 1)), nums)
     }
 
@@ -85,7 +124,7 @@ public struct ProjectVersion: Equatable, Sendable {
         guard let next = nextText(bump) else { return "" }
         switch source {
         case .commitSubject:
-            return "Tiêu đề \(which) thành «\(Self.subject(subject.isEmpty ? "…" : subject, with: next))»."
+            return "Tiêu đề \(which) thành “\(Self.subject(subject.isEmpty ? "…" : subject, with: next))”."
         case .file(let name):
             return "Sửa \(name): \(text) → \(next) trong \(which)."
         case .tag:

@@ -121,7 +121,7 @@ struct SoulLabKitTests {
         // Next cycle auto-increments after merge, and sub-round increments cleanly
         #expect(db.nextCycleNumber(projectId: "soulcore") == 2)
         let item2 = try db.createItem(projectId: "soulcore", title: "Vòng 2", summary: "Test", kind: .fix)
-        // Owner 02/12/2026: the lab's batch is «Đợt», a code → review round of a ticket is «Vòng 1, 2, 3».
+        // Owner 02/12/2026: the lab's batch is “Đợt”, a code → review round of a ticket is “Vòng 1, 2, 3”.
         #expect(item2.cycleLabel == "Đợt 2" && item2.codeRoundLabel == "Vòng 1")
         let sub = try db.incrementSubRound(itemId: item2.id)
         #expect(sub == 1)
@@ -620,7 +620,7 @@ struct SoulLabKitTests {
         try paths.ensureDirectories()
         let db = try LabDatabase(path: paths.databaseURL.path)
         try db.seedDefaultSoulCoreIfNeeded(soulCorePath: repo)
-        var item = try db.createItem(projectId: "soulcore", title: "Hỏi lịch sử theo cửa sổ ngày", summary: "«Tuần qua em làm được gì» chỉ lấy 5 lượt mới nhất.", kind: .fix)
+        var item = try db.createItem(projectId: "soulcore", title: "Hỏi lịch sử theo cửa sổ ngày", summary: "“Tuần qua em làm được gì” chỉ lấy 5 lượt mới nhất.", kind: .fix)
         let fakeWorktree = root.appendingPathComponent("worktrees/soulcore/item-\(item.id)").path
         try FileManager.default.createDirectory(atPath: fakeWorktree, withIntermediateDirectories: true)
         for (state, actor) in [(ItemState.planning, "owner"), (.planReady, "engine"), (.planApproved, "owner"), (.working, "engine"), (.measuring, "engine"), (.resultReady, "engine")] {

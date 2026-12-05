@@ -127,7 +127,7 @@ struct RoundRunnerTests {
         #expect(log.events.filter { if case .waitingOwner = $0 { return true } else { return false } }.count == 2)
         #expect(r.script.calls.count == 1)
 
-        // Unknown (no read-only account): refuse, never guess «idle».
+        // Unknown (no read-only account): refuse, never guess “idle”.
         let r2 = try Self.rig()
         let plan2 = try Self.plan(r2, [SuiteRequest(suiteId: "base-suite-v1", taskIds: Array(r2.baseIds.prefix(3)))])
         let permit2 = try MeasurementPlanner.confirm(plan: plan2, ledger: RoundLedger(db: r2.db))
@@ -147,7 +147,7 @@ struct RoundRunnerTests {
         #expect(OwnerFirst.evaluate(probe: FakeOwnerProbe([.seconds(540)]), requiredIdleSeconds: 600) == .busy(waitSeconds: 60))
     }
 
-    @Test("The real probe without a read-only account says «unknown» (never idle), and names what is missing")
+    @Test("The real probe without a read-only account says “unknown” (never idle), and names what is missing")
     func realProbeWithoutAccount() {
         let box = Sandbox()
         let state = OwnerFirst.evaluate(probe: MySQLOwnerActivityProbe(paths: box.paths), requiredIdleSeconds: 600)
@@ -190,13 +190,13 @@ struct RoundRunnerTests {
         #expect(runs.count == 1)
         let after = MeasurementPlanner.spend(plan: plan, ledger: RoundLedger(db: r.db))
         #expect(after.itemSpent == 120)   // 2 calls × 20 tasks × 3 repeats
-        // Every measured result.json is kept with its item and phase (tab «So sánh»).
+        // Every measured result.json is kept with its item and phase (tab “So sánh”).
         let archived = try FileManager.default.contentsOfDirectory(atPath: r.paths.resultsArchiveDir.appendingPathComponent("soulcore").path)
         #expect(!archived.isEmpty)
         #expect(archived.allSatisfy { $0.hasPrefix("item\(r.item.id)-before-") })
     }
 
-    @Test("Unmeasured tasks (provider error) are retried once; a still-unmeasured task stays unmeasured, never «failed»")
+    @Test("Unmeasured tasks (provider error) are retried once; a still-unmeasured task stays unmeasured, never “failed”")
     func providerErrorRetry() throws {
         let r = try Self.rig()
         let victim = r.baseIds[1]

@@ -103,7 +103,7 @@ struct GatePanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 12)
         .sheet(item: $waiveCheck) { c in waiveSheet(c).preferredColorScheme(store.preferredScheme) }
-        .sheet(isPresented: $showPaste) { pasteSheet(title: "Dán kết quả PHPUnit", text: $pasteText, action: "Ghi kết quả test") {
+        .sheet(isPresented: $showPaste) { pasteSheet(title: "Dán kết quả \(store.selectedProject.map { RoundConfig.testLabel(project: $0, command: store.engine.roundConfig(for: $0).testCommand) } ?? "test")", text: $pasteText, action: "Ghi kết quả test") {
             if let p = store.selectedProject { round.pasteTestOutput(project: p, item: item, text: pasteText) }
             pasteText = ""
         }.preferredColorScheme(store.preferredScheme) }
@@ -156,7 +156,7 @@ struct GatePanel: View {
         ZStack {
             LiquidCanvasBackground()
             VStack(alignment: .leading, spacing: 12) {
-                Text("Chấp nhận «\(c.title)» chưa xanh").font(.system(size: 18, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                Text("Chấp nhận “\(c.title)” chưa xanh").font(.system(size: 18, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
                 Text(c.detail).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
                 Text("Lý do được lưu cùng mục và hiện trong lead log. Cửa đã trượt thì không chấp nhận được; chỉ cửa thiếu bằng chứng hay mơ hồ.")
                     .font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -285,7 +285,7 @@ struct MeasurePanel: View {
                 Text("\(s.taskCount) ca").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
                 LiquidPill(text: s.statusLabel, tint: s.isProposed ? LiquidPalette.accentAmber : LiquidPalette.accentEmerald)
                 if ownSuites.contains(s.id) { LiquidPill(text: "bộ riêng", tint: LiquidPalette.accentBlue, filled: true) }
-                Button(ownSuites.contains(s.id) ? "bỏ «bộ riêng»" : "đặt làm «bộ riêng»") {
+                Button(ownSuites.contains(s.id) ? "bỏ “bộ riêng”" : "đặt làm “bộ riêng”") {
                     if let p = project { round.setOwnSuite(project: p, item: item, suiteId: s.id, on: !ownSuites.contains(s.id)) }
                 }
                 .buttonStyle(.plain).font(.system(size: 11)).foregroundColor(LiquidPalette.accentBlue)
@@ -349,7 +349,7 @@ struct MeasurementConfirmSheet: View {
                     LiquidPill(text: "Ước lượng \(plan.estimatedCalls) lần gọi", tint: LiquidPalette.accentBlue, filled: true)
                     LiquidPill(text: pending.spend.message, tint: LiquidPalette.accentEmerald)
                 }
-                Text("Ước lượng dựa trên số lần gọi đã lưu của bộ đó khi có, nếu không là con số đoán. Không có trần: theo dõi chi phí trên thanh trên cùng và bấm «Tạm dừng vòng» khi muốn dừng.")
+                Text("Ước lượng dựa trên số lần gọi đã lưu của bộ đó khi có, nếu không là con số đoán. Không có trần: theo dõi chi phí trên thanh trên cùng và bấm “Tạm dừng vòng” khi muốn dừng.")
                     .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
 
                 ownerBlock
@@ -423,6 +423,8 @@ struct FindingsPanel: View {
     @ObservedObject var round: RoundStore
     let item: ImprovementItem
     let latestReviewId: Int64?
+    /// To name the earlier point a finding carries over («nối tiếp ý 3 vòng 1»).
+    var reviews: [ReviewRecord] = []
     @State private var rejecting: ReviewFinding?
     @State private var reason = ""
     @State private var expanded: Set<String> = []
@@ -476,6 +478,13 @@ struct FindingsPanel: View {
             MarkdownText(f.headline)
                 .font(.system(size: 13, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            if !f.continues.isEmpty {
+                let parts = f.continues.split(separator: "#")
+                let sub = parts.first.flatMap { Int64($0) }.flatMap { rid in reviews.first { $0.id == rid }?.subRound }
+                Text("Nối tiếp ý \(parts.count == 2 ? String(parts[1]) : f.continues)\(sub.map { " vòng \($0 + 1)" } ?? "") (sửa chưa xong)")
+                    .font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.accentAmber)
+            }
+            if f.outOfScope { Text("Ngoài phạm vi ticket: nên tách ticket riêng").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme)) }
             if f.skippable { Text("Người review: có thể bỏ qua").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme)) }
             MarkdownText(f.displayText)
                 .font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
@@ -667,7 +676,7 @@ struct LevelGatesView: View {
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: 5) {
                             MarkdownText("Hiện có (levels.md): \(row.current)").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).textSelection(.enabled)
-                            Text("«Cái gì làm nó tiến» là cách lab đọc chữ trong ngưỡng, không phải số liệu của levels.md.").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                            Text("“Cái gì làm nó tiến” là cách lab đọc chữ trong ngưỡng, không phải số liệu của levels.md.").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
                             if let cmd = row.evidenceCommand {
                                 Text("Lệnh bằng chứng: \(cmd)").font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)).textSelection(.enabled)
                                 if let stored = store.selectedProject.flatMap({ evidence.latest(projectId: $0.id, command: cmd) }) {
@@ -692,7 +701,7 @@ struct LevelGatesView: View {
             ZStack {
                 LiquidCanvasBackground()
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Kết quả lệnh cho cửa «\(row.name)»").font(.system(size: 18, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                    Text("Kết quả lệnh cho cửa “\(row.name)”").font(.system(size: 18, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
                     Text(row.evidenceCommand ?? "").font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
                     TextEditor(text: $pasteText).font(.system(size: 11.5, design: .monospaced)).frame(minHeight: 180).scrollContentBackground(.hidden).padding(8).liquidGlassCard(cornerRadius: 10)
                     HStack {

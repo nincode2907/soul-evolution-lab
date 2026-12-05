@@ -54,7 +54,7 @@ struct UsageAndGateTests {
         """
         let list = UsageReview.parseProposals(answer)
         #expect(list.count == 2)
-        #expect(list[0].evidence == [12, 15])     // «Lượt 12» and 15 in one list
+        #expect(list[0].evidence == [12, 15])     // “Lượt 12” and 15 in one list
         #expect(list[1].itemKind == .capability)
         #expect(UsageReview.commentary(answer) == "Nhìn chung Soul trả lời tốt, nhưng hay trích sai ký ức.")
         #expect(UsageReview.parseProposals("không có json").isEmpty)

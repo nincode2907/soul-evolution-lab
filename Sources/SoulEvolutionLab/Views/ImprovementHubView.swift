@@ -65,6 +65,8 @@ struct ImprovementHubView: View {
     @State private var openRounds: Set<Int> = []
     @State private var showPlanCard: Set<Int64> = []
     @State private var diffFile: [Int64: String] = [:]
+    /// Which diff the Diff tab shows: nil = the whole ticket against main, N = round N+1 against the round before.
+    @State private var diffRound: [Int64: Int] = [:]
     @State private var skippingFinding: ReviewFinding?
     @State private var skipReason = ""
     @State private var testSuitesPick: [Int64: Set<String>] = [:]
@@ -98,6 +100,8 @@ struct ImprovementHubView: View {
         searchText = ""
         selectedItemId = id
         if let tab = store.focusTab { ticketTabs[id] = tab; store.focusTab = nil }
+        // For screenshots: SOUL_LAB_DIFF_ROUND=<round, 1-based> opens that round's diff.
+        if let r = ProcessInfo.processInfo.environment["SOUL_LAB_DIFF_ROUND"].flatMap(Int.init), r > 0 { diffRound[id] = r - 1 }
         if store.selectedProjectItems.first(where: { $0.id == id })?.state.isTerminal == true { showResolved = true }
         store.focusItemId = nil
     }
@@ -1023,10 +1027,12 @@ struct ImprovementHubView: View {
                 .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
         }
         let rounds = Array(Set(reports.map(\.subRound) + reviews.map(\.subRound) + (item.worktreePath != nil ? [item.subRound] : []))).sorted(by: >)
+        let trail = RoundTrailCache.shared.trail(item: item, project: store.selectedProject, db: store.db)
         ForEach(rounds, id: \.self) { sub in
             let open = sub == rounds.first || openRounds.contains(sub)
             let roundReviews = reviews.filter { $0.subRound == sub }
             let report = reports.last { $0.subRound == sub }
+            let tr = trail.round(sub)
             VStack(alignment: .leading, spacing: 10) {
                 Button {
                     if sub != rounds.first { if openRounds.contains(sub) { openRounds.remove(sub) } else { openRounds.insert(sub) } }
@@ -1038,19 +1044,22 @@ struct ImprovementHubView: View {
                         if let r = roundReviews.last {
                             Text("review: \(verdictText(r.verdict))").font(.system(size: 11.5, weight: .semibold)).foregroundColor(reviewVerdictColor(r.verdict))
                         }
+                        if let summary = tr?.pointsSummary {
+                            Text("· \(summary)").font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        }
                         Spacer()
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                if open, let tr {
+                    roundChanges(item: item, tr)
+                }
                 if open {
-                    if let report {
-                        Text("BÁO CÁO CỦA NGƯỜI CODE · \(StateTimelineView.timeText(report.at))").font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundColor(LiquidPalette.textMuted(scheme))
-                        MarkdownDocument(report.text, baseSize: 12.5)
-                    }
+                    // What the lab checked comes first: the coder cannot build or commit, and its report opening with
+                    // «chưa build, chưa commit» read as an alarm right above a green build.
                     let tests = store.roundTestLines(item: item, commit: report?.commit)
                     if !tests.isEmpty {
-                        Divider().overlay(Color.white.opacity(0.08))
                         Text("TEST VÒNG \(sub + 1) · \(report?.commit ?? "")").font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundColor(LiquidPalette.textMuted(scheme))
                         ForEach(Array(tests.enumerated()), id: \.offset) { _, l in
                             HStack(spacing: 5) {
@@ -1061,6 +1070,11 @@ struct ImprovementHubView: View {
                             }
                         }
                     }
+                    if let report {
+                        if !tests.isEmpty { Divider().overlay(Color.white.opacity(0.08)) }
+                        Text("BÁO CÁO CỦA NGƯỜI CODE · \(StateTimelineView.timeText(report.at))").font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundColor(LiquidPalette.textMuted(scheme))
+                        MarkdownDocument(report.text, baseSize: 12.5)
+                    }
                     ForEach(roundReviews) { r in
                         Divider().overlay(Color.white.opacity(0.08))
                         HStack(spacing: 8) {
@@ -1068,8 +1082,13 @@ struct ImprovementHubView: View {
                             LiquidPill(text: verdictText(r.verdict), tint: reviewVerdictColor(r.verdict), filled: true)
                             Spacer()
                         }
+                        if let summary = tr?.findingsSummary, r.id == tr?.review?.id {
+                            Text("Review vòng \(sub + 1): \(summary)").font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        }
                         if r.id == reviews.last?.id {
-                            FindingsPanel(round: store.round, item: item, latestReviewId: r.id)
+                            FindingsPanel(round: store.round, item: item, latestReviewId: r.id, reviews: reviews)
+                        } else if r.id == tr?.review?.id, let tr {
+                            olderFindings(item: item, tr, next: trail.round(sub + 1), reviews: reviews)
                         }
                         DisclosureGroup("Toàn văn review") {
                             MarkdownDocument(r.text, baseSize: 12.5).padding(.top, 6)
@@ -1082,6 +1101,73 @@ struct ImprovementHubView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlassCard(cornerRadius: 14, highlighted: sub == rounds.first)
         }
+    }
+
+    /// Top of a round card: what the round changed against the round before, and the earlier points it was fixing.
+    private func roundChanges(item: ImprovementItem, _ r: RoundTrailRound) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(r.sub == 0 ? "THAY ĐỔI VÒNG 1" : "VÒNG \(r.sub + 1) ĐỔI THÊM SO VỚI VÒNG \(r.sub)")
+                    .font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundColor(LiquidPalette.textMuted(scheme))
+                if let files = r.files {
+                    Text("\(files.count) file").font(.system(size: 11.5, weight: .semibold))
+                    Text("+\(r.added)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.accentEmerald)
+                    Text("−\(r.removed)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.accentCoral)
+                    Button("Xem diff vòng này →") { openRoundDiff(item: item, sub: r.sub, file: nil) }
+                        .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
+                } else {
+                    Text("lab không đọc được commit của vòng này").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+                Spacer()
+            }
+            if !r.points.isEmpty {
+                let guessOnly = r.points.allSatisfy { $0.outcome?.source == .guess || $0.outcome == nil }
+                Text("SỬA THEO REVIEW VÒNG \(r.sub)\(guessOnly ? " · đoán theo file (vòng này chưa có người chấm)" : "")")
+                    .font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundColor(LiquidPalette.textMuted(scheme))
+                ForEach(r.points) { p in pointRow(item: item, round: r, p) }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(LiquidPalette.accentBlue.opacity(0.05)))
+    }
+
+    /// An earlier round's review, one line per point: new or carried over, and what the next round did with it.
+    private func olderFindings(item: ImprovementItem, _ r: RoundTrailRound, next: RoundTrailRound?, reviews: [ReviewRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(r.findings) { f in
+                let fate = next?.points.first { $0.finding.id == f.id }
+                HStack(alignment: .top, spacing: 8) {
+                    Text("ý \(f.index)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    VStack(alignment: .leading, spacing: 2) {
+                        MarkdownText(f.headline).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                            .strikethrough(f.disposition == .rejected).fixedSize(horizontal: false, vertical: true)
+                        if let cont = continuationText(f, reviews: reviews) {
+                            Text(cont).font(.system(size: 11)).foregroundColor(LiquidPalette.accentAmber)
+                        }
+                    }
+                    Spacer(minLength: 6)
+                    if f.disposition == .rejected {
+                        Text("bỏ qua").font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.textMuted(scheme)).help(f.reason)
+                    } else if let fate, let next {
+                        Button { openRoundDiff(item: item, sub: next.sub, file: RoundHistory.matchFile(f.location, in: next.files?.map(\.path) ?? [])) } label: {
+                            FollowUpBadge(outcome: fate.outcome)
+                        }
+                        .buttonStyle(.plain).pointerCursor()
+                        .help("Vòng \(next.sub + 1): \(fate.outcome?.source.label ?? "chưa rõ") — bấm để mở diff")
+                    }
+                }
+            }
+        }
+    }
+
+    /// «nối tiếp ý 3 vòng 1» for a point the reviewer marked as what is left of an earlier one.
+    private func continuationText(_ f: ReviewFinding, reviews: [ReviewRecord]) -> String? {
+        guard !f.continues.isEmpty else { return nil }
+        let parts = f.continues.split(separator: "#")
+        guard parts.count == 2, let rid = Int64(parts[0]) else { return "nối tiếp ý cũ \(f.continues)" }
+        let sub = reviews.first { $0.id == rid }?.subRound
+        return "nối tiếp ý \(parts[1])\(sub.map { " vòng \($0 + 1)" } ?? "")"
     }
 
     private func verdictText(_ v: String) -> String {
@@ -1113,7 +1199,21 @@ struct ImprovementHubView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlassCard(cornerRadius: 14)
 
-            if files.isEmpty {
+            let trail = RoundTrailCache.shared.trail(item: item, project: store.selectedProject, db: store.db)
+            let picked = diffRound[item.id].flatMap { trail.round($0) }
+            if trail.rounds.count > 1 {
+                roundPicker(item: item, trail: trail, totalFiles: files, picked: picked?.sub)
+            }
+            if let r = picked {
+                roundDiffHeader(item: item, r)
+                if let rf = r.files, !rf.isEmpty {
+                    PatchDiffView(files: rf, selection: Binding(get: { diffFile[item.id] }, set: { diffFile[item.id] = $0 }),
+                                  tags: Dictionary(uniqueKeysWithValues: rf.compactMap { f in r.tag(for: f.path).map { (f.path, $0) } }))
+                } else {
+                    Text(r.files == nil ? "Lab không đọc được commit cuối của vòng này (nhánh đã xoá, hoặc vòng cũ chưa ghi commit)." : "Vòng này không đổi file nào.")
+                        .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+            } else if files.isEmpty {
                 Text("Chưa có thay đổi nào so với điểm tách nhánh.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
             } else {
                 PatchDiffView(files: files, selection: Binding(get: { diffFile[item.id] }, set: { diffFile[item.id] = $0 }))
@@ -1121,6 +1221,104 @@ struct ImprovementHubView: View {
         } else {
             Text("Chưa có thay đổi: ticket chưa code.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
         }
+    }
+
+    /// «Tổng (so với main)» | «Vòng 1» | «Vòng 2 · so với vòng 1»…, each with its +/− counts.
+    private func roundPicker(item: ImprovementItem, trail: RoundTrail, totalFiles: [PatchFile], picked: Int?) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                roundChip("Tổng (so với \(store.selectedProject?.defaultBranch ?? "main"))",
+                          added: totalFiles.reduce(0) { $0 + $1.added }, removed: totalFiles.reduce(0) { $0 + $1.removed }, on: picked == nil) {
+                    diffRound[item.id] = nil
+                }
+                ForEach(trail.rounds) { r in
+                    roundChip(r.sub == 0 ? "Vòng 1" : "Vòng \(r.sub + 1) · so với vòng \(r.sub)", added: r.added, removed: r.removed, on: picked == r.sub,
+                              missing: r.files == nil) {
+                        diffRound[item.id] = r.sub
+                    }
+                }
+            }
+        }
+    }
+
+    private func roundChip(_ title: String, added: Int, removed: Int, on: Bool, missing: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title).font(.system(size: 12, weight: on ? .bold : .medium))
+                if !missing {
+                    Text("+\(added)").font(.system(size: 10.5, weight: .bold, design: .monospaced)).foregroundColor(on ? .white : LiquidPalette.accentEmerald)
+                    Text("−\(removed)").font(.system(size: 10.5, weight: .bold, design: .monospaced)).foregroundColor(on ? .white : LiquidPalette.accentCoral)
+                }
+            }
+            .padding(.horizontal, 11).padding(.vertical, 5)
+            .foregroundColor(on ? .white : LiquidPalette.textSecondary(scheme))
+            .background(Capsule().fill(on ? LiquidPalette.accentBlue : LiquidPalette.textMuted(scheme).opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+        .pointerCursor()
+    }
+
+    /// What the chosen round changed, between which commits, and which review points it was fixing.
+    private func roundDiffHeader(item: ImprovementItem, _ r: RoundTrailRound) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(r.sub == 0 ? "VÒNG 1 SO VỚI ĐIỂM TÁCH NHÁNH" : "VÒNG \(r.sub + 1) ĐỔI THÊM SO VỚI VÒNG \(r.sub)")
+                    .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                Text("\(r.files?.count ?? 0) file · \(String(r.span.from.prefix(8))) → \(String((r.span.to ?? "?").prefix(8)))")
+                    .font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                Spacer()
+            }
+            if r.sub > 0, let files = r.files, !files.isEmpty {
+                let cont = files.filter { r.earlierFiles.contains($0.path) }.count
+                Text("\(cont) file sửa tiếp (vòng trước đã đụng) · \(files.count - cont) file mới đụng")
+                    .font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+            }
+            if let summary = r.pointsSummary {
+                Text("Sửa theo review vòng \(r.sub): \(summary)").font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                ForEach(r.points) { p in pointRow(item: item, round: r, p) }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassCard(cornerRadius: 12)
+    }
+
+    /// One earlier review point and what became of it; the file link opens that round's diff at that file.
+    private func pointRow(item: ImprovementItem, round r: RoundTrailRound, _ p: RoundTrailRound.Point) -> some View {
+        let file = p.outcome?.status == .touched ? p.outcome?.note : RoundHistory.matchFile(p.finding.location, in: r.files?.map(\.path) ?? [])
+        return HStack(alignment: .top, spacing: 8) {
+            FollowUpBadge(outcome: p.outcome).frame(width: 118, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("ý \(p.finding.index)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    MarkdownText(p.finding.headline).font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme)).fixedSize(horizontal: false, vertical: true)
+                }
+                if let o = p.outcome, o.source != .guess {
+                    let note = o.source == .guess ? "" : o.note
+                    Text("\(o.source.label)\(note.isEmpty ? "" : ": \(note)")")
+                        .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).fixedSize(horizontal: false, vertical: true)
+                    if let c = o.claim {
+                        Text("người code tự báo: \(c.status.label)\(c.note.isEmpty ? "" : " — \(c.note)")")
+                            .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme)).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            Spacer(minLength: 6)
+            if let file {
+                Button { openRoundDiff(item: item, sub: r.sub, file: file) } label: {
+                    Text((file as NSString).lastPathComponent).font(.system(size: 11, design: .monospaced)).underline()
+                }
+                .buttonStyle(.plain).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
+                .help("Mở diff vòng \(r.sub + 1) ở file này")
+            }
+        }
+    }
+
+    private func openRoundDiff(item: ImprovementItem, sub: Int, file: String?) {
+        diffRound[item.id] = sub
+        if let file { diffFile[item.id] = file }
+        ticketTabs[item.id] = .diff
     }
 
     /// Measurements before / after, the expectation re-test, the report, and every Merge gate.
@@ -1244,10 +1442,16 @@ struct ImprovementHubView: View {
         VStack(alignment: .leading, spacing: 10) {
             // One line per round: who coded, what the reviewer said.
             VStack(alignment: .leading, spacing: 4) {
+                let trail = RoundTrailCache.shared.trail(item: item, project: store.selectedProject, db: store.db)
                 ForEach(0...item.subRound, id: \.self) { sub in
                     let by = reports.last { $0.subRound == sub }?.by
                     let r = reviews.last { $0.subRound == sub }
                     let n = r.map { rv in ledger.findings(itemId: item.id).filter { $0.reviewId == rv.id }.count } ?? 0
+                    let tr = trail.round(sub)
+                    Button {
+                        openRounds.insert(sub)
+                        ticketTabs[item.id] = .codeReview
+                    } label: {
                     HStack(spacing: 8) {
                         Text("Vòng \(sub + 1)").font(.system(size: 11.5, weight: .bold, design: .monospaced))
                             .foregroundColor(sub == item.subRound ? LiquidPalette.accentBlue : LiquidPalette.textMuted(scheme))
@@ -1261,7 +1465,19 @@ struct ImprovementHubView: View {
                         } else {
                             Text("không review").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
                         }
+                        if let summary = tr?.pointsSummary {
+                            Text("· \(summary)").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        }
+                        if let tr, tr.files != nil {
+                            Text("· \(tr.files?.count ?? 0) file +\(tr.added) −\(tr.removed)").font(.system(size: 11.5, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                        }
+                        Spacer(minLength: 0)
                     }
+                    .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .pointerCursor()
+                    .help("Mở vòng \(sub + 1) ở tab Code & Review")
                 }
             }
 
@@ -1292,7 +1508,7 @@ struct ImprovementHubView: View {
             let shown = current.map { r in ledger.findings(itemId: item.id).filter { $0.reviewId == r.id && $0.disposition != .fixed } } ?? []
             if !shown.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(shown) { f in findingDecisionRow(item: item, f) }
+                    ForEach(shown) { f in findingDecisionRow(item: item, f, reviews: reviews) }
                     Button("Chi tiết từng ý (file, lập luận, cách sửa) →") { ticketTabs[item.id] = .codeReview }
                         .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
                 }
@@ -1345,7 +1561,7 @@ struct ImprovementHubView: View {
     }
 
     /// One review point in «Sếp cần quyết»: its gist in full, the reviewer's advice, and the owner's choice (fix it / leave it).
-    private func findingDecisionRow(item: ImprovementItem, _ f: ReviewFinding) -> some View {
+    private func findingDecisionRow(item: ImprovementItem, _ f: ReviewFinding, reviews: [ReviewRecord]) -> some View {
         let skipped = f.disposition == .rejected
         return HStack(alignment: .top, spacing: 8) {
             Text(f.severity.rawValue.uppercased()).font(.system(size: 9.5, weight: .heavy))
@@ -1356,6 +1572,15 @@ struct ImprovementHubView: View {
                     .foregroundColor(skipped ? LiquidPalette.textMuted(scheme) : LiquidPalette.textPrimary(scheme))
                     .strikethrough(skipped)
                     .fixedSize(horizontal: false, vertical: true)
+                if let cont = continuationText(f, reviews: reviews) {
+                    Text(cont).font(.system(size: 11)).foregroundColor(LiquidPalette.accentAmber)
+                } else if RoundHistory.judgments(db: store.db, itemId: item.id).values.contains(where: { $0.reviewId == f.reviewId }) {
+                    // Only a review that was asked to judge the earlier points says which ones are new.
+                    Text("ý mới").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+                if f.outOfScope && !skipped {
+                    Text("Ngoài phạm vi ticket: sếp đã giữ lại để sửa").font(.system(size: 11)).foregroundColor(LiquidPalette.accentAmber)
+                }
                 if f.skippable || skipped {
                     Text(skipped ? "Bỏ qua: \(f.reason)" : "Người review: có thể bỏ qua")
                         .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))

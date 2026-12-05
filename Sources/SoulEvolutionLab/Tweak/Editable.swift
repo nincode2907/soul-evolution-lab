@@ -137,6 +137,7 @@ struct TweakComposerSheet: View {
     /// Until the owner touches the picker, it follows the default of the chosen lane.
     @State private var modelTouched = false
     @State private var settingModel = false
+    @State private var checklist = TweakCenter.shared.askChecklist
 
     private var suggestion: (lane: TweakLane, reason: String) { center.suggestedLane(for: draft) }
     private var lane: TweakLane { draft.lane ?? suggestion.lane }
@@ -148,7 +149,7 @@ struct TweakComposerSheet: View {
                 Image(systemName: draft.kind == .bug ? "ladybug.fill" : "pencil.and.outline")
                     .font(.system(size: 18)).foregroundColor(draft.kind == .bug ? LiquidPalette.accentCoral : LiquidPalette.accentBlue)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(draft.kind == .bug ? "Sửa lỗi này" : "Sửa vùng «\(draft.anchor?.title ?? "")»")
+                    Text(draft.kind == .bug ? "Sửa lỗi này" : "Sửa vùng “\(draft.anchor?.title ?? "")”")
                         .font(.system(size: 16, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
                     if let a = draft.anchor {
                         Text("\(a.repoRelativePath):\(a.line) · \(a.id)")
@@ -218,6 +219,23 @@ struct TweakComposerSheet: View {
                 }
             }
 
+            if lane == .quick {
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $checklist) {
+                        Text("Duyệt checklist trước khi code").font(.system(size: 12.5, weight: .semibold))
+                    }
+                    .toggleStyle(.checkbox)
+                    Text(checklist
+                         ? "AI đọc mã rồi lập checklist việc cần code. Sếp tick, sửa, thêm hoặc bỏ việc, bấm “Duyệt và làm” thì AI mới code."
+                         : "AI code luôn, không hỏi trước.")
+                        .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .liquidGlassCard(cornerRadius: 10)
+            }
+
             HStack {
                 Button("Huỷ") { center.draft = nil }.buttonStyle(LiquidGlassButtonStyle())
                     .keyboardShortcut(.cancelAction)
@@ -228,11 +246,11 @@ struct TweakComposerSheet: View {
                     } label: { Label("Thêm vào giỏ", systemImage: "basket") }
                         .buttonStyle(LiquidGlassButtonStyle())
                         .disabled(!canSend)
-                        .help("Chọn tiếp vùng khác, rồi «Làm hết» một lần")
+                        .help("Chọn tiếp vùng khác, rồi “Làm hết” một lần")
                 }
                 Button {
                     center.submit(withModel(draft))
-                } label: { Label(lane == .full ? "Tạo ticket" : "Làm ngay", systemImage: "paperplane.fill") }
+                } label: { Label(lane == .full ? "Tạo ticket" : (lane == .quick && checklist ? "Lập checklist" : "Làm ngay"), systemImage: "paperplane.fill") }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                     .disabled(!canSend)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -261,6 +279,7 @@ struct TweakComposerSheet: View {
     private func withModel(_ d: TweakDraft) -> TweakDraft {
         var x = d
         x.lane = draft.lane
+        x.askChecklist = lane == .quick ? checklist : nil
         if lane != .full, !model.isEmpty {
             x.provider = provider
             x.model = model

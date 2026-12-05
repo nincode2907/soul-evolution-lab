@@ -38,7 +38,7 @@ struct RoundProcessTests {
         #expect(real[0].text.contains("minimal"))
         #expect(real.allSatisfy { $0.reviewId == 9 })
         #expect(real.map(\.index) == Array(1...real.count))
-        // «## Test coverage / 1. Whether tests exist…» names no file and no severity: not a finding.
+        // “## Test coverage / 1. Whether tests exist…” names no file and no severity: not a finding.
         #expect(!real.contains { $0.text.contains("Whether tests exist") })
         #expect(ReviewAdapter.verdict(Fx.text("agy-review-sample.txt")) == "revise")
 
@@ -201,7 +201,7 @@ struct RoundProcessTests {
         #expect(log.contains("NOINVENT-DURATION"))
         #expect(RoundExports.missingEvidence(f).contains { $0.contains("lead chưa đo lại") })
 
-        // Once the lead has measured, his own number is printed next to the agent's claim and the gap disappears from «missing».
+        // Once the lead has measured, his own number is printed next to the agent's claim and the gap disappears from “missing”.
         let g = Self.facts(merged: true, lead: true)
         let log2 = RoundExports.leadLogEntry(g)
         #expect(log2.contains("agent nói: 93%"))
@@ -230,7 +230,7 @@ struct RoundProcessTests {
         let out = RoundExports.stateMarkdown(current: state, Self.facts())
         #expect(out.hasPrefix("Cập nhật: "))
         #expect(!out.contains("21/11/2026, sáng"))
-        #expect(out.contains("Vòng «Khai báo năng lực trong câu trả lời» (#7)"))
+        #expect(out.contains("Vòng «Khai báo năng lực trong câu trả lời» (#7)"))   // exported document: its own style, kept
         #expect(out.components(separatedBy: "\n").count == state.components(separatedBy: "\n").count + 1 || out.contains("## Đang ở đâu"))
         #expect(RoundExports.stateLineWarning(String(repeating: "x\n", count: 90)) != nil)
         #expect(RoundExports.stateLineWarning(out) == nil)

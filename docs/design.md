@@ -123,10 +123,10 @@ Vòng cải tiến trong `soul-core/docs/evolution/state.md` là: cải tiến �
 
 1. **Đọc kết quả đo.** `result.json` thật có dạng `runs[].rows[]` với trường `pass`; bản cũ tìm `cases`/`results` nên mọi lượt đo ra 0/0 và khoá hồi quy không bao giờ bật. Với `--repeat=N`, một ca chỉ tính đạt khi đạt ở mọi lượt. Lượt đo thiếu dấu `completed`/`run_finished` của `base-suite.php` bị từ chối.
 2. **Bộ đo.** `EvalSuitePreset.soulCore` khai báo bốn bộ (script, cờ, số phút). Số đo lưu kèm tên bộ (`measurement.suite`); so sánh trước/sau tính riêng từng bộ.
-3. **Khoá Merge trong lõi.** `ImprovementEngine.mergeItem` từ chối khi có ca tụt ở bất kỳ bộ nào hoặc lượt «sau» đo trên commit khác HEAD của worktree. Giao diện đọc cùng kết quả đó từ `LabStore.mergeBlockers`, tính ở luồng nền (thân view không được chạy tiến trình con: gọi `git` trong lúc vẽ gây cảnh báo vòng lặp của SwiftUI).
+3. **Khoá Merge trong lõi.** `ImprovementEngine.mergeItem` từ chối khi có ca tụt ở bất kỳ bộ nào hoặc lượt “sau” đo trên commit khác HEAD của worktree. Giao diện đọc cùng kết quả đó từ `LabStore.mergeBlockers`, tính ở luồng nền (thân view không được chạy tiến trình con: gọi `git` trong lúc vẽ gây cảnh báo vòng lặp của SwiftUI).
 4. **Review độc lập.** `ImprovementEngine.runIndependentReview` (vai `review`, chỉ đọc, thư mục làm việc là worktree) lưu vào bảng `review`. Người review trùng nhà cung cấp và model với lượt `implement` gần nhất thì bị từ chối (N4). Mục vẫn ở `result_ready`; review không tự kích hoạt Code lại.
 5. **Lệnh gọi `agy`.** `agy -p` lấy tham số ngay sau nó làm prompt. Bản cũ gọi `agy -p --model …`, nên `agy` in thông báo lỗi rồi thoát mã 0 và lab coi đó là câu trả lời. Nay dùng `WorkerAdapter.invocation` (prompt đứng ngay sau `-p`), và một lượt gọi chỉ tính thành công khi stdout là JSON báo thành công (`status: SUCCESS` của agy, `is_error: false` của claude).
-6. **Lệnh kiểm mặc định của SoulCore.** Bỏ `smoke` (chạy trong container `app` đang chạy mã `main`, không phải mã worktree) và `base-suite` (tốn một lượt model thật trùng với nút «Đo Sau»). Thay bằng `php-lint` trong container tạm gắn worktree chỉ đọc. Dự án đang lưu đúng hai lệnh cũ được đổi tự động khi mở app. Bộ test PHPUnit chưa nằm trong lệnh kiểm.
+6. **Lệnh kiểm mặc định của SoulCore.** Bỏ `smoke` (chạy trong container `app` đang chạy mã `main`, không phải mã worktree) và `base-suite` (tốn một lượt model thật trùng với nút “Đo Sau”). Thay bằng `php-lint` trong container tạm gắn worktree chỉ đọc. Dự án đang lưu đúng hai lệnh cũ được đổi tự động khi mở app. Bộ test PHPUnit chưa nằm trong lệnh kiểm.
 7. **Đường dẫn cấm theo loại mục (Q33).** `BriefBuilder.forbiddenPaths(for:)`: mục loại `eval` được sửa `eval/` và `scripts/eval`; brief của mục đó có thêm khối ngoại lệ.
 8. **Hạn chờ theo vai.** `implement` 3600 giây, `review` 1800 giây, các vai chỉ đọc khác 900 giây.
 
@@ -142,18 +142,18 @@ Nguồn đối chiếu: `soul-core/docs/evolution/state.md`, `decisions.md` (Q28
 |---|---|---|---|
 | 1 | Chọn việc, mục tiêu, ngân sách; nhiều mục thì màn xác nhận (việc, loại, ngân sách, rủi ro xung đột, thứ tự gộp) | `RoundPlanner`, `PlanMeta` | sếp duyệt tất cả / một phần / không mục nào |
 | 2 | Agent code trong worktree riêng rẽ từ `main` hiện tại; brief mang Q29 và các luật cố định | `ImprovementEngine.executeAndMeasure`, `BriefBuilder` | sếp ra lệnh Code |
-| 3 | Đo trước (main) / sau (worktree) bằng script thật, chia đợi, kiểm «sếp trước» trước mỗi đợt | `SuiteRegistry`, `MeasurementPlanner`, `MeasurementRunner`, `OwnerFirst`, `EvalResultParser` | sếp **Xác nhận và đo** từng kế hoạch |
+| 3 | Đo trước (main) / sau (worktree) bằng script thật, chia đợi, kiểm “sếp trước” trước mỗi đợt | `SuiteRegistry`, `MeasurementPlanner`, `MeasurementRunner`, `OwnerFirst`, `EvalResultParser` | sếp **Xác nhận và đo** từng kế hoạch |
 | 4 | Test (chỉ lỗi đã biết), khóa trần regex, bằng chứng lưu theo commit | `PhpUnitOutputParser`, `KnownFailureList`, `KeywordRatchet` | sếp bấm chạy hoặc dán kết quả |
 | 5 | Review độc lập bằng `agy`, phát hiện thành danh sách, xử lý từng cái, lượt hai | `ReviewAdapter`, `ReviewStatus`, `RoundLedger` | sếp bấm Review, rồi Đã sửa / Bác kèm lý do |
-| 6 | Cửa Merge, Merge, lead đo lại trên main (tách khỏi lời khai agent), gộp lần lượt | `GateEvaluator`, `mergeItem`, `syncWithMain` | sếp bấm Merge; lead bấm «Lead đo lại» |
+| 6 | Cửa Merge, Merge, lead đo lại trên main (tách khỏi lời khai agent), gộp lần lượt | `GateEvaluator`, `mergeItem`, `syncWithMain` | sếp bấm Merge; lead bấm “Lead đo lại” |
 | 7 | Xuất văn bản cho sếp/lead (Q23) | `RoundExports` | sếp sao chép |
 | 8 | Cửa của cấp: ngưỡng, bằng chứng, cái gì làm nó tiến | `LevelTracking` | — |
 
 ### 9.2 Bộ đo (đọc từ `eval/`, không còn danh sách cứng)
 
-`SuiteRegistry.load` đọc mọi `eval/*.json` có trường `suite` và danh sách `tasks`/`cases`. Với mỗi bộ: tên, số ca, `status` (`proposed`, `pending_owner_approval` hay không có = đang dùng làm chuẩn), `criteria_changes`, script chạy. Script suy từ tên bộ: `intent-suite*` → `intent-suite.sh` (nhận mã ứng dụng bằng `--app=`, giới hạn thời gian bằng biến `EVAL_MINUTES`/`EVAL_TIMEOUT`; **không** truyền `--minutes`, vì script tự thêm và `getopt` của PHP trả về mảng: lần chạy intent ngày 21/11 mất 8 lần gọi vì lỗi này), `goals-suite*` → `goals-suite.sh` (đợi 3 ca), còn lại → `base-suite.sh --suite=/app/eval/<tệp>.json`. Luôn `--judge=off`. File `*-variants.json` và các tệp không có `suite` bị bỏ qua. Chi phí điển hình lấy trung vị số lần gọi của các `result.json` đã hoàn tất (`SuiteCost`); bộ chưa từng chạy (`goals-suite-v1`) hiện «ước lượng, chưa có số đo».
+`SuiteRegistry.load` đọc mọi `eval/*.json` có trường `suite` và danh sách `tasks`/`cases`. Với mỗi bộ: tên, số ca, `status` (`proposed`, `pending_owner_approval` hay không có = đang dùng làm chuẩn), `criteria_changes`, script chạy. Script suy từ tên bộ: `intent-suite*` → `intent-suite.sh` (nhận mã ứng dụng bằng `--app=`, giới hạn thời gian bằng biến `EVAL_MINUTES`/`EVAL_TIMEOUT`; **không** truyền `--minutes`, vì script tự thêm và `getopt` của PHP trả về mảng: lần chạy intent ngày 21/11 mất 8 lần gọi vì lỗi này), `goals-suite*` → `goals-suite.sh` (đợi 3 ca), còn lại → `base-suite.sh --suite=/app/eval/<tệp>.json`. Luôn `--judge=off`. File `*-variants.json` và các tệp không có `suite` bị bỏ qua. Chi phí điển hình lấy trung vị số lần gọi của các `result.json` đã hoàn tất (`SuiteCost`); bộ chưa từng chạy (`goals-suite-v1`) hiện “ước lượng, chưa có số đo”.
 
-`EvalResultParser` đọc `runs[].rows[]` (base, intent), `rows[]` ở gốc (goals), và dạng cũ `cases`/`results`. Mỗi ca mỗi lượt lặp có một kết cục: `pass`, `fail`, `error` (lượt chat không hoàn tất hoặc `reason_class` có `provider`: chưa đo được) hay `skipped` (script bỏ qua vì trần). Lỗi nhà cung cấp và ca bị bỏ **không** tính là trượt. Một ca đạt ở mọi lượt đã đo mới tính là đạt; số «đạt/lượt» (ví dụ 95/102 trong báo cáo capability) cũng được giữ. Dòng tóm tắt của chính script thành chữ Việt: đề xuất ký ức («từ chối oan 1/8 (12,5%) · nhận nhầm 0/3»), mục tiêu cấp 4, độ trễ.
+`EvalResultParser` đọc `runs[].rows[]` (base, intent), `rows[]` ở gốc (goals), và dạng cũ `cases`/`results`. Mỗi ca mỗi lượt lặp có một kết cục: `pass`, `fail`, `error` (lượt chat không hoàn tất hoặc `reason_class` có `provider`: chưa đo được) hay `skipped` (script bỏ qua vì trần). Lỗi nhà cung cấp và ca bị bỏ **không** tính là trượt. Một ca đạt ở mọi lượt đã đo mới tính là đạt; số “đạt/lượt” (ví dụ 95/102 trong báo cáo capability) cũng được giữ. Dòng tóm tắt của chính script thành chữ Việt: đề xuất ký ức (“từ chối oan 1/8 (12,5%) · nhận nhầm 0/3”), mục tiêu cấp 4, độ trễ.
 
 ### 9.3 Ca dao động
 
@@ -162,9 +162,9 @@ Hai nguồn, tách bạch trên màn hình. (a) *Đã thấy*: lab quét các `r
 ### 9.4 Chạy đo (`MeasurementRunner`)
 
 1. `MeasurementPlanner.makePlan` dựng kế hoạch: đợt (≤ 12 ca; goals 3), ước lượng lần gọi, mã đang đo, lệnh chính xác (`commandLines`, dùng cho màn xác nhận và chạy thử). Chưa tốn gì.
-2. `MeasurementPlanner.confirm` ghi *giấy phép* gắn băm của đúng kế hoạch đó, dùng một lần. `MeasurementRunner.execute` từ chối nếu không có giấy phép khớp (có test). Giao diện chỉ có đường: «Xem kế hoạch đo» → bảng → «Xác nhận và đo».
+2. `MeasurementPlanner.confirm` ghi *giấy phép* gắn băm của đúng kế hoạch đó, dùng một lần. `MeasurementRunner.execute` từ chối nếu không có giấy phép khớp (có test). Giao diện chỉ có đường: “Xem kế hoạch đo” → bảng → “Xác nhận và đo”.
 3. Trước đợt đầu: cả kế hoạch còn lại phải nằm trong ngân sách mục (`min(PlanMeta.callBudget, round.item_budget_calls)`) và ngày; vượt thì từ chối ngay. Trước mỗi đợt: kiểm lại, kiểm STOP.
-4. Chờ: ô đo chung của cả máy (đọc thư mục khóa của `eval-lock.sh`, chỉ đọc), rồi lượt chat thật gần nhất của sếp (`SELECT TIMESTAMPDIFF(…) FROM conversation_turns` qua `soullab_ro`, chỉ đọc cột thời gian; cần ≥ 10 phút). Đọc không được = `unknown`, không bao giờ coi là yên; sếp có thể xác nhận «đang không chat» và lựa chọn đó nằm trong băm kế hoạch.
+4. Chờ: ô đo chung của cả máy (đọc thư mục khóa của `eval-lock.sh`, chỉ đọc), rồi lượt chat thật gần nhất của sếp (`SELECT TIMESTAMPDIFF(…) FROM conversation_turns` qua `soullab_ro`, chỉ đọc cột thời gian; cần ≥ 10 phút). Đọc không được = `unknown`, không bao giờ coi là yên; sếp có thể xác nhận “đang không chat” và lựa chọn đó nằm trong băm kế hoạch.
 5. Chạy script thật (`bash scripts/eval/<script> …`), đọc `Kết quả lưu tại <dir>`, đọc `result.json`; thiếu dấu `completed` thì không lưu (số lần gọi đã tốn vẫn tính vào sổ). Ca chưa đo được đo bù một lần. Đợt đã xong của đúng kế hoạch đó được lưu, nên kế hoạch dừng giữa chừng chạy tiếp mà không trả tiền hai lần.
 6. Sổ ngân sách ghi số lần gọi **thật** (`calls_model + calls_judge` của `result.json`) theo mục và theo ngày. Mã đang đo đổi giữa chừng thì không lưu.
 7. Nút STOP giết cả container đo (nhãn `soulcore.eval=1`) khi lab đang có lượt đo; giết script thôi thì `docker run` vẫn chạy và vẫn tốn lần gọi.
@@ -176,16 +176,16 @@ Chạy test đầy đủ bị từ chối khi lab đang đo hoặc ô đo bận 
 | Cửa | Điều kiện xanh | Thiếu bằng chứng | Chấp nhận kèm lý do |
 |---|---|---|---|
 | `verify` | lệnh kiểm của dự án, đường dẫn cấm, HTML sinh ra | pending | không (trượt) |
-| `fresh` | «sau» cùng commit với worktree; «trước» cùng commit mục rẽ nhánh | pending | không |
-| `own_suite` | mọi bộ riêng: tỉ lệ đạt/lượt sau **lớn hơn** trước (N6); bằng nhau không phải «tốt hơn» | pending | pending được |
+| `fresh` | “sau” cùng commit với worktree; “trước” cùng commit mục rẽ nhánh | pending | không |
+| `own_suite` | mọi bộ riêng: tỉ lệ đạt/lượt sau **lớn hơn** trước (N6); bằng nhau không phải “tốt hơn” | pending | pending được |
 | `regression` | mọi bộ hồi quy đã đo đủ, không ca nào tụt | pending | ca dao động tụt = cần sếp quyết (được); ca thường tụt = trượt (không) |
 | `tests` | PHPUnit có dòng tổng kết, chỉ lỗi trong danh sách đã biết, cùng commit | pending | pending được |
 | `ratchet` | số dòng regex-từ-khóa từng file ≤ `tests/Fixtures/keyword-regex-baseline.json` của `main` (bản chuyển sang Swift của `KeywordRegexRatchetTest`, đã đối chiếu: 177 dòng trên `main` hôm nay) | pending | không |
 | `review` | review độc lập của đúng mã hiện tại, khác model người code (N4), mọi phát hiện đã sửa/bác, có `PHÁN QUYẾT` hợp lệ, không reject | pending | pending được |
-| `lead_remeasure` | **sau Merge**, không chặn Merge: số của lead trên main; hiện cạnh lời khai agent; thấp hơn số «sau» của agent thì đỏ | pending | — |
-| khóa tùy chọn ×3 | tắt = «chưa bật»; bật mà thiếu bằng chứng = pending | | |
+| `lead_remeasure` | **sau Merge**, không chặn Merge: số của lead trên main; hiện cạnh lời khai agent; thấp hơn số “sau” của agent thì đỏ | pending | — |
+| khóa tùy chọn ×3 | tắt = “chưa bật”; bật mà thiếu bằng chứng = pending | | |
 
-Dự án không có plugin tiến hóa chỉ cần cửa `verify` (các cửa khác «không áp dụng»).
+Dự án không có plugin tiến hóa chỉ cần cửa `verify` (các cửa khác “không áp dụng”).
 
 ### 9.6 Dữ liệu thêm (cùng `lab.sqlite`, thêm không phá)
 
@@ -194,5 +194,5 @@ Dự án không có plugin tiến hóa chỉ cần cửa `verify` (các cửa kh
 ### 9.7 Điều lab biết và điều lab không biết
 
 - Đã kiểm với dữ liệu thật: hình dạng `result.json` của base/capability/memory (có `summary.proposal`), quét ca dao động, đếm khóa trần regex (khớp baseline), `php-lint` (thoát 0 với mã tốt, 124 với lỗi cú pháp), lệnh test trên worktree (một bài thật chạy được), cách gọi `agy` đúng lệnh của sếp (một lượt thật, trả chữ thuần), đầu ra PHPUnit 12.5 thật.
-- Chưa kiểm được: câu SQL «lượt chat gần nhất» (chưa có `~/.soul-lab/secrets/mysql-ro.cnf` trên máy này), bộ goals (chưa từng chạy), chạy bộ test đầy đủ qua lab, giao diện (không chụp được màn hình khi chạy không đầu), vai `implement` qua lab trên SoulCore thật.
-- Quyết định đang chờ sếp: ba khóa tùy chọn; ngân sách 700 lần/mục và 1.200 lần/ngày của lab (lấy theo «mốc 700» của đợt capability); có nâng lab lên chạy lệnh bằng chứng của cấp (`soul:reliability-report`) trong container của sếp hay giữ cách dán kết quả.
+- Chưa kiểm được: câu SQL “lượt chat gần nhất” (chưa có `~/.soul-lab/secrets/mysql-ro.cnf` trên máy này), bộ goals (chưa từng chạy), chạy bộ test đầy đủ qua lab, giao diện (không chụp được màn hình khi chạy không đầu), vai `implement` qua lab trên SoulCore thật.
+- Quyết định đang chờ sếp: ba khóa tùy chọn; ngân sách 700 lần/mục và 1.200 lần/ngày của lab (lấy theo “mốc 700” của đợt capability); có nâng lab lên chạy lệnh bằng chứng của cấp (`soul:reliability-report`) trong container của sếp hay giữ cách dán kết quả.

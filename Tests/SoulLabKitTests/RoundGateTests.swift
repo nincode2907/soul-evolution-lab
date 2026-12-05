@@ -58,7 +58,7 @@ struct RoundGateTests {
 
     @Test("Each gate blocks on its own: own suite not better, regression, pending measurement, tests, ratchet, review")
     func eachGateBlocks() {
-        // Own suite not better (N6): equal numbers are not «better».
+        // Own suite not better (N6): equal numbers are not “better”.
         var c = Self.green()
         c.comparisons[0] = Self.cmp("capability-suite-v1", before: ["A": [.pass]], after: ["A": [.pass]])
         var r = GateEvaluator.evaluate(c)
@@ -80,7 +80,7 @@ struct RoundGateTests {
         #expect(r.checks.first { $0.id == "regression" }?.status == .pending)
         #expect(r.checks.first { $0.id == "regression" }?.detail.contains("intent-suite-v1") == true)
 
-        // «After» measured on an older commit than the worktree's: stale.
+        // “After” measured on an older commit than the worktree's: stale.
         c = Self.green()
         c.worktreeHead = "wt999"
         r = GateEvaluator.evaluate(c)
@@ -88,7 +88,7 @@ struct RoundGateTests {
         #expect(r.checks.first { $0.id == "tests" }?.status == .pending)   // the test run is of wt222 too
         #expect(r.checks.first { $0.id == "review" }?.status == .pending)
 
-        // A «before» run of another commit than the item's base: stale too.
+        // A “before” run of another commit than the item's base: stale too.
         c = Self.green()
         c.item.baseCommit = "main999"
         #expect(GateEvaluator.evaluate(c).checks.first { $0.id == "fresh" }?.status == .fail)
@@ -168,14 +168,14 @@ struct RoundGateTests {
         #expect(GateEvaluator.evaluate(c).checks.first { $0.id == "review" }?.status == .pending)
     }
 
-    @Test("Lead's own re-measurement on main is recorded apart from the agent's claim; a lower number is not «ok»")
+    @Test("Lead's own re-measurement on main is recorded apart from the agent's claim; a lower number is not “ok”")
     func leadVersusAgent() {
         var c = Self.green()
         c.agentClaim = EvidenceNote(type: "agent_claim", commit: "wt222", status: .info, summary: "93%", by: "agent", isClaim: true)
         var lead = GateEvaluator.evaluate(c).checks.first { $0.id == "lead_remeasure" }
         #expect(lead?.detail.contains("lời agent: 93%") == true)
         #expect(lead?.detail.contains("chưa có số đo của lead") == true)
-        c.leadRemeasure = Self.note("lead_remeasure", .fail, commit: "main555", summary: "`capability-suite-v1` 6/9 (66,7%)", details: ["thấp hơn số đo «sau» của agent"])
+        c.leadRemeasure = Self.note("lead_remeasure", .fail, commit: "main555", summary: "`capability-suite-v1` 6/9 (66,7%)", details: ["thấp hơn số đo “sau” của agent"])
         lead = GateEvaluator.evaluate(c).checks.first { $0.id == "lead_remeasure" }
         #expect(lead?.status == .fail)
         #expect(lead?.detail.contains("lead đo: `capability-suite-v1` 6/9") == true)
@@ -209,7 +209,7 @@ struct RoundGateTests {
         #expect(cmp.grew == ["new: 0 → 5", "rules: 1200 → 1300"])
     }
 
-    @Test("A project without suites (generic) only needs the verify gate; unrequired gates say «không áp dụng»")
+    @Test("A project without suites (generic) only needs the verify gate; unrequired gates say “không áp dụng”")
     func genericProject() {
         var c = GateContext(item: Self.item(), config: .generic, card: Self.card(), comparisons: [], worktreeHead: "wt222")
         var r = GateEvaluator.evaluate(c)
@@ -352,7 +352,7 @@ struct RoundGateTests {
         #expect(b.contains("không khởi động lại container"))
         #expect(b.contains("Không ghi vào DB thật"))
         #expect(BriefBuilder.violatesForbiddenPaths(["app/X.php", "docs/evolution/state.html", "docs/how-it-works/steps.md"]) == ["docs/evolution/state.html"])
-        // Even an «Đánh giá» item may not commit generated HTML.
+        // Even an “Đánh giá” item may not commit generated HTML.
         #expect(BriefBuilder.violatesForbiddenPaths(["docs/baselines/x.html"], kind: .eval) == ["docs/baselines/x.html"])
         #expect(RoundPlanner.hotFiles(in: ["app/Modules/Context/ContextEngine.php", "app/Other.php"], hot: RoundConfig.soulCoreDefault.hotFiles) == ["app/Modules/Context/ContextEngine.php"])
     }

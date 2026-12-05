@@ -86,21 +86,21 @@ public enum ProjectSlots {
         for s in slots {
             let name = s.title.isEmpty ? s.id : s.title
             if s.id.isEmpty || s.id.range(of: #"^[a-z0-9][a-z0-9-]{0,40}$"#, options: .regularExpression) == nil {
-                out.append("«\(name)»: id chỉ gồm chữ thường, số và gạch nối.")
+                out.append("“\(name)”: id chỉ gồm chữ thường, số và gạch nối.")
             }
-            if ids.contains(s.id) { out.append("Trùng id «\(s.id)».") }
+            if ids.contains(s.id) { out.append("Trùng id “\(s.id)”.") }
             ids.insert(s.id)
-            if s.title.trimmingCharacters(in: .whitespaces).isEmpty { out.append("Ô «\(s.id)» chưa có tên.") }
+            if s.title.trimmingCharacters(in: .whitespaces).isEmpty { out.append("Ô “\(s.id)” chưa có tên.") }
             let v = s.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            if v.isEmpty { out.append("«\(name)» chưa có nội dung.") }
-            if v.count > 600 { out.append("«\(name)»: lệnh dài quá 600 ký tự.") }
+            if v.isEmpty { out.append("“\(name)” chưa có nội dung.") }
+            if v.count > 600 { out.append("“\(name)”: lệnh dài quá 600 ký tự.") }
             switch s.kind {
             case .link:
-                if !(v.hasPrefix("http://") || v.hasPrefix("https://")) { out.append("«\(name)»: link phải bắt đầu bằng http(s)://.") }
+                if !(v.hasPrefix("http://") || v.hasPrefix("https://")) { out.append("“\(name)”: link phải bắt đầu bằng http(s)://.") }
             case .file:
-                if v.hasPrefix("/") || v.split(separator: "/").contains("..") { out.append("«\(name)»: file phải nằm trong repo (đường dẫn tương đối, không có ..).") }
+                if v.hasPrefix("/") || v.split(separator: "/").contains("..") { out.append("“\(name)”: file phải nằm trong repo (đường dẫn tương đối, không có ..).") }
             case .metric:
-                if !s.pattern.isEmpty, (try? NSRegularExpression(pattern: s.pattern)) == nil { out.append("«\(name)»: regex không hợp lệ.") }
+                if !s.pattern.isEmpty, (try? NSRegularExpression(pattern: s.pattern)) == nil { out.append("“\(name)”: regex không hợp lệ.") }
             case .command, .button:
                 break
             }

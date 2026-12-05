@@ -54,7 +54,7 @@ struct TicketAndWorktreeTests {
         let gate = LevelGateRow(level: 3, name: "Ký ức động", threshold: "dưới 5%", current: "16/25 ...", score: 16, maxScore: 25, drivers: [.round], evidenceCommand: nil)
         let item = ImprovementItem(id: 3, projectId: "p", slug: "x", title: "Đo lại cửa: Ký ức động · gpt-6-luna", summary: "", kind: .eval, state: .resultReady, createdAt: "", updatedAt: "")
         let prompt = MeasurementReport.prompt(item: item, runs: [run], previous: [], suites: [], gates: [gate], level: 3)
-        #expect(prompt.contains("BAD1") && prompt.contains("Đã gửi đề xuất ghi nhớ") && prompt.contains("Cửa «Ký ức động»"))
+        #expect(prompt.contains("BAD1") && prompt.contains("Đã gửi đề xuất ghi nhớ") && prompt.contains("Cửa “Ký ức động”"))
         #expect(prompt.contains("```json"))
 
         let db = try LabDatabase(path: ":memory:")
@@ -66,7 +66,7 @@ struct TicketAndWorktreeTests {
         #expect(rec.commentary == "Báo cáo")
     }
 
-    @Test("Review findings read cleanly (no list number, no «**Vừa** —» head, qualifier kept); the reviewer may read code with read-only commands")
+    @Test("Review findings read cleanly (no list number, no “**Vừa** —” head, qualifier kept); the reviewer may read code with read-only commands")
     func findingTextAndReviewBrief() {
         let f = ReviewFinding(reviewId: 1, index: 3, severity: .medium, location: "tests/Feature/DailyAssistantTest.php:117",
                               text: "3. **Vừa, chưa xác minh** — `tests/Feature/DailyAssistantTest.php:117` theo mốc trong kế hoạch.")
@@ -78,7 +78,7 @@ struct TicketAndWorktreeTests {
         #expect(brief.contains("CHỈ ĐỌC") && brief.contains("git diff") && !brief.contains("không chạy lệnh."))
     }
 
-    @Test("Review in the new frame: «Ý CHÍNH» is the headline, «NÊN: có thể bỏ qua» marks it skippable; an old review still gets a gist")
+    @Test("Review in the new frame: “Ý CHÍNH” is the headline, “NÊN: có thể bỏ qua” marks it skippable; an old review still gets a gist")
     func reviewGistAndAdvice() throws {
         let text = """
         1. [vừa] Ý CHÍNH: Câu xác nhận lỗi gõ dài hơn, làm hụt ngân sách prompt — rút còn nửa câu.
@@ -166,14 +166,14 @@ struct TicketAndWorktreeTests {
         #expect(o.advice.contains("1 commit chưa vào main") && o.advice.contains("1 file chưa commit"))
         #expect(WorktreeOps.facts(repoPath: repo, defaultBranch: "main", state: o).contains("open work"))
         #expect(WorktreeOps.advice(from: "…\nKHUYÊN: xoá worktree, giữ nhánh") == "KHUYÊN: xoá worktree, giữ nhánh")
-        // «Xem tình trạng» advises what to do next; its «LỆNH LÀM TIẾP» prefills «Làm tiếp» (empty or placeholder → nothing).
+        // “Xem tình trạng” advises what to do next; its “LỆNH LÀM TIẾP” prefills “Làm tiếp” (empty or placeholder → nothing).
         let prompt = WorktreeOps.reviewPrompt(facts: "FACTS")
         #expect(prompt.contains("FACTS") && prompt.contains("KHUYÊN: làm tiếp") && prompt.contains("LỆNH LÀM TIẾP"))
         #expect(WorktreeOps.nextInstruction(from: "…\nKHUYÊN: làm tiếp\nLỆNH LÀM TIẾP: viết test cho parser rồi sửa lỗi ngày") == "viết test cho parser rồi sửa lỗi ngày")
         #expect(WorktreeOps.nextInstruction(from: "KHUYÊN: xoá\nLỆNH LÀM TIẾP:") == nil)
         #expect(WorktreeOps.nextInstruction(from: "LỆNH LÀM TIẾP: <một câu lệnh>") == nil)
 
-        // Uncommitted files need the owner's explicit «bỏ»; the main worktree is never removed.
+        // Uncommitted files need the owner's explicit “bỏ”; the main worktree is never removed.
         #expect(throws: LabDBError.self) { try WorktreeOps.remove(repoPath: repo, state: o, discardChanges: false, deleteBranch: false, forceBranch: false) }
         #expect(throws: LabDBError.self) { try WorktreeOps.remove(repoPath: repo, state: states.first { $0.isMain }!, discardChanges: true, deleteBranch: true, forceBranch: true) }
         try WorktreeOps.remove(repoPath: repo, state: d, discardChanges: false, deleteBranch: true, forceBranch: false)

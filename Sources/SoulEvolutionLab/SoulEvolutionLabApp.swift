@@ -26,6 +26,7 @@ struct SoulEvolutionLabApp: App {
                     TweakCenter.shared.resumeIfNeeded()
                     TweakCenter.shared.runCaptureModeIfAsked()
                     TweakCenter.shared.runAutoTweakIfAsked()
+                    TweakCenter.shared.runAutoApproveIfAsked()
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -35,7 +36,7 @@ struct SoulEvolutionLabApp: App {
                 // ⌥E is a dead key on macOS (it types ´), so a menu shortcut never sees it: the keys are read by
                 // `TweakCenter.installKeyMonitor` from the physical key instead, and the menu only names them.
                 Button("Chế độ sửa (chọn vùng)   ⌥E") { EditModeState.shared.toggle() }
-                Button("Mở «Sửa My Lab»   ⌥⇧E") { TweakCenter.shared.showCenter = true }
+                Button("Mở “Sửa My Lab”   ⌥⇧E") { TweakCenter.shared.showCenter = true }
             }
         }
     }

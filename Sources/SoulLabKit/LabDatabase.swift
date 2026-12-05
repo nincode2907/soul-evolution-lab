@@ -74,6 +74,54 @@ public final class LabDatabase: @unchecked Sendable {
         do { try exec(sql) } catch { try? exec("ROLLBACK;"); throw error }
     }
 
+    private func scalarInt(_ sql: String) -> Int? {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : nil
+    }
+
+    /// A call that belongs to no ticket (project profile, commit proposals, «Sửa My Lab»…) is recorded with no item. The first version of the
+    /// `job` table demanded a real item, so those rows were refused and their cost never showed. SQLite cannot relax a column in place:
+    /// the table is rebuilt with the same rows. A failure leaves the old table as it was (the app still runs, as before).
+    private func relaxJobItemColumn() {
+        guard scalarInt("SELECT \"notnull\" FROM pragma_table_info('job') WHERE name = 'item_id';") == 1 else { return }
+        let cols = "id, project_id, item_id, kind, state, provider, model, effort, cwd, log_path, started_at, ended_at, exit_code, tokens_in, tokens_out, duration_ms, tokens_cached, cost_usd"
+        _ = try? exec("PRAGMA foreign_keys = OFF;")
+        do {
+            try exec("""
+            BEGIN;
+            CREATE TABLE job_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id TEXT NOT NULL REFERENCES project(id),
+                item_id INTEGER REFERENCES item(id),
+                kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                effort TEXT,
+                cwd TEXT NOT NULL,
+                log_path TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                exit_code INTEGER,
+                tokens_in INTEGER NOT NULL DEFAULT 0,
+                tokens_out INTEGER NOT NULL DEFAULT 0,
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                tokens_cached INTEGER NOT NULL DEFAULT 0,
+                cost_usd REAL NOT NULL DEFAULT 0
+            );
+            INSERT INTO job_new (\(cols)) SELECT \(cols) FROM job;
+            DROP TABLE job;
+            ALTER TABLE job_new RENAME TO job;
+            COMMIT;
+            """)
+        } catch {
+            _ = try? exec("ROLLBACK;")
+        }
+        _ = try? exec("PRAGMA foreign_keys = ON;")
+    }
+
     private func migrate() throws {
         lock.lock()
         defer { lock.unlock() }
@@ -168,7 +216,7 @@ public final class LabDatabase: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS job (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             project_id TEXT NOT NULL REFERENCES project(id),
-            item_id INTEGER NOT NULL REFERENCES item(id),
+            item_id INTEGER REFERENCES item(id),
             kind TEXT NOT NULL,
             state TEXT NOT NULL,
             provider TEXT NOT NULL,
@@ -255,6 +303,7 @@ public final class LabDatabase: @unchecked Sendable {
         _ = try? exec("ALTER TABLE measurement ADD COLUMN detail_json TEXT NOT NULL DEFAULT '';")
         _ = try? exec("ALTER TABLE job ADD COLUMN tokens_cached INTEGER NOT NULL DEFAULT 0;")
         _ = try? exec("ALTER TABLE job ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0;")
+        relaxJobItemColumn()
         // One append-only table for everything a round records beyond the item itself: permits, budget ledger, chunk results,
         // test/ratchet/lead evidence, review findings and their dispositions, waivers, plan meta. Typed wrappers live in RoundLedger.
         try exec("""
@@ -889,7 +938,9 @@ public final class LabDatabase: @unchecked Sendable {
         }
     }
 
-    public func recordJob(projectId: String, itemId: Int64, kind: String, state: String, provider: String, model: String, effort: String?, cwd: String, logPath: String, exitCode: Int?, tokensIn: Int, tokensOut: Int, durationMs: Int, tokensCached: Int = 0, costUSD: Double = 0) throws {
+    /// `itemId` 0 = a call that belongs to no ticket: stored with no item (read back as 0). `startedAt` / `endedAt` are for rebuilding
+    /// a record from its log; otherwise both are now.
+    public func recordJob(projectId: String, itemId: Int64, kind: String, state: String, provider: String, model: String, effort: String?, cwd: String, logPath: String, exitCode: Int?, tokensIn: Int, tokensOut: Int, durationMs: Int, tokensCached: Int = 0, costUSD: Double = 0, startedAt: String? = nil, endedAt: String? = nil) throws {
         lock.lock(); defer { lock.unlock() }
         let now = nowISO()
         let sql = "INSERT INTO job (project_id, item_id, kind, state, provider, model, effort, cwd, log_path, started_at, ended_at, exit_code, tokens_in, tokens_out, duration_ms, tokens_cached, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);"
@@ -899,7 +950,7 @@ public final class LabDatabase: @unchecked Sendable {
         }
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, projectId)
-        sqlite3_bind_int64(stmt, 2, itemId)
+        if itemId == 0 { sqlite3_bind_null(stmt, 2) } else { sqlite3_bind_int64(stmt, 2, itemId) }
         bindText(stmt, 3, kind)
         bindText(stmt, 4, state)
         bindText(stmt, 5, provider)
@@ -907,8 +958,8 @@ public final class LabDatabase: @unchecked Sendable {
         bindText(stmt, 7, effort)
         bindText(stmt, 8, cwd)
         bindText(stmt, 9, logPath)
-        bindText(stmt, 10, now)
-        bindText(stmt, 11, now)
+        bindText(stmt, 10, startedAt ?? now)
+        bindText(stmt, 11, endedAt ?? startedAt ?? now)
         if let exitCode { sqlite3_bind_int(stmt, 12, Int32(exitCode)) } else { sqlite3_bind_null(stmt, 12) }
         sqlite3_bind_int(stmt, 13, Int32(tokensIn))
         sqlite3_bind_int(stmt, 14, Int32(tokensOut))

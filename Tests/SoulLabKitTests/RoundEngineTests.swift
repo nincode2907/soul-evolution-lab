@@ -89,7 +89,7 @@ struct RoundEngineTests {
         w.box.commit(w.repo, file: "app/Other.php", text: "<?php // other item merged\n", message: "other item")
         #expect(w.engine.commitsBehindMain(project: w.project, item: w.item) == 1)
 
-        // A measurement taken before the sync is of old code: the «fresh» gate fails afterwards.
+        // A measurement taken before the sync is of old code: the “fresh” gate fails afterwards.
         let oldHead = GitInspector.headCommit(repoPath: w.worktree)!
         try w.db.saveMeasurement(projectId: w.project.id, itemId: w.item.id, run: RoundGateTests.run("after", "base-suite-v1", oldHead, ["A": [.pass]]))
 

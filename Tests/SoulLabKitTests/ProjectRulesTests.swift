@@ -20,7 +20,7 @@ struct ProjectRulesTests {
     func genericBrief() throws {
         for kind in ItemKind.allCases {
             let text = try Self.brief(evolution: false, kind: kind)
-            for word in Self.soulOnly { #expect(!text.contains(word), "«\(word)» in a noteOS brief (\(kind))") }
+            for word in Self.soulOnly { #expect(!text.contains(word), "“\(word)” in a noteOS brief (\(kind))") }
             #expect(text.contains("# My Lab — Brief cho vai: IMPLEMENT"))
             #expect(text.contains("Không đọc hay sửa `.env`") && text.contains("không `git push`") && text.contains("dịch vụ dùng chung"))
         }
@@ -30,7 +30,7 @@ struct ProjectRulesTests {
     func soulBrief() throws {
         let text = try Self.brief(evolution: true)
         for word in ["N1", "Q29", "KeywordRegexRatchetTest", "PromptComposer.php"] { #expect(text.contains(word)) }
-        #expect(try Self.brief(evolution: true, kind: .eval).contains("Ngoại lệ cho mục loại «Đánh giá»"))
+        #expect(try Self.brief(evolution: true, kind: .eval).contains("Ngoại lệ cho mục loại “Đánh giá”"))
     }
 
     @Test("Forbidden paths: SoulCore's list for SoulCore; elsewhere only secret env files, in any folder")

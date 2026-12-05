@@ -173,10 +173,10 @@ public enum GateEvaluator {
         var problems: [String] = []
         for cmp in c.comparisons {
             if let a = cmp.after, let head = c.worktreeHead, !sameCommit(a.commit, head) {
-                problems.append("`\(cmp.suite)` đo «sau» ở \(a.commit), worktree nay ở \(head)")
+                problems.append("`\(cmp.suite)` đo “sau” ở \(a.commit), worktree nay ở \(head)")
             }
             if let b = cmp.before, let base = c.item.baseCommit, !sameCommit(b.commit, base) {
-                problems.append("`\(cmp.suite)` đo «trước» ở \(b.commit), mục rẽ nhánh từ \(base)")
+                problems.append("`\(cmp.suite)` đo “trước” ở \(b.commit), mục rẽ nhánh từ \(base)")
             }
         }
         if c.comparisons.isEmpty { return GateCheck(id: "fresh", title: title, status: .pending, detail: "Chưa đo bộ nào.") }

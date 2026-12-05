@@ -91,7 +91,7 @@ public struct MySQLClientConfig: Equatable, Sendable {
 
     public static func load(url: URL) throws -> MySQLClientConfig {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-            throw SoulDBError("Chưa có tài khoản chỉ đọc (\(url.path)). Mở Cài đặt → «Tạo tài khoản chỉ đọc».")
+            throw SoulDBError("Chưa có tài khoản chỉ đọc (\(url.path)). Mở Cài đặt → “Tạo tài khoản chỉ đọc”.")
         }
         return parse(text)
     }

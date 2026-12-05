@@ -26,12 +26,12 @@ struct AnswerCompareView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                LiquidSearchField(placeholder: "Tìm câu sếp nhắn (vd: «đang làm gì»), mã ca hoặc khả năng…", text: $query)
+                LiquidSearchField(placeholder: "Tìm câu sếp nhắn (vd: “đang làm gì”), mã ca hoặc khả năng…", text: $query)
                 Toggle("Mỗi mốc cấp một bản", isOn: $onePerLevel)
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.system(size: 12))
-                    .help("Bật: mỗi mốc «Cấp N · P%» giữ câu trả lời mới nhất, cộng các cặp Trước/Sau sửa của lab. Tắt: mọi lần đo, mới nhất trước.")
+                    .help("Bật: mỗi mốc “Cấp N · P%” giữ câu trả lời mới nhất, cộng các cặp Trước/Sau sửa của lab. Tắt: mọi lần đo, mới nhất trước.")
                 Button {
                     store.loadAnswerHistory(force: true)
                 } label: {

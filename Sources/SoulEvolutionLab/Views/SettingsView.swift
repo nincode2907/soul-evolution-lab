@@ -120,7 +120,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("GIÁ MODEL ĐỂ TÍNH CHI PHÍ VÒNG")
                         .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                    Text("Lab không đặt trần token hay lượt gọi. Chi phí mỗi vòng = số token × giá model, giá lấy từ codex-server/data/models.json (tự chép lại mỗi khi file đó mới hơn). Muốn dừng thì bấm «Tạm dừng vòng» trên thanh chi phí khi vòng đang chạy.")
+                    Text("Lab không đặt trần token hay lượt gọi. Chi phí mỗi vòng = số token × giá model, giá lấy từ codex-server/data/models.json (tự chép lại mỗi khi file đó mới hơn). Muốn dừng thì bấm “Tạm dừng vòng” trên thanh chi phí khi vòng đang chạy.")
                         .font(.system(size: 12.5))
                         .foregroundColor(LiquidPalette.textSecondary(scheme))
                     HStack(spacing: 10) {

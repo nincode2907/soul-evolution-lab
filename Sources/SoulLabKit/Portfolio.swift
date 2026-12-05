@@ -225,7 +225,7 @@ public enum TodayAdvisor {
                 add("idle", .tidy, "\(e.name): im \(days) ngày nhưng vẫn đang chạy", "Cho ngủ đông (tắt service) để nhẹ máy; dữ liệu giữ nguyên.")
             }
             if e.labProjectId == nil, e.stage == .building {
-                add("untracked", .info, "\(e.name): đang phát triển nhưng lab chưa theo dõi", "Bấm «Theo dõi» để có sức khỏe, hồ sơ và Lab cải tiến.")
+                add("untracked", .info, "\(e.name): đang phát triển nhưng lab chưa theo dõi", "Bấm “Theo dõi” để có sức khỏe, hồ sơ và Lab cải tiến.")
             }
         }
         return out.sorted { ($0.level.rawValue, $0.title) < ($1.level.rawValue, $1.title) }

@@ -133,7 +133,7 @@ public enum ProjectBirth {
                     }
 
                 case .docker:
-                    guard let port = hubEntry()?.webPort else { throw BirthError.failed("Chưa có cổng từ Dev Hub (bước «Xin khối cổng» phải xong trước).") }
+                    guard let port = hubEntry()?.webPort else { throw BirthError.failed("Chưa có cổng từ Dev Hub (bước “Xin khối cổng” phải xong trước).") }
                     try write("compose.yaml", composeTemplate(slug: spec.slug, port: port))
                     try write(".env.example", "# Cổng web trên máy (khối cổng của project trong Dev Hub).\nAPP_PORT=\(port)\n")
                     steps[i].message = "compose.yaml, .env.example (cổng \(port))"

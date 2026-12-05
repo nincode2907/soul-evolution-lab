@@ -305,6 +305,64 @@ struct TweakTests {
         ImageDiff.write(px, width: width, height: height, to: path)
     }
 
+    @Test func planIsReadFromTheModelsAnswer() {
+        let answer = #"""
+        Đây là checklist:
+        {"approach":"Thêm nút ở panel Git.","items":[{"text":"Thêm state `checkPush`","file":"Sources/SoulEvolutionLab/Views/ProjectViews.swift"},{"text":"  ","file":"x"},{"text":"Gọi git remote","file":""},{"text":"Viết test"}],"risks":["Có thể chậm khi mạng yếu"," "]}
+        """#
+        let p = TweakPlan.parse(answer)
+        #expect(p?.items.count == 3)
+        #expect(p?.items.first?.file == "Sources/SoulEvolutionLab/Views/ProjectViews.swift")
+        #expect(p?.items[1].file == nil)
+        #expect(p?.items.allSatisfy(\.enabled) == true)
+        #expect(p?.risks == ["Có thể chậm khi mạng yếu"])
+        #expect(p?.approved == false)
+        #expect(TweakPlan.parse(#"{"approach":"x","items":[]}"#) == nil)
+        #expect(TweakPlan.parse("không có json") == nil)
+        var plan = p!
+        plan.items[0].enabled = false
+        #expect(plan.enabledItems.count == 2)
+        #expect(plan.skippedItems.map(\.text) == ["Thêm state `checkPush`"])
+    }
+
+    @Test func planBriefAsksForAChecklistAndCodeBriefCarriesTheApprovedOne() {
+        let inputs = TweakContext.Inputs(repoPath: "/nonexistent", rules: [], history: [])
+        var req = TweakRequest(id: 7, kind: .change, lane: .quick, laneReason: "", items: [TweakItem(anchor: nil, text: "đổi nền")], projectId: "p")
+        let planning = TweakContext.quickBrief(req, inputs, mode: .plan)
+        #expect(planning.contains("chỉ lập checklist, CHƯA sửa file nào"))
+        #expect(planning.contains("## Cờ bật/tắt"))   // the flag rule is still part of the context
+        req.planNotes = ["thêm test"]
+        #expect(TweakContext.quickBrief(req, inputs, mode: .plan).contains("thêm test"))
+
+        // Before approval the code brief has no checklist; after it, only the ticked jobs, and a report per job.
+        req.plan = TweakPlan(approach: "a", items: [PlanItem(id: "1", text: "việc một", file: "A.swift"), PlanItem(id: "2", text: "việc hai", enabled: false)])
+        #expect(!TweakContext.quickBrief(req, inputs).contains("Checklist sếp đã duyệt"))
+        req.plan?.approved = true
+        let coding = TweakContext.quickBrief(req, inputs)
+        #expect(coding.contains("Checklist sếp đã duyệt"))
+        #expect(coding.contains("1. việc một (`A.swift`)"))
+        #expect(coding.contains("KHÔNG làm:\n- việc hai"))
+        #expect(coding.contains("từng việc của checklist đã làm hay chưa"))
+    }
+
+    @Test func planStatesAreOpenAndOneOfThemIsActive() {
+        #expect(TweakState.planning.isActive)
+        #expect(!TweakState.awaitingPlan.isActive)
+        #expect(!TweakState.awaitingPlan.isFinished && !TweakState.planning.isFinished)
+        #expect(TweakState.awaitingPlan.label == "Chờ sếp duyệt checklist")
+    }
+
+    @Test func requestsWrittenBeforeThePlanStillLoad() throws {
+        // A request saved by an older build has no `plan`, `planNotes` or `versionTag`.
+        let req = TweakRequest(id: 3, kind: .change, lane: .quick, laneReason: "", items: [], projectId: "p")
+        let data = try JSONEncoder().encode(req)
+        var obj = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        for k in ["plan", "planNotes", "versionTag", "askChecklist", "versionBump", "versionMode"] { obj.removeValue(forKey: k) }
+        let old = try JSONSerialization.data(withJSONObject: obj)
+        let back = try JSONDecoder().decode(TweakRequest.self, from: old)
+        #expect(back.plan == nil && back.planNotes == nil && back.versionTag == nil && back.askChecklist == nil && back.versionBump == nil)
+    }
+
     @Test func finishedStatesAreTheOnesWithNothingLeftToDecide() {
         let done: [TweakState] = [.applied, .rejected, .rolledBack, .ticketed]
         for s in done { #expect(s.isFinished) }
@@ -325,7 +383,7 @@ struct TweakTests {
         #expect(same?.box == nil && same?.changedRatio == 0)
         let c = dir.appendingPathComponent("c.png").path
         Self.png(c, width: 20, height: 30) { _, _ in (0, 0, 0) }
-        // A region that changed size: the shared part is compared, the rest of «after» counts as changed.
+        // A region that changed size: the shared part is compared, the rest of “after” counts as changed.
         let grown = dir.appendingPathComponent("g.png").path
         Self.png(grown, width: 40, height: 40) { _, _ in (240, 240, 240) }
         let g = ImageDiff.compare(before: a, after: grown, output: out)
@@ -406,7 +464,7 @@ struct TweakTests {
 
         try "new\nchanged\n".write(toFile: ws.path + "/Sources/App/New.swift", atomically: true, encoding: .utf8)
         #expect(TweakRunner.commitAll(ws, message: "Sửa My Lab #9"))
-        // «Áp dụng» puts the change on the files without a commit; «Quay lại» takes it off.
+        // “Áp dụng” puts the change on the files without a commit; “Quay lại” takes it off.
         let head = TweakRunner.headCommit(repo: repo)
         let patched = TweakRunner.applyPatch(repo: repo, base: base3, branch: b3, patchFile: root.appendingPathComponent("t9.patch"))
         #expect(patched.ok)
@@ -422,7 +480,7 @@ struct TweakTests {
         #expect(TweakRunner.applyPatch(repo: repo, base: base3, branch: b3, patchFile: root.appendingPathComponent("t9b.patch")).ok == false)
         #expect(try String(contentsOfFile: repo + "/Sources/App/New.swift", encoding: .utf8) == "other\n")
 
-        // «Sửa My Lab»'s workspace is not listed as a worktree of the project.
+        // “Sửa My Lab”'s workspace is not listed as a worktree of the project.
         let porcelain = "worktree \(repo)\nHEAD abc\nbranch refs/heads/main\n\nworktree \(ws.path)\nHEAD def\nbranch refs/heads/tweak/t9\n"
         #expect(GitInspector.parseWorktrees(porcelain, mainRepoPath: repo).map(\.path) == [repo])
     }

@@ -93,7 +93,7 @@ struct ContentView: View {
             Button("Cho phép & chạy tiếp") { store.approvePendingPolicy() }
             Button("Không", role: .cancel) { store.pendingApproval = nil }
         } message: { a in
-            Text("Dự án \(a.projectId) đang ở chế độ «Hỏi trước lần đầu». Bước này sẽ gửi mã nguồn tới \(a.provider.displayName) · \(a.modelLabel). Cho phép một lần thì những lần sau với đúng model này không hỏi lại.")
+            Text("Dự án \(a.projectId) đang ở chế độ “Hỏi trước lần đầu”. Bước này sẽ gửi mã nguồn tới \(a.provider.displayName) · \(a.modelLabel). Cho phép một lần thì những lần sau với đúng model này không hỏi lại.")
         }
         .sheet(isPresented: $showRegisterProject) {
             RegisterProjectSheet()
@@ -200,7 +200,7 @@ struct ContentView: View {
             .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: store.isStopped ? LiquidPalette.accentAmber : LiquidPalette.accentCoral))
             .help(store.isStopped
                   ? "Lab đang khoá: không lệnh AI hay lượt đo nào chạy được. Bấm để mở khoá."
-                  : "Dừng khẩn cấp: giết ngay mọi lệnh AI và lượt đo đang chạy, rồi KHOÁ lab (tạo ~/.soul-lab/STOP) cho tới khi bấm «Gỡ STOP». Chỉ muốn dừng vòng đang chạy thì dùng «Tạm dừng vòng».")
+                  : "Dừng khẩn cấp: giết ngay mọi lệnh AI và lượt đo đang chạy, rồi KHOÁ lab (tạo ~/.soul-lab/STOP) cho tới khi bấm “Gỡ STOP”. Chỉ muốn dừng vòng đang chạy thì dùng “Tạm dừng vòng”.")
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
@@ -383,7 +383,7 @@ struct ContentView: View {
                 Spacer()
                 if let t = store.runningTicket {
                     LiquidPill(text: "#\(t.id) · \(store.ticketCost(itemId: t.id).usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber, filled: true)
-                        .help("Chi phí của ticket «\(t.title)» (cập nhật liên tục). Mỗi ticket tính riêng.")
+                        .help("Chi phí của ticket “\(t.title)” (cập nhật liên tục). Mỗi ticket tính riêng.")
                 }
                 Button {
                     store.pauseRound()

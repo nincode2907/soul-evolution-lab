@@ -86,9 +86,9 @@ public enum MeasurementError: Error, LocalizedError {
         case .noPermit: return "Không có xác nhận của sếp cho đúng kế hoạch đo này. Lab không chạy lượt đo nào khi chưa có xác nhận."
         case .unknownSuite(let s): return "Không tìm thấy bộ đo `\(s)` trong eval/ của dự án."
         case .badTasks(let m): return "Mã ca không có trong bộ: \(m)"
-        case .noWorktree: return "Mục chưa có worktree để đo «sau»."
+        case .noWorktree: return "Mục chưa có worktree để đo “sau”."
         case .stopped: return "Lab đang ở trạng thái DỪNG (tệp STOP)."
-        case .ownerActivityUnknown(let m): return "Không đọc được lượt chat gần nhất của sếp (\(m)). Chưa đo; hoặc cấu hình tài khoản chỉ đọc, hoặc xác nhận «sếp không chat lúc này» khi bấm đo."
+        case .ownerActivityUnknown(let m): return "Không đọc được lượt chat gần nhất của sếp (\(m)). Chưa đo; hoặc cấu hình tài khoản chỉ đọc, hoặc xác nhận “sếp không chat lúc này” khi bấm đo."
         case .waitTimedOut(let m): return "Chờ quá lâu: \(m)"
         case .chunkFailed(let m): return m
         case .codeMoved(let m): return "Mã đang đo đã đổi giữa chừng (\(m)); số đo không lưu."

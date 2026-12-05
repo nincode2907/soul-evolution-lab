@@ -192,8 +192,8 @@ public enum DevHubError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .alreadyRegistered(let id): return "Dev Hub đã có project «\(id)»: dùng lại khối cổng đã cấp, không cấp khối khác."
-        case .blockTaken(let name): return "Khối cổng này đã thuộc về «\(name)» trong Dev Hub."
+        case .alreadyRegistered(let id): return "Dev Hub đã có project “\(id)”: dùng lại khối cổng đã cấp, không cấp khối khác."
+        case .blockTaken(let name): return "Khối cổng này đã thuộc về “\(name)” trong Dev Hub."
         case .changedOnDisk: return "projects.yml của Dev Hub vừa đổi trên đĩa: đọc lại rồi thử lại."
         case .notAppendable: return "Không thêm được vào projects.yml (danh sách projects không nằm cuối tệp). Thêm tay rồi bấm chạy tiếp."
         }

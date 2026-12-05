@@ -76,6 +76,8 @@ public enum TweakKind: String, Codable, Sendable {
 
 public enum TweakState: String, Codable, Sendable {
     case queued, working, checking, ready, applying, applied, rejected, failed, rolledBack, ticketed
+    /// The AI is writing the checklist of what it will code, and the owner has not approved it yet.
+    case planning, awaitingPlan
     public var label: String {
         switch self {
         case .queued: return "Đang chờ"
@@ -88,12 +90,61 @@ public enum TweakState: String, Codable, Sendable {
         case .failed: return "Hỏng"
         case .rolledBack: return "Đã quay lại"
         case .ticketed: return "Đã chuyển thành ticket"
+        case .planning: return "AI đang lập checklist"
+        case .awaitingPlan: return "Chờ sếp duyệt checklist"
         }
     }
-    public var isActive: Bool { [.queued, .working, .checking, .applying].contains(self) }
+    public var isActive: Bool { [.queued, .planning, .working, .checking, .applying].contains(self) }
     /// Nothing left for the owner to decide: applied (ok), dropped, rolled back or turned into a ticket.
     /// «Hỏng» is not here: it waits for «Thử lại» or «Bỏ».
     public var isFinished: Bool { [.applied, .rejected, .rolledBack, .ticketed].contains(self) }
+}
+
+/// One job on the checklist the AI proposes before it codes. The owner ticks, edits, adds and removes; only ticked jobs are done.
+public struct PlanItem: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var text: String
+    /// The file the job touches (repo-relative), when the AI named one.
+    public var file: String?
+    public var enabled: Bool
+    public var fromOwner: Bool
+    public init(id: String = UUID().uuidString, text: String, file: String? = nil, enabled: Bool = true, fromOwner: Bool = false) {
+        self.id = id; self.text = text; self.file = file; self.enabled = enabled; self.fromOwner = fromOwner
+    }
+}
+
+/// What the AI will code, written first and approved by the owner before any file is touched.
+public struct TweakPlan: Codable, Equatable, Sendable {
+    public var approach: String
+    public var items: [PlanItem]
+    public var risks: [String]
+    public var approved: Bool
+
+    public init(approach: String = "", items: [PlanItem] = [], risks: [String] = [], approved: Bool = false) {
+        self.approach = approach; self.items = items; self.risks = risks; self.approved = approved
+    }
+
+    /// The jobs to do: ticked and not empty.
+    public var enabledItems: [PlanItem] { items.filter { $0.enabled && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty } }
+    public var skippedItems: [PlanItem] { items.filter { !$0.enabled && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty } }
+
+    /// `{"approach":…,"items":[{"text":…,"file":…}],"risks":[…]}` from the model's answer. Nil without a single job.
+    public static func parse(_ text: String) -> TweakPlan? {
+        guard let s = text.firstIndex(of: "{"), let e = text.lastIndex(of: "}"), s < e,
+              let data = String(text[s...e]).data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let raw = obj["items"] as? [[String: Any]] else { return nil }
+        var items: [PlanItem] = []
+        for (n, r) in raw.enumerated() {
+            let t = (r["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !t.isEmpty, items.count < 12 else { continue }
+            let f = (r["file"] as? String)?.trimmingCharacters(in: .whitespaces)
+            items.append(PlanItem(id: "p\(n + 1)", text: t, file: (f?.isEmpty ?? true) ? nil : f))
+        }
+        guard !items.isEmpty else { return nil }
+        return TweakPlan(approach: (obj["approach"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines), items: items,
+                         risks: (obj["risks"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+    }
 }
 
 /// One thing the owner asked, on one region (or none: a bug, a general wish).
@@ -158,6 +209,15 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
     public var mergeCommit: String = ""
     /// The tag the owner's «Chốt» put on the commit (optional: older files do not have it).
     public var versionTag: String?
+    /// The checklist the AI proposed before coding (optional: older files do not have it), and what the owner told it when he asked for another.
+    public var plan: TweakPlan?
+    /// The owner ticked “Duyệt checklist trước khi code” in the composer for this request (nil: older requests, the lab default applies).
+    public var askChecklist: Bool?
+    /// What the owner chose for the version when he confirmed «Áp dụng» (`ProjectVersion.Bump` / `WriteMode` raw values). On a patch (uncommitted
+    /// code) it is carried to «Chốt», where the commit exists; on a merge it was written at once.
+    public var versionBump: String?
+    public var versionMode: String?
+    public var planNotes: [String]?
     public var changedFiles: [String] = []
     public var outOfScopeFiles: [String] = []
     public var protectedFiles: [String] = []

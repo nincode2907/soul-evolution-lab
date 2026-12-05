@@ -199,7 +199,7 @@ public enum ReleaseRunner {
                                    previousTag: tag, failedStep: "", note: "")
         guard isReleaseTag(tag) else {
             record.failedStep = "Kiểm trước khi quay lại"
-            record.note = "«\(tag)» không phải tag phát hành do lab đặt."
+            record.note = "“\(tag)” không phải tag phát hành do lab đặt."
             return record
         }
         let blocked = blockers(repoPath: repo)

@@ -114,7 +114,7 @@ struct TweakCenterView: View {
                     Spacer()
                     if compact, r.flagged, r.state == .applied {
                         Image(systemName: "flag.fill").font(.system(size: 9)).foregroundColor(LiquidPalette.accentBlue)
-                            .help("Còn cờ \(r.flagId): bật/tắt hoặc «Giữ hẳn» trong yêu cầu này.")
+                            .help("Còn cờ \(r.flagId): bật/tắt hoặc “Giữ hẳn” trong yêu cầu này.")
                     }
                     Text(r.lane.label).font(.system(size: 10)).foregroundColor(LiquidPalette.textMuted(scheme))
                 }
@@ -171,7 +171,7 @@ struct TweakStatePill: View {
     var body: some View {
         let color: Color = {
             switch state {
-            case .ready: return LiquidPalette.accentAmber
+            case .ready, .awaitingPlan: return LiquidPalette.accentAmber
             case .applied, .ticketed: return LiquidPalette.accentEmerald
             case .failed: return LiquidPalette.accentCoral
             case .rejected, .rolledBack: return .gray
@@ -196,7 +196,13 @@ struct TweakDetailView: View {
     @State private var feedback = ""
     @State private var reason = ""
     @State private var asRule = true
-    @State private var mode: Int? = nil   // 1 = chỉnh lại, 2 = bỏ
+    @State private var mode: Int? = nil   // 1 = chỉnh lại, 2 = bỏ, 3 = xác nhận áp dụng
+    @State private var replanning = false
+    @State private var applyBump: ProjectVersion.Bump = .patch
+    @State private var applyMode: ProjectVersion.WriteMode = .tag
+    @State private var applyVersion: ProjectVersion?
+    @State private var applyVersionLoaded = false
+    @State private var planNote = ""
     @State private var diffFiles: [PatchFile]?
     @State private var diffFile: String?
 
@@ -206,7 +212,9 @@ struct TweakDetailView: View {
                 header
                 if !req.steps.isEmpty { steps }
                 // Once applied, what is left to do (settle with a commit, switch the flag, go back) comes first, not after the pictures.
-                if req.state == .applied { actions }
+                // The same for a checklist waiting to be approved: it is the one thing to do.
+                if req.state == .applied || req.state == .awaitingPlan { actions }
+                if let plan = req.plan, plan.approved { approvedChecklist(plan) }
                 if req.state.isActive {
                     AutoScrollLog(text: center.logText(req.id), placeholder: "(Đang chờ AI bắt đầu…)", height: 170,
                                   running: req.state.isActive, since: req.startedAt)
@@ -231,7 +239,7 @@ struct TweakDetailView: View {
                         PatchDiffView(files: files, selection: $diffFile, minHeight: 300, listWidth: 220)
                     }
                 }
-                if req.state != .applied { actions }
+                if req.state != .applied, req.state != .awaitingPlan { actions }
             }
             .padding(18)
         }
@@ -375,7 +383,7 @@ struct TweakDetailView: View {
                         }
                     }
                 }
-                Text("Ô «Kết quả lệnh» và «Con số» tự chạy lệnh trong repo mỗi lần mở màn: đọc kỹ lệnh trước khi áp dụng.")
+                Text("Ô “Kết quả lệnh” và “Con số” tự chạy lệnh trong repo mỗi lần mở màn: đọc kỹ lệnh trước khi áp dụng.")
                     .font(.system(size: 11)).foregroundColor(LiquidPalette.accentAmber)
             }
         }
@@ -403,9 +411,28 @@ struct TweakDetailView: View {
                             Text("Đồng ý sửa cả file ngoài vùng đã chọn: \(req.outOfScopeFiles.joined(separator: ", "))").font(.system(size: 12))
                         }
                     }
+                    if let failed = req.steps.first(where: { $0.id == "apply" && $0.status == .failed }), req.state == .ready {
+                        // «Áp dụng» refused (the lab's code moved on and the same lines changed): say so here, next to the button.
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Lần áp dụng trước không được", systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12.5, weight: .bold)).foregroundColor(LiquidPalette.accentCoral)
+                            Text(failed.detail).font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            HStack(spacing: 8) {
+                                Button { center.retry(req.id, keepPlan: true) } label: { Label("Làm lại trên mã mới", systemImage: "arrow.clockwise") }
+                                    .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
+                                    .help(req.plan != nil ? "AI code lại đúng checklist đã duyệt, trên mã hiện tại của repo lab, rồi build và chụp lại." : "AI sửa lại trên mã hiện tại của repo lab, rồi build và chụp lại.")
+                                Spacer()
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(LiquidPalette.accentCoral.opacity(0.08)))
+                    }
                     HStack(spacing: 8) {
                         Button {
-                            center.apply(req.id)
+                            // Code asks first (what will happen, which version); a panel config has nothing to confirm.
+                            if req.lane == .config { center.apply(req.id) } else { mode = 3 }
                         } label: { Label(req.lane == .config ? "Áp dụng" : "Áp dụng và mở lại app", systemImage: "checkmark") }
                             .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
                             .disabled(req.blockedByProtected || (req.needsScopeConfirmation && !center.scopeConfirmed.contains(req.id)))
@@ -427,7 +454,9 @@ struct TweakDetailView: View {
                             Button("Chuyển thành ticket") { center.convertToTicket(req.id) }.buttonStyle(LiquidGlassButtonStyle())
                         }
                     }
-                    if mode == 1 {
+                    if mode == 3 {
+                        applyConfirm
+                    } else if mode == 1 {
                         OwnerNoteBox(title: "SẾP DẶN CHỈNH LẠI", placeholder: "Ví dụ: nhỏ hơn chút, giữ màu cũ", text: $feedback)
                         HStack {
                             Toggle("Ghi thành luật cho lần sau", isOn: $asRule).font(.system(size: 12))
@@ -446,6 +475,8 @@ struct TweakDetailView: View {
                         }
                     }
                 }
+            case .awaitingPlan:
+                planEditor
             case .applied:
                 VStack(alignment: .leading, spacing: 10) {
                 commitBlock
@@ -490,6 +521,160 @@ struct TweakDetailView: View {
                 }
             default:
                 EmptyView()
+            }
+        }
+    }
+
+    // MARK: Confirm «Áp dụng»
+
+    /// What «Áp dụng» will do, and the version to go with it. Small tweaks are nearly always patches, so patch is the default.
+    private var applyConfirm: some View {
+        let patchMode = !center.appliesAsMerge(req)
+        return section("XÁC NHẬN ÁP DỤNG") {
+            Text(patchMode
+                 ? "Mã đang chạy còn thay đổi chưa commit, nên thay đổi này sẽ được vá thẳng vào file (chưa có commit), rồi build và mở lại app. Bấm “Chốt” sau đó để commit."
+                 : "Gộp nhánh vào \(req.branch.isEmpty ? "repo" : "main") (tạo commit), build rồi mở lại app.")
+                .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).fixedSize(horizontal: false, vertical: true)
+            if let v = applyVersion {
+                VersionBumpRow(version: v, bump: $applyBump, aiBump: .patch,
+                               reason: "chỉnh nhỏ của My Lab thường là patch.", adviceLabel: "Gợi ý", mode: $applyMode,
+                               effect: v.writing(as: applyMode).effect(of: applyBump, subject: req.title, which: patchMode ? "commit khi Chốt" : "commit gộp"))
+                if patchMode, applyBump != .none {
+                    Label("Chưa có commit để gắn: phiên bản được ghi khi sếp Chốt (đã nhớ lựa chọn này).", systemImage: "info.circle")
+                        .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+            } else if applyVersionLoaded {
+                Text("Repo chưa có phiên bản nào (tag, file hay tiêu đề commit dạng v1.0): bỏ qua bước này.")
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+            } else {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Đang đọc phiên bản…").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)) }
+            }
+            HStack(spacing: 8) {
+                Button {
+                    center.apply(req.id, bump: applyVersion == nil ? .none : applyBump, mode: applyMode)
+                    mode = nil
+                } label: {
+                    Label(applyBump != .none && applyVersion != nil
+                          ? "Áp dụng và nâng lên \(applyVersion?.nextText(applyBump) ?? "")" : "Áp dụng", systemImage: "checkmark")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
+                .disabled(req.blockedByProtected || (req.needsScopeConfirmation && !center.scopeConfirmed.contains(req.id)) || !applyVersionLoaded)
+                Button("Huỷ") { mode = nil }.buttonStyle(LiquidGlassButtonStyle())
+                Spacer()
+            }
+        }
+        .task {
+            guard !applyVersionLoaded else { return }
+            applyVersion = await center.detectVersion()
+            applyVersionLoaded = true
+        }
+    }
+
+    // MARK: Checklist before coding
+
+    private var planBinding: Binding<TweakPlan> {
+        Binding(get: { req.plan ?? TweakPlan() }, set: { center.updatePlan(req.id, $0) })
+    }
+
+    private func fileChip(_ file: String) -> some View {
+        let scope = TweakContext.scope(changed: [file], request: req)
+        let protected = !scope.protected.isEmpty
+        let outside = !scope.outOfScope.isEmpty
+        let color: Color = protected ? LiquidPalette.accentCoral : (outside ? LiquidPalette.accentAmber : LiquidPalette.textMuted(scheme))
+        let note = protected ? " · phần được bảo vệ" : (outside ? " · ngoài vùng đã chọn" : "")
+        return Text((file as NSString).lastPathComponent + note)
+            .font(.system(size: 10.5, weight: .medium, design: .monospaced)).foregroundColor(color)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(Capsule().fill(color.opacity(0.13)))
+            .help(protected ? "File này thuộc phần được bảo vệ: không áp dụng nhanh được, phải chuyển thành ticket."
+                  : (outside ? "File này ngoài vùng sếp chọn: sếp sẽ phải đồng ý riêng khi duyệt kết quả." : file))
+    }
+
+    private var planEditor: some View {
+        let plan = planBinding
+        let ticked = plan.wrappedValue.enabledItems.count
+        return section("CHECKLIST CẦN CODE · AI ĐỀ XUẤT · sếp duyệt rồi AI mới code") {
+            if !plan.wrappedValue.approach.isEmpty {
+                Text(LogLines.markdown(plan.wrappedValue.approach)).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(plan.items) { $item in
+                    HStack(alignment: .top, spacing: 8) {
+                        Toggle("", isOn: $item.enabled).toggleStyle(.checkbox).labelsHidden().padding(.top, 2)
+                            .help("Bỏ tick thì AI không làm việc này.")
+                        VStack(alignment: .leading, spacing: 3) {
+                            TextField("Việc cần code", text: $item.text, axis: .vertical)
+                                .textFieldStyle(.plain).lineLimit(1...4)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(item.enabled ? LiquidPalette.textPrimary(scheme) : LiquidPalette.textMuted(scheme))
+                                .strikethrough(!item.enabled)
+                            HStack(spacing: 6) {
+                                if let f = item.file { fileChip(f) }
+                                if item.fromOwner { Text("sếp thêm").font(.system(size: 10.5)).foregroundColor(LiquidPalette.accentBlue) }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                        Button {
+                            var p = plan.wrappedValue
+                            p.items.removeAll { $0.id == item.id }
+                            plan.wrappedValue = p
+                        } label: { Image(systemName: "trash").font(.system(size: 11)) }
+                            .buttonStyle(.plain).foregroundColor(LiquidPalette.textMuted(scheme)).pointerCursor()
+                            .help("Xoá việc này khỏi checklist")
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(scheme == .dark ? Color.white.opacity(0.04) : Color.black.opacity(0.03)))
+                }
+                Button {
+                    var p = plan.wrappedValue
+                    p.items.append(PlanItem(text: "", fromOwner: true))
+                    plan.wrappedValue = p
+                } label: { Label("Thêm việc", systemImage: "plus") }
+                    .buttonStyle(LiquidGlassButtonStyle())
+            }
+            ForEach(plan.wrappedValue.risks, id: \.self) { r in
+                Label { Text(LogLines.markdown(r)) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                Button { center.approvePlan(req.id) } label: {
+                    Label(ticked == 0 ? "Chưa tick việc nào" : "Duyệt và làm \(ticked) việc", systemImage: "checkmark")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
+                .disabled(ticked == 0)
+                .help("AI sẽ code đúng các việc đã tick, không làm thêm.")
+                Button { replanning.toggle() } label: { Label("Viết lại checklist", systemImage: "arrow.triangle.2.circlepath") }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                Button { center.reject(req.id, reason: "", asRule: false) } label: { Label("Bỏ yêu cầu", systemImage: "xmark") }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                Spacer()
+            }
+            if replanning {
+                OwnerNoteBox(title: "SẾP DẶN KHI VIẾT LẠI CHECKLIST", placeholder: "Ví dụ: đừng đụng LabStore, thêm việc viết test", text: $planNote)
+                HStack {
+                    Spacer()
+                    Button("Gửi") { center.replanChecklist(req.id, note: planNote); planNote = ""; replanning = false }
+                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                }
+            }
+        }
+    }
+
+    /// What the owner approved, kept in sight while and after the AI codes it.
+    private func approvedChecklist(_ plan: TweakPlan) -> some View {
+        section("CHECKLIST ĐÃ DUYỆT (\(plan.enabledItems.count) việc)") {
+            ForEach(plan.items.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }) { item in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: item.enabled ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 12)).foregroundColor(item.enabled ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
+                    Text(LogLines.markdown(item.text)).font(.system(size: 12.5))
+                        .foregroundColor(item.enabled ? LiquidPalette.textPrimary(scheme) : LiquidPalette.textMuted(scheme))
+                        .strikethrough(!item.enabled)
+                    if let f = item.file { fileChip(f) }
+                }
             }
         }
     }
@@ -539,13 +724,14 @@ struct TweakDetailView: View {
                     }
                 }
                 if !draft.overlap.isEmpty {
-                    Label("\(draft.overlap.count) file còn thay đổi khác chưa commit; commit sẽ lấy cả phần đó. Muốn tách riêng thì commit trong «Git của project».",
+                    Label("\(draft.overlap.count) file còn thay đổi khác chưa commit; commit sẽ lấy cả phần đó. Muốn tách riêng thì commit trong “Git của project”.",
                           systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber).fixedSize(horizontal: false, vertical: true)
                 }
                 if let v = draft.version {
                     VersionBumpRow(version: v, bump: draftBinding(\.bump, fallback: .none), aiBump: draft.aiBump, reason: draft.reason,
-                                   effect: v.effect(of: draft.bump, subject: draft.subject, which: "commit này"))
+                                   mode: draftBinding(\.mode, fallback: .tag),
+                                   effect: v.writing(as: draft.mode).effect(of: draft.bump, subject: draft.subject, which: "commit này"))
                 }
                 HStack(spacing: 8) {
                     Button { center.confirmCommit(req.id) } label: {

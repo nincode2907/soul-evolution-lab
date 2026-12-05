@@ -208,7 +208,7 @@ public enum TweakContext {
         let heavy = ["logic", "dữ liệu", "database", " db", "luồng", "pipeline", "migrate", "tự động chạy", "quy trình", "thuật toán",
                      "thêm màn", "màn mới", "trang mới", "kiến trúc"]
         if let word = heavy.first(where: { text.contains($0) }) {
-            return (.full, "Yêu cầu chạm tới «\(word.trimmingCharacters(in: .whitespaces))»: cần kế hoạch và review.")
+            return (.full, "Yêu cầu chạm tới “\(word.trimmingCharacters(in: .whitespaces))”: cần kế hoạch và review.")
         }
         if kind == .bug {
             return (.quick, "Sửa lỗi: viết test tái hiện (nếu lỗi ở phần lõi) rồi sửa, lab build và kiểm.")
@@ -252,8 +252,15 @@ public enum TweakContext {
         (try? String(contentsOfFile: (repo as NSString).appendingPathComponent(rel), encoding: .utf8)) ?? ""
     }
 
+    public enum BriefMode: Sendable {
+        /// Write the checklist of what to code; touch nothing.
+        case plan
+        /// Do the job (with the owner's approved checklist when there is one).
+        case code
+    }
+
     /// The brief of a quick change or a bug fix.
-    public static func quickBrief(_ request: TweakRequest, _ inputs: Inputs) -> String {
+    public static func quickBrief(_ request: TweakRequest, _ inputs: Inputs, mode: BriefMode = .code) -> String {
         let repo = inputs.repoPath
         var s = """
         # My Lab — \(request.kind == .bug ? "Sửa lỗi" : "Sửa nhanh") #\(request.id)
@@ -293,7 +300,7 @@ public enum TweakContext {
             s += "## Sếp yêu cầu\n"
             for (n, item) in items.enumerated() {
                 if let a = item.anchor {
-                    s += "\(n + 1). Vùng «\(a.title)» (`\(a.id)`, \(a.repoRelativePath) dòng \(a.line)): \(item.text)\n"
+                    s += "\(n + 1). Vùng “\(a.title)” (`\(a.id)`, \(a.repoRelativePath) dòng \(a.line)): \(item.text)\n"
                 } else {
                     s += "\(n + 1). \(item.text)\n"
                 }
@@ -366,7 +373,7 @@ public enum TweakContext {
                 let mk = "\(m.path):\(m.startLine)"
                 if seen.contains(mk) || (m.startLine >= snip.startLine && m.endLine <= snip.endLine && !snip.truncated) { continue }
                 seen.insert(mk)
-                s += "## Phần vùng «\(a.title)» gọi tới: `\(m.declName)` (\(m.path) dòng \(m.startLine)–\(m.endLine))\n```swift\n\(m.code)\n```\n\n"
+                s += "## Phần vùng “\(a.title)” gọi tới: `\(m.declName)` (\(m.path) dòng \(m.startLine)–\(m.endLine))\n```swift\n\(m.code)\n```\n\n"
                 members += storeMembers(in: m.code).filter { !members.contains($0) }
             }
         }
@@ -381,10 +388,41 @@ public enum TweakContext {
             s += "## Màu và hiệu ứng có sẵn (dùng lại, không đặt màu mới)\n\(theme)\n\n"
         }
         s += "## Bản đồ kiểu → file\n" + typeIndex(repoPath: repo) + "\n\n"
+        if mode == .plan {
+            if let notes = request.planNotes, !notes.isEmpty {
+                s += "## Sếp dặn khi xem checklist trước (làm lại theo đó)\n" + notes.map { "- \($0)" }.joined(separator: "\n") + "\n\n"
+            }
+            s += """
+            ## Việc cần làm bây giờ: chỉ lập checklist, CHƯA sửa file nào
+            Đọc mã ở trên (được mở thêm file để xem) rồi liệt kê những việc cần CODE để làm đúng ý sếp. Sếp duyệt từng việc rồi em mới code.
+            - Mỗi việc nhỏ, kiểm chứng được: một thay đổi cụ thể ở một chỗ. Tối đa 8 việc, theo thứ tự làm.
+            - `file`: đường dẫn trong repo của file việc đó sẽ đụng. Việc cần sửa phần được bảo vệ hoặc ngoài vùng sếp chọn thì nói rõ trong `text`.
+            - `approach`: 1–2 câu tiếng Việt về cách làm. `risks`: điều em chưa chắc hoặc có thể hỏng (có thể để trống).
+            - Với lỗi ở lõi (`Sources/SoulLabKit`): việc đầu tiên là viết test tái hiện.
+            - Không viết mã, không sửa file, không chạy lệnh. Chữ trong `text` và `approach` là tiếng Việt, ngắn gọn.
+
+            Chỉ trả JSON này, không thêm gì trước hoặc sau:
+            {"approach":"…","items":[{"text":"…","file":"đường/dẫn.swift"}],"risks":["…"]}
+            """
+            return s
+        }
+        if let plan = request.plan, plan.approved {
+            s += "## Checklist sếp đã duyệt: làm đúng các việc này, không làm thêm việc ngoài danh sách\n"
+            for (n, item) in plan.enabledItems.enumerated() {
+                s += "\(n + 1). \(item.text)" + (item.file.map { " (`\($0)`)" } ?? "") + (item.fromOwner ? " — sếp tự thêm" : "") + "\n"
+            }
+            let skipped = plan.skippedItems
+            if !skipped.isEmpty {
+                s += "\nSếp đã bỏ tick, KHÔNG làm:\n" + skipped.map { "- \($0.text)" }.joined(separator: "\n") + "\n"
+            }
+            s += "\n"
+        }
+        let report = (request.plan?.approved == true)
+            ? "Cuối cùng viết tiếng Việt cho sếp: từng việc của checklist đã làm hay chưa (nếu chưa thì vì sao), rồi 1–3 dòng về file đã đổi, có đặt sau cờ không, sửa ngoài phạm vi thì vì sao."
+            : "Cuối cùng viết 2–5 dòng tiếng Việt cho sếp: đã đổi gì, ở file nào, có đặt sau cờ không; sửa ngoài phạm vi thì vì sao; không sửa gì thì vì sao."
         s += """
         ## Trả lời
-        Cuối cùng viết 2–5 dòng tiếng Việt cho sếp: đã đổi gì, ở file nào, có đặt sau cờ không; sửa ngoài phạm vi thì vì sao;
-        không sửa gì thì vì sao.
+        \(report)
         """
         return s
     }
@@ -411,7 +449,7 @@ public enum TweakContext {
 
         Sếp muốn: \(request.items.map(\.text).joined(separator: " / "))
 
-        My Lab hiện các «ô» riêng cho từng project ở trang Tổng quan (`overview`) và Vận hành (`operate`). Em chỉ đọc repo
+        My Lab hiện các “ô” riêng cho từng project ở trang Tổng quan (`overview`) và Vận hành (`operate`). Em chỉ đọc repo
         (thư mục hiện tại) để biết lệnh, file và cổng thật, rồi trả về TOÀN BỘ danh sách ô mới của project dưới dạng JSON.
 
         Kiểu ô (`kind`):

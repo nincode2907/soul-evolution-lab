@@ -35,9 +35,23 @@ struct ProjectVersionTests {
         #expect(ProjectVersion.subject("1.8.1 - Fix", with: "1.8.2") == "1.8.2: Fix")
     }
 
+    @Test func aVersionCanBeWrittenInAnotherWay() {
+        let bySubject = ProjectVersion(numbers: [1, 8], prefix: "v", source: .commitSubject("abc"))
+        #expect(bySubject.nativeMode == .commitSubject)
+        #expect(bySubject.modes == [.tag, .commitSubject])
+        let asTag = bySubject.writing(as: .tag)
+        #expect(asTag.nextText(.patch) == "v1.8.1")
+        #expect(asTag.effect(of: .patch, subject: "x", which: "commit này").hasPrefix("Gắn tag v1.8.1 lên commit này."))
+        let byFile = ProjectVersion(numbers: [1, 0, 0], prefix: "", source: .file("VERSION"))
+        #expect(byFile.modes == [.file, .tag, .commitSubject])
+        #expect(byFile.writing(as: .file).source == .file("VERSION"))
+        #expect(bySubject.writing(as: .file).nativeMode == .tag)   // nothing to edit: a tag
+        #expect(byFile.writing(as: .commitSubject).effect(of: .patch, subject: "Fix", which: "commit này") == "Tiêu đề commit này thành “1.0.1: Fix”.")
+    }
+
     @Test func effectSentenceSaysWhatChanges() {
         let bySubject = ProjectVersion(numbers: [1, 8], prefix: "v", source: .commitSubject("abc"))
-        #expect(bySubject.effect(of: .minor, subject: "Add parser") == "Tiêu đề commit cuối thành «v1.9: Add parser».")
+        #expect(bySubject.effect(of: .minor, subject: "Add parser") == "Tiêu đề commit cuối thành “v1.9: Add parser”.")
         #expect(bySubject.effect(of: .none, subject: "x") == "")
         let byFile = ProjectVersion(numbers: [1, 0, 0], prefix: "", source: .file("package.json"))
         #expect(byFile.effect(of: .patch, subject: "x", which: "commit này") == "Sửa package.json: 1.0.0 → 1.0.1 trong commit này.")

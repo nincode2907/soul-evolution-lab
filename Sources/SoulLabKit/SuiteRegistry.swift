@@ -119,7 +119,7 @@ public enum SuiteRegistry {
 public struct SuiteCostEstimate: Equatable, Sendable {
     public let suite: String
     public let callsPerRun: Int
-    public let basis: String  // «đã đo (n lượt lưu)» or «ước lượng, chưa có số đo»
+    public let basis: String  // “đã đo (n lượt lưu)” or “ước lượng, chưa có số đo”
 
     public var isMeasured: Bool { basis.hasPrefix("đã đo") }
 }

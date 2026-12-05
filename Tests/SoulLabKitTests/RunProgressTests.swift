@@ -22,7 +22,7 @@ struct RunProgressTests {
         #expect(text.contains("SIGKILL"))
     }
 
-    @Test("At launch a ticket left «Đang lập kế hoạch» goes to «Lỗi» with a note; others keep their state")
+    @Test("At launch a ticket left “Đang lập kế hoạch” goes to “Lỗi” with a note; others keep their state")
     func interruptedItemsRecover() throws {
         let box = Sandbox()
         let db = try LabDatabase(path: ":memory:")

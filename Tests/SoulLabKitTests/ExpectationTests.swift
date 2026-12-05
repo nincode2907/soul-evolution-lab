@@ -44,7 +44,7 @@ struct ExpectationTests {
         #expect(args.contains("--suite=/app/eval/lab-expect-item9.json"))
     }
 
-    @Test("Gate «Kỳ vọng»: off without expectations, pending until judged on the worktree head, waivable when some fail")
+    @Test("Gate “Kỳ vọng”: off without expectations, pending until judged on the worktree head, waivable when some fail")
     func expectationGate() {
         let item = ImprovementItem(id: 9, projectId: "p", slug: "x", title: "t", summary: "", kind: .fix, state: .resultReady, createdAt: "", updatedAt: "")
         func check(_ e: ExpectationGateInput?) -> GateCheck {
@@ -112,7 +112,7 @@ struct ExpectationTests {
         #expect(old.issues.isEmpty && old.numberedIssues.count == 1 && old.activeTests.count == 1)
     }
 
-    @Test("Gate «Kỳ vọng» names the issues not met; a ticket with nothing left to test is not concerned")
+    @Test("Gate “Kỳ vọng” names the issues not met; a ticket with nothing left to test is not concerned")
     func gateNamesIssues() {
         let item = ImprovementItem(id: 4, projectId: "p", slug: "x", title: "t", summary: "", kind: .fix, state: .resultReady, createdAt: "", updatedAt: "")
         func check(_ e: ExpectationGateInput) -> GateCheck {

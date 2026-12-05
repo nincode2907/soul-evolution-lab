@@ -282,6 +282,8 @@ final class LabStore: ObservableObject {
         if let raw = ProcessInfo.processInfo.environment["SOUL_LAB_ITEM"], let itemId = Int64(raw) {
             self.destination = .improvement
             self.focusItemId = itemId
+            // SOUL_LAB_TAB=codeReview|diff|… opens that tab of the ticket.
+            self.focusTab = ProcessInfo.processInfo.environment["SOUL_LAB_TAB"].flatMap(TicketTab.init(rawValue:))
         }
         self.allItems = (try? database.listItems()) ?? []
 
@@ -329,6 +331,14 @@ final class LabStore: ObservableObject {
 
         SlotsModel.shared.db = database
         TweakCenter.shared.attach(self)
+        // AI calls that belong to no ticket used to lose their record (and their cost): read them back from their logs, once.
+        if !PreviewGuard.isPreview {
+            let pathsCopy = paths
+            Task.detached(priority: .utility) {
+                let n = JobBackfill.recoverTicketlessJobs(db: database, paths: pathsCopy)
+                if n > 0 { await MainActor.run { self.refreshAll() } }
+            }
+        }
 
         let interrupted = eng.recoverInterruptedItems()
         if !interrupted.isEmpty {
@@ -930,13 +940,15 @@ final class LabStore: ObservableObject {
         objectWillChange.send()
     }
 
-    /// After every code round: PHPUnit in a throwaway container, then the approved real-model test of the new code, then the
-    /// independent review (which reads both). Without an approved plan the review runs after PHPUnit.
+    /// After every code round: the project's test command (Soul: PHPUnit in a throwaway container), then — Soul only — the approved
+    /// real-model test of the new code, then the independent review (which reads both). Without an approved plan the review runs after the tests.
     func afterCode(itemId: Int64, coder: (WorkerProvider, String)?) {
         guard let project = selectedProject, let item = try? db.getItem(id: itemId), item.state == .resultReady,
               let card = try? db.latestResultCard(itemId: itemId), card.diffStat != "(không có thay đổi)" else { return }
-        let hasTestCommand = !engine.roundConfig(for: project).testCommand.isEmpty
-        pipelineStep[itemId] = hasTestCommand ? "Đang chạy PHPUnit trên worktree (container tạm)…" : nil
+        let testCommand = engine.roundConfig(for: project).testCommand
+        let hasTestCommand = !testCommand.isEmpty
+        let label = RoundConfig.testLabel(project: project, command: testCommand)
+        pipelineStep[itemId] = hasTestCommand ? "Đang chạy \(label) trên worktree\(project.hasEvolutionPlugin ? " (container tạm)" : "")…" : nil
         let engineRef = engine
         Task.detached(priority: .userInitiated) {
             var err: String?
@@ -945,7 +957,7 @@ final class LabStore: ObservableObject {
             }
             let failure = err
             await MainActor.run {
-                if let failure { self.bannerError = "PHPUnit #\(itemId): \(failure)" }
+                if let failure { self.bannerError = "\(label) #\(itemId): \(failure)" }
                 self.refreshAll()
                 guard self.testPlan(itemId: itemId) != nil else {
                     self.pipelineStep[itemId] = nil
@@ -1003,7 +1015,8 @@ final class LabStore: ObservableObject {
         guard let commit, !commit.isEmpty else { return [] }
         var out: [(text: String, ok: Bool?)] = []
         if let t = RoundLedger(db: db).evidence(itemId: item.id, type: "tests").last(where: { GateEvaluator.sameCommit($0.commit, commit) }) {
-            out.append(("PHPUnit: \(t.summary)", t.status == .ok))
+            let label = selectedProject.map { RoundConfig.testLabel(project: $0, command: engine.roundConfig(for: $0).testCommand) } ?? "Test"
+            out.append(("\(label): \(t.summary)", t.status == .ok))
         }
         let runs = (try? db.listMeasurements(itemId: item.id)) ?? []
         let after = runs.filter { $0.phase == "after" && GateEvaluator.sameCommit($0.commit, commit) }
@@ -1047,7 +1060,7 @@ final class LabStore: ObservableObject {
             feedback += open.isEmpty
                 ? "\n\nReview gần nhất (\(review.provider)/\(review.model), phán quyết \(review.verdict)):\n\(review.text)"
                 : "\n\nSửa các phát hiện sếp giữ lại của người review (\(review.provider)/\(review.model)); các ý sếp bỏ qua thì không đụng:\n"
-                    + open.map { "- [\($0.severity.rawValue)] \($0.headline)\n  \($0.displayText)" }.joined(separator: "\n")
+                    + RoundHistory.reworkPoints(open)
         }
         let n = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         if !n.isEmpty { feedback += "\n\nÝ của sếp:\n\(n)" }
@@ -1546,12 +1559,12 @@ final class LabStore: ObservableObject {
             try Expectations.save(db: db, projectId: project.id, itemId: item.id, spec)
             try db.updateItemSummary(id: item.id, summary: TicketIssue.summary(spec.issues))
             try db.addEvent(projectId: project.id, itemId: item.id, from: item.state.rawValue, to: item.state.rawValue, actor: "owner",
-                            note: "Tách V\(number) «\(issue.title)» sang ticket #\(later.id)")
+                            note: "Tách V\(number) “\(issue.title)” sang ticket #\(later.id)")
         } catch {
             bannerError = error.localizedDescription
         }
         refreshAll()
-        bannerSuccess = "Đã tách V\(number) sang ticket nháp #\(later.id). Cổng «Kỳ vọng» của #\(item.id) không tính vấn đề này nữa."
+        bannerSuccess = "Đã tách V\(number) sang ticket nháp #\(later.id). Cổng “Kỳ vọng” của #\(item.id) không tính vấn đề này nữa."
     }
 
     /// A draft can be merged into another ticket only before it has a worktree or a measurement.
@@ -1804,7 +1817,7 @@ final class LabStore: ObservableObject {
         }) { return }
         let analysis = worktreeReports[state.path]
         var instruction = """
-        Sếp bấm «Làm tiếp» worktree này. Tự đọc worktree (commit chưa gộp, file chưa commit, kế hoạch / ghi chú nếu có), xác định việc \
+        Sếp bấm “Làm tiếp” worktree này. Tự đọc worktree (commit chưa gộp, file chưa commit, kế hoạch / ghi chú nếu có), xác định việc \
         còn dở, làm nốt cho xong và có test. Cuối câu trả lời: báo cáo ngắn cho sếp đã làm gì, còn gì chưa làm được và vì sao.
         """
         if let a = analysis {
@@ -1848,7 +1861,7 @@ final class LabStore: ObservableObject {
                 bannerError = error.localizedDescription
             }
         default:
-            bannerError = "Ticket #\(item.id) đang ở bước «\(item.state.label)»: làm tiếp ngay trong ticket."
+            bannerError = "Ticket #\(item.id) đang ở bước “\(item.state.label)”: làm tiếp ngay trong ticket."
         }
     }
 

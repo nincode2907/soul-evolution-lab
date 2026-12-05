@@ -320,7 +320,7 @@ struct ProjectUnderstandingSection: View {
     private var ticketIdeas: some View {
         let ideas = profile?.firstTickets ?? []
         if ideas.isEmpty {
-            Text("Mở tab «Lab cải tiến» và bấm «Tạo mục» để giao việc đầu tiên.")
+            Text("Mở tab “Lab cải tiến” và bấm “Tạo mục” để giao việc đầu tiên.")
                 .font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
         } else {
             VStack(alignment: .leading, spacing: 6) {
@@ -884,10 +884,10 @@ struct VerifyCommandsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Lệnh kiểm chạy trong worktree riêng của từng ticket. «Chạy thử» tạo một worktree tạm của nhánh \(project.defaultBranch), chạy lệnh rồi xoá: đạt thì mới nên dùng.")
+            Text("Lệnh kiểm chạy trong worktree riêng của từng ticket. “Chạy thử” tạo một worktree tạm của nhánh \(project.defaultBranch), chạy lệnh rồi xoá: đạt thì mới nên dùng.")
                 .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)).fixedSize(horizontal: false, vertical: true)
             if rows.isEmpty {
-                Text("Chưa dò được lệnh nào chạy được trong worktree (dependency của dự án có thể nằm trong container). Bấm «AI soạn hồ sơ» để AI đề xuất, hoặc tự nhập bên dưới.")
+                Text("Chưa dò được lệnh nào chạy được trong worktree (dependency của dự án có thể nằm trong container). Bấm “AI soạn hồ sơ” để AI đề xuất, hoặc tự nhập bên dưới.")
                     .font(.system(size: 12)).foregroundColor(LiquidPalette.accentAmber).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(rows) { row in

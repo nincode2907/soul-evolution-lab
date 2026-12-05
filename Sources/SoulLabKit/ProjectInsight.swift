@@ -247,11 +247,11 @@ public enum ProjectHealth {
             let behind = history.firstIndex { $0.hash.hasPrefix(profileCommit) || profileCommit.hasPrefix($0.hash) }
             switch behind {
             case .some(0): add("profile", "Hồ sơ dự án", .good, "Khớp với commit mới nhất")
-            case .some(let n): add("profile", "Hồ sơ dự án", n > 15 ? .warning : .good, "Cũ hơn code \(n) commit", n > 15 ? "Bấm «Cập nhật hồ sơ»." : "")
-            case .none: add("profile", "Hồ sơ dự án", .warning, "Viết từ một commit không còn trong lịch sử gần đây", "Bấm «Cập nhật hồ sơ».")
+            case .some(let n): add("profile", "Hồ sơ dự án", n > 15 ? .warning : .good, "Cũ hơn code \(n) commit", n > 15 ? "Bấm “Cập nhật hồ sơ”." : "")
+            case .none: add("profile", "Hồ sơ dự án", .warning, "Viết từ một commit không còn trong lịch sử gần đây", "Bấm “Cập nhật hồ sơ”.")
             }
         } else {
-            add("profile", "Hồ sơ dự án", .warning, "Chưa có", "Bấm «AI soạn hồ sơ» để có sơ đồ kiến trúc và luồng chính.")
+            add("profile", "Hồ sơ dự án", .warning, "Chưa có", "Bấm “AI soạn hồ sơ” để có sơ đồ kiến trúc và luồng chính.")
         }
         return out
     }
@@ -393,7 +393,7 @@ public struct ProjectProfile: Codable, Equatable, Sendable {
         let docs = scan.docs.prefix(60).map(\.path).joined(separator: "\n")
         let known = scan.candidates.map { "\($0.name): \($0.command)" }.joined(separator: "\n")
         return """
-        Bạn đang đọc repo của dự án «\(project.name)» (chỉ đọc, không sửa gì). Mục tiêu: chủ dự án muốn HIỂU dự án bằng hình, không đọc chữ dài.
+        Bạn đang đọc repo của dự án “\(project.name)” (chỉ đọc, không sửa gì). Mục tiêu: chủ dự án muốn HIỂU dự án bằng hình, không đọc chữ dài.
         Đọc README, file quy tắc (\(project.rulesFiles.joined(separator: ", "))), các tài liệu kiến trúc và mã nguồn chính, rồi trả về DUY NHẤT một khối ```json theo đúng khuôn dưới. Tiếng Việt, mỗi câu ngắn.
 
         Đã biết từ quét repo: \(scan.fileCount) file; thư mục: \(folders); công nghệ dò được: \(scan.stack.joined(separator: ", ")).
@@ -406,7 +406,7 @@ public struct ProjectProfile: Codable, Equatable, Sendable {
         {
           "tagline": "một câu ≤ 12 từ: dự án là gì",
           "summary": "2–3 câu: làm gì, cho ai, điểm khác biệt",
-          "stage": "giai đoạn hiện tại, ≤ 6 từ (vd «MVP đã xong», «Đang thử kiến trúc»)",
+          "stage": "giai đoạn hiện tại, ≤ 6 từ (vd “MVP đã xong”, “Đang thử kiến trúc”)",
           "users": "ai dùng, ≤ 8 từ",
           "stack": ["tối đa 8 công nghệ chính"],
           "layers": [
@@ -484,7 +484,7 @@ public struct ProjectQA: Codable, Equatable, Sendable, Identifiable {
 
     public static func prompt(project: Project, question: String, profile: ProjectProfile?) -> String {
         """
-        Bạn trả lời câu hỏi của chủ dự án về repo «\(project.name)» (chỉ đọc, không sửa gì). Tìm câu trả lời trong mã nguồn và tài liệu, đừng đoán.
+        Bạn trả lời câu hỏi của chủ dự án về repo “\(project.name)” (chỉ đọc, không sửa gì). Tìm câu trả lời trong mã nguồn và tài liệu, đừng đoán.
         \(profile.map { "Bối cảnh: \($0.summary)" } ?? "")
 
         Câu hỏi: \(question)
@@ -492,7 +492,7 @@ public struct ProjectQA: Codable, Equatable, Sendable, Identifiable {
         Cách trả lời (tiếng Việt, Markdown):
         - Dòng đầu: câu trả lời trực tiếp trong 1–2 câu.
         - Nếu là một quá trình: danh sách đánh số, mỗi bước ≤ 1 câu, kèm `đường/dẫn/file:dòng`.
-        - Cuối: mục «Đọc thêm» liệt kê tối đa 4 file liên quan nhất.
+        - Cuối: mục “Đọc thêm” liệt kê tối đa 4 file liên quan nhất.
         - Tổng cộng không quá 180 từ. Không tìm thấy thì nói rõ là không thấy trong repo.
         """
     }

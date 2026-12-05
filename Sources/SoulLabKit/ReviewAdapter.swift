@@ -44,7 +44,8 @@ public enum ReviewAdapter {
         for line in text.components(separatedBy: .newlines) {
             if line.range(of: #"^ {0,3}\d{1,2}[.)]\s+\S"#, options: .regularExpression) != nil {
                 blocks.append([line])
-            } else if line.range(of: #"^#{1,4}\s"#, options: .regularExpression) != nil || line.lowercased().contains("phán quyết:") {
+            } else if line.range(of: #"^#{1,4}\s"#, options: .regularExpression) != nil || line.lowercased().contains("phán quyết:")
+                        || RoundHistory.isCheckHeading(line) {
                 blocks.append([])       // a heading or the verdict line ends the open item
             } else if var last = blocks.popLast() {
                 if !last.isEmpty { last.append(line) }
@@ -61,6 +62,8 @@ public enum ReviewAdapter {
             f.gist = field("Ý CHÍNH", in: body)
             let should = field("NÊN", in: body).lowercased()
             f.skippable = should.contains("bỏ qua") && !should.hasPrefix("sửa")
+            f.continues = RoundHistory.findingIds(in: field("NỐI TIẾP", in: body)).first ?? ""
+            f.outOfScope = field("PHẠM VI", in: body).lowercased().hasPrefix("ngoài")
             out.append(f)
         }
         return out

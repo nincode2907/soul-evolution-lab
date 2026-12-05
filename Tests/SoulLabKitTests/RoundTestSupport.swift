@@ -60,7 +60,7 @@ final class Sandbox {
 }
 
 /// Stands in for `bash scripts/eval/<script>`: records every call and writes a `result.json` in the real shape,
-/// then prints the line the real scripts print («Kết quả lưu tại <dir>»). Costs nothing and calls no model.
+/// then prints the line the real scripts print (“Kết quả lưu tại <dir>”). Costs nothing and calls no model.
 final class FakeEvalScript: MeasurementExecutor, @unchecked Sendable {
     struct Call { let arguments: [String]; let env: [String: String]; let cwd: String }
     private let lock = NSLock()

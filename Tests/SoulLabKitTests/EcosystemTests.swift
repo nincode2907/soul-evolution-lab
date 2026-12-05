@@ -279,7 +279,7 @@ struct EcosystemTests {
 
 @Suite("Ecosystem on the real workspace (only with SOUL_LAB_SCAN=1)")
 struct EcosystemLiveTests {
-    @Test("Prints what the «Nhà» screen would show", .enabled(if: ProcessInfo.processInfo.environment["SOUL_LAB_SCAN"] == "1"))
+    @Test("Prints what the “Nhà” screen would show", .enabled(if: ProcessInfo.processInfo.environment["SOUL_LAB_SCAN"] == "1"))
     func scanWorkspace() {
         let registry = DevHubRegistry.load()
         print("REGISTRY projects:", registry?.projects.count ?? -1, "next block:", registry?.nextFreeBlock().map { "\($0)" } ?? "nil")

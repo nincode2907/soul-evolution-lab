@@ -300,18 +300,56 @@ public enum TweakRunner {
     /// Puts the change on the repo's files without committing: what «Áp dụng» does when the change was built on uncommitted code.
     /// Refused when those files moved on since and the patch no longer fits.
     public static func applyPatch(repo: String, base: String, branch: String, patchFile: URL) -> (ok: Bool, mergeCommit: String, error: String) {
-        let patch = git(["diff", "--binary", base, branch], cwd: repo)
+        // Full blob ids: the three-way fallback below finds the files the request was built on by them.
+        let patch = git(["diff", "--binary", "--full-index", base, branch], cwd: repo)
         guard patch.exitCode == 0, !patch.stdout.isEmpty else { return (false, "", "Nhánh \(branch) không có thay đổi để áp dụng.") }
         do { try patch.stdout.write(to: patchFile, atomically: true, encoding: .utf8) } catch {
             return (false, "", "Không ghi được bản vá: \(error.localizedDescription)")
         }
         let check = git(["apply", "--check", patchFile.path], cwd: repo)
-        guard check.exitCode == 0 else {
-            return (false, "", "Mã trong repo lab đã đổi từ lúc sửa, bản vá không khớp nữa: \(String(check.stderr.suffix(300))) Bấm «Thử lại» để sửa trên mã mới.")
+        if check.exitCode != 0 {
+            // The lab's code moved on since the request was built (other edits to the same files): merge three ways —
+            // the code it was built on, what it changed, the code as it is now — and apply the result when nothing collides.
+            let merged = threeWayPatch(repo: repo, base: base, branch: branch, patchFile: patchFile)
+            guard let mergedPatch = merged.patch else {
+                return (false, "", "Mã trong repo lab đã đổi từ lúc sửa và \(merged.error) Bấm “Làm lại trên mã mới” để AI sửa lại trên mã hiện tại.")
+            }
+            do { try mergedPatch.write(to: patchFile, atomically: true, encoding: .utf8) } catch {
+                return (false, "", "Không ghi được bản vá: \(error.localizedDescription)")
+            }
         }
         let out = git(["apply", patchFile.path], cwd: repo)
         guard out.exitCode == 0 else { return (false, "", String(out.stderr.suffix(400))) }
         return (true, patchPrefix + patchFile.path, "")
+    }
+
+    /// The request's patch merged onto the repo's files as they are now, as a patch from those files (so «Quay lại» can take it
+    /// back with `git apply -R`). Works on a throw-away index: the repo's index, files and branches are not touched.
+    /// Nil with a reason when the same lines were changed on both sides.
+    static func threeWayPatch(repo: String, base: String, branch: String, patchFile: URL) -> (patch: String?, error: String) {
+        let index = FileManager.default.temporaryDirectory.appendingPathComponent("my-lab-apply-\(UUID().uuidString).index").path
+        defer { try? FileManager.default.removeItem(atPath: index) }
+        let env = ["GIT_INDEX_FILE": index]
+        let files = trimmed(git(["diff", "--name-only", base, branch], cwd: repo)).split(separator: "\n").map(String.init)
+        guard !files.isEmpty, git(["read-tree", "HEAD"], cwd: repo, env: env).exitCode == 0 else { return (nil, "lab không dựng được index tạm.") }
+        // The files as they are on disk now (uncommitted edits included), deleted ones removed.
+        let onDisk = files.filter { FileManager.default.fileExists(atPath: (repo as NSString).appendingPathComponent($0)) }
+        let gone = files.filter { !onDisk.contains($0) }
+        if !onDisk.isEmpty, git(["add", "-f", "--"] + onDisk, cwd: repo, env: env).exitCode != 0 { return (nil, "lab không đọc được file hiện tại.") }
+        if !gone.isEmpty { git(["rm", "-q", "--cached", "--ignore-unmatch", "--"] + gone, cwd: repo, env: env) }
+        let before = trimmed(git(["write-tree"], cwd: repo, env: env))
+        guard !before.isEmpty else { return (nil, "lab không dựng được index tạm.") }
+        let applied = git(["apply", "--3way", "--cached", patchFile.path], cwd: repo, env: env)
+        let after = applied.exitCode == 0 ? trimmed(git(["write-tree"], cwd: repo, env: env)) : ""
+        guard !after.isEmpty else {
+            let conflicts = trimmed(git(["diff", "--name-only", "--diff-filter=U"], cwd: repo, env: env))
+                .split(separator: "\n").map { ($0 as NSString).lastPathComponent }
+            let detail = conflicts.isEmpty ? String(applied.stderr.suffix(240)) : conflicts.joined(separator: ", ")
+            return (nil, "trùng đúng chỗ yêu cầu này sửa (\(detail)).")
+        }
+        let diff = git(["diff", "--binary", "--full-index", before, after], cwd: repo)
+        guard diff.exitCode == 0, !diff.stdout.isEmpty else { return (nil, "sau khi gộp không còn thay đổi nào (có thể đã áp dụng rồi).") }
+        return (diff.stdout, "")
     }
 
     public static func revertPatch(repo: String, patchFile: String) -> (ok: Bool, error: String) {

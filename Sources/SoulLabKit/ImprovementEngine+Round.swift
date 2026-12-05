@@ -203,10 +203,19 @@ extension ImprovementEngine {
         return try recordTestOutput(project: project, item: item, output: out.stdout + "\n" + out.stderr, exitCode: out.exitCode, commit: commit)
     }
 
-    /// Reads PHPUnit text (from the lab's own run or pasted) and records it for the worktree's current commit.
+    /// Reads the test run (from the lab's own run or pasted) and records it for the worktree's current commit. Soul: PHPUnit text,
+    /// compared with the failures it already has. Another project: its own tool, pass or fail by the exit code.
     @discardableResult
     public func recordTestOutput(project: Project, item: ImprovementItem, output: String, exitCode: Int32? = nil, commit: String? = nil) throws -> EvidenceNote {
         let config = roundConfig(for: project)
+        if !project.hasEvolutionPlugin {
+            let head = commit ?? item.worktreePath.flatMap { GitInspector.headCommit(repoPath: $0) } ?? "-"
+            let ok = TestOutput.passed(output, exitCode: exitCode)
+            let note = EvidenceNote(type: "tests", commit: head, status: ok ? .ok : .fail,
+                                    summary: TestOutput.summary(output) + (ok || exitCode == nil ? "" : " (exit \(exitCode ?? 0))"),
+                                    details: ok ? [] : TestOutput.failures(output), by: "lab")
+            return try RoundLedger(db: db).addEvidence(projectId: project.id, itemId: item.id, note)
+        }
         let report = PhpUnitOutputParser.parse(output)
         let known = knownFailures(for: project, config: config)
         let unexpected = known.unexpected(in: report)
@@ -262,7 +271,7 @@ extension ImprovementEngine {
             return l.1 > 0 && g.1 > 0 && Double(l.0) / Double(l.1) + 0.0001 < Double(g.0) / Double(g.1)
         }
         let status: EvidenceNote.Status = drops.isEmpty ? .ok : .fail
-        let extra = drops.isEmpty ? [] : ["thấp hơn số đo «sau» của agent ở: " + drops.map(\.suite).joined(separator: ", ")]
+        let extra = drops.isEmpty ? [] : ["thấp hơn số đo “sau” của agent ở: " + drops.map(\.suite).joined(separator: ", ")]
         return try ledger.addEvidence(projectId: project.id, itemId: item.id, EvidenceNote(type: "lead_remeasure", commit: runs.first?.commit ?? "-", status: status, summary: summary, details: extra, by: "lead"))
     }
 
@@ -280,7 +289,7 @@ extension ImprovementEngine {
         guard let wt = item.worktreePath, FileManager.default.fileExists(atPath: wt) else { throw MeasurementError.noWorktree }
         let newHead = try GitInspector.mergeRefIntoWorktree(worktreePath: wt, ref: project.defaultBranch)
         let base = GitInspector.refCommit(repoPath: project.repoPath, ref: project.defaultBranch)
-        try db.transitionItem(id: item.id, to: item.state, actor: "engine", note: "Kéo \(project.defaultBranch) vào worktree (nay ở \(newHead)); đo lại «trước» trên main mới và «sau» trên worktree.", baseCommit: base)
+        try db.transitionItem(id: item.id, to: item.state, actor: "engine", note: "Kéo \(project.defaultBranch) vào worktree (nay ở \(newHead)); đo lại “trước” trên main mới và “sau” trên worktree.", baseCommit: base)
         return newHead
     }
 
@@ -334,9 +343,16 @@ extension ImprovementEngine {
         let diff = try GitInspector.diffSummary(worktreePath: wt, baseRef: item.baseCommit ?? project.defaultBranch)
         let diffFile = try ReviewAdapter.writeDiffFile(worktreePath: wt, patch: diff.patch, itemId: item.id, subRound: item.subRound)
         let comps = comparisons(item: item, project: project)
-        let instruction = Self.reviewInstruction(card: card, patch: "", comparisons: comps, diffFile: diffFile, diffBytes: diff.patch.utf8.count,
-                                                 testEvidence: testEvidenceText(item: item, head: GitInspector.headCommit(repoPath: wt)),
+        let ledger = RoundLedger(db: db)
+        // The points this round was asked to fix: the reviewer judges each one before raising new ones (owner 04/12/2026).
+        let earlier = RoundHistory.pointsFor(round: item.subRound, reviews: (try? db.listReviews(itemId: item.id)) ?? [],
+                                             findings: ledger.findings(itemId: item.id))?.points ?? []
+        var instruction = Self.reviewInstruction(card: card, patch: "", comparisons: comps, diffFile: diffFile, diffBytes: diff.patch.utf8.count,
+                                                 testEvidence: testEvidenceText(project: project, item: item, head: GitInspector.headCommit(repoPath: wt)),
                                                  soul: project.hasEvolutionPlugin)
+        let priorEnd = ((try? db.listReviews(itemId: item.id)) ?? []).last { $0.subRound < item.subRound && !$0.commit.isEmpty && $0.commit != "-" }?.commit
+        let recheck = RoundHistory.recheckInstruction(earlier, since: priorEnd)
+        if !recheck.isEmpty { instruction = recheck + "\n\n" + instruction }
         let built = try BriefBuilder.buildAndWritePacket(paths: paths, project: project, item: item, role: .review, evidence: try db.listEvidence(itemId: item.id), previousPlanText: plan?.cardText, extraInstruction: instruction)
         let commit = GitInspector.headCommit(repoPath: wt) ?? "-"
 
@@ -362,25 +378,60 @@ extension ImprovementEngine {
         }
         let review = try db.saveReview(projectId: project.id, itemId: item.id, subRound: item.subRound, provider: reviewerProvider.rawValue, model: reviewerModel, commit: commit, verdict: ReviewAdapter.verdict(text), text: text)
         let findings = ReviewAdapter.parseFindings(text, reviewId: review.id)
-        let ledger = RoundLedger(db: db)
         try ledger.saveFindings(projectId: project.id, itemId: item.id, findings)
+        let checks = RoundHistory.parseChecks(text, known: Set(earlier.map(\.id)))
+        RoundHistory.saveJudgments(db: db, projectId: project.id, itemId: item.id, reviewId: review.id, subRound: item.subRound, checks)
+        for c in checks where c.status == .fixed {
+            try? ledger.setDisposition(projectId: project.id, itemId: item.id, findingId: c.findingId, .fixed,
+                                       reason: "Người review vòng \(item.subRound + 1) chấm: đã sửa\(c.note.isEmpty ? "" : " — \(c.note)")")
+        }
         // «NÊN: có thể bỏ qua» starts as left aside, with the reviewer's word as the reason; the owner can bring it back («Sửa»).
-        for f in findings where f.skippable {
-            try? ledger.setDisposition(projectId: project.id, itemId: item.id, findingId: f.id, .rejected, reason: "Người review khuyên có thể bỏ qua.")
+        // «PHẠM VI: ngoài» starts as left aside too: it is a ticket of its own, not a reason for another round of this one.
+        for f in findings where f.skippable || f.outOfScope {
+            try? ledger.setDisposition(projectId: project.id, itemId: item.id, findingId: f.id, .rejected,
+                                       reason: f.outOfScope ? Self.outOfScopeReason : "Người review khuyên có thể bỏ qua.")
         }
         return (review, ledger.findings(itemId: item.id).filter { $0.reviewId == review.id })
     }
 
-    /// What the lab measured on the worktree, for the reviewer: the PHPUnit run and the expectation re-test, with their commit.
-    func testEvidenceText(item: ImprovementItem, head: String?) -> String {
+    /// The review points round `sub` was asked to fix (empty for round 1, or when no point was kept).
+    func roundPointIds(itemId: Int64, sub: Int) -> [String] {
+        RoundHistory.pointsFor(round: sub, reviews: (try? db.listReviews(itemId: itemId)) ?? [],
+                               findings: RoundLedger(db: db).findings(itemId: itemId))?.points.map(\.id) ?? []
+    }
+
+    /// Timeline line of «Duyệt làm vòng tiếp»: «Vòng 5 — sửa 4 ý của review vòng 4 (10#1, 10#2, 10#3, 10#4), bỏ qua 1 · sếp dặn thêm».
+    /// The brief itself is long and was cut mid-sentence when it stood in the timeline.
+    func reworkNote(itemId: Int64, round sub: Int, feedback: String) -> String {
+        var note = "Vòng \(sub + 1) — "
+        if let r = ((try? db.listReviews(itemId: itemId)) ?? []).last {
+            let all = RoundLedger(db: db).findings(itemId: itemId).filter { $0.reviewId == r.id }
+            let kept = all.filter { $0.disposition == .open }
+            let skipped = all.filter { $0.disposition == .rejected }.count
+            note += kept.isEmpty
+                ? "code lại sau review vòng \(r.subRound + 1)"
+                : "sửa \(kept.count) ý của review vòng \(r.subRound + 1) (\(kept.map(\.id).joined(separator: ", ")))"
+            if skipped > 0 { note += ", bỏ qua \(skipped)" }
+        } else {
+            note += "code lại theo ý sếp"
+        }
+        if feedback.contains("Ý của sếp:") { note += " · sếp dặn thêm" }
+        return note
+    }
+
+    /// What the lab measured on the worktree, for the reviewer: the test run and the expectation re-test, with their commit.
+    /// A project without a test command of its own gets no line here: its build and test commands are in the result card.
+    func testEvidenceText(project: Project, item: ImprovementItem, head: String?) -> String {
         var lines: [String] = []
         let ledger = RoundLedger(db: db)
+        let config = roundConfig(for: project)
+        let label = RoundConfig.testLabel(project: project, command: config.testCommand)
         if let t = ledger.latestEvidence(itemId: item.id, type: "tests") {
             let stale = head.map { !GateEvaluator.sameCommit(t.commit, $0) } ?? false
-            lines.append("- PHPUnit ở \(t.commit)\(stale ? " (mã đã đổi sau lần chạy này)" : ""): \(t.summary)")
+            lines.append("- \(label) ở \(t.commit)\(stale ? " (mã đã đổi sau lần chạy này)" : ""): \(t.summary)")
             lines += t.details.prefix(8).map { "  - \($0)" }
-        } else {
-            lines.append("- PHPUnit: chưa chạy trên worktree.")
+        } else if project.hasEvolutionPlugin || !config.testCommand.isEmpty {
+            lines.append("- \(label): chưa chạy trên worktree.")
         }
         if let e = expectationGate(item: item, head: head), e.total > 0 {
             if e.commit == nil {

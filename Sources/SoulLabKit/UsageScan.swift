@@ -141,7 +141,7 @@ public extension SoulMySQLClient {
             turns[i].tools.append(r[1])
             if r[1] == "de_xuat_ky_uc" {
                 turns[i].memoryProposed = true
-                if r[2] == "rejected" { turns[i].memoryRejected = true; turns[i].memoryReason = r[3].isEmpty ? "cổng từ chối" : "cổng từ chối «\(r[3])»" }
+                if r[2] == "rejected" { turns[i].memoryRejected = true; turns[i].memoryReason = r[3].isEmpty ? "cổng từ chối" : "cổng từ chối “\(r[3])”" }
             } else if r[2] != "ok" {
                 turns[i].toolErrors += 1
             }
@@ -221,7 +221,7 @@ public enum UsageReview {
         - Hiểu đúng ý sếp chưa (kể cả ý ngầm, ngữ cảnh các lượt trước trong cùng hội thoại).
         - Thông tin đúng hay bịa; có nói rõ khi không biết.
         - Đủ ý hay thừa, dài dòng; trình bày dễ đọc chưa.
-        - Giọng văn, xưng «em» gọi «sếp», tự nhiên chưa.
+        - Giọng văn, xưng “em” gọi “sếp”, tự nhiên chưa.
         - Có dùng đúng công cụ khi cần (tra web, đồng hồ, lịch sử, ký ức…), có gọi thừa không.
         - Tốc độ: lượt nào chậm mà không đáng.
 
@@ -232,10 +232,10 @@ public enum UsageReview {
         Không bịa số liệu ngoài dữ liệu dưới đây. Chỉ đọc, không sửa file.
 
         Cuối cùng ĐÚNG MỘT khối ```json là mảng đề xuất, mỗi mục:
-        {"title": "tên ngắn", "problem": "vấn đề thấy được", "evidence": [số lượt], "gate": "tên cửa hoặc «chất lượng»",
+        {"title": "tên ngắn", "problem": "vấn đề thấy được", "evidence": [số lượt], "gate": "tên cửa hoặc “chất lượng”",
          "fix": "hướng sửa", "kind": "fix|capability|data|eval|doc",
          "expectations": ["điều câu trả lời đúng PHẢI làm, viết để người chấm kiểm được từng ý", "…"]}
-        «expectations» là 2–5 ý; sau khi sửa, lab gửi lại đúng các tin nhắn ở «evidence» cho Soul và nhờ người chấm kiểm từng ý.
+        “expectations” là 2–5 ý; sau khi sửa, lab gửi lại đúng các tin nhắn ở “evidence” cho Soul và nhờ người chấm kiểm từng ý.
 
         \(digest)
         """

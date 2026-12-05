@@ -89,7 +89,7 @@ struct UsageScanSheet: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Quét dữ liệu sử dụng thật")
                     .font(.system(size: 22, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                Text("Đọc qua tài khoản chỉ đọc: sếp nhắn gì, Soul làm gì và trả lời gì. Bấm vào một tin nhắn để loại nó khỏi vòng nhận xét; «Xem đủ» để mở chi tiết.")
+                Text("Đọc qua tài khoản chỉ đọc: sếp nhắn gì, Soul làm gì và trả lời gì. Bấm vào một tin nhắn để loại nó khỏi vòng nhận xét; “Xem đủ” để mở chi tiết.")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
             }
             Spacer()
@@ -169,7 +169,7 @@ struct UsageScanSheet: View {
             Label("Chưa quét được", systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 15, weight: .bold)).foregroundColor(LiquidPalette.accentCoral)
             Text(err).font(.system(size: 13)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
-            Text("Cần Soul đang chạy (Docker) và tài khoản chỉ đọc. Vào Cài đặt → «Tạo tài khoản chỉ đọc» / «Kiểm tra từng bước».")
+            Text("Cần Soul đang chạy (Docker) và tài khoản chỉ đọc. Vào Cài đặt → “Tạo tài khoản chỉ đọc” / “Kiểm tra từng bước”.")
                 .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
             Button("Mở Cài đặt") { dismiss(); store.destination = .settings }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
             Spacer()
@@ -545,7 +545,7 @@ struct TurnDetailOverlay: View {
             ForEach(d.research) { r in
                 stepRow(icon: "globe", tint: LiquidPalette.accentEmerald,
                         title: "Tra web · \(r.driver)",
-                        line: "«\(r.query)»\(r.why.isEmpty ? "" : " — vì \(r.why)") · \(r.sources) nguồn · \(r.latencyMs / 1000)s · \(r.status)",
+                        line: "“\(r.query)”\(r.why.isEmpty ? "" : " — vì \(r.why)") · \(r.sources) nguồn · \(r.latencyMs / 1000)s · \(r.status)",
                         ok: r.status == "ok", error: r.error, extra: r.answer)
             }
             if d.modelCalls.isEmpty && d.tools.isEmpty && d.research.isEmpty {

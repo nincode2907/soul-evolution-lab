@@ -236,7 +236,7 @@ final class EcosystemStore: ObservableObject {
                 if record.ok {
                     self.notify("\(project.name): đã phát hành \(record.tag).", nil)
                 } else {
-                    self.notify(nil, "\(project.name): phát hành dừng ở «\(record.failedStep)». \(record.note)"
+                    self.notify(nil, "\(project.name): phát hành dừng ở “\(record.failedStep)”. \(record.note)"
                         + (record.previousTag.isEmpty ? "" : " Có thể quay lại \(record.previousTag)."))
                 }
             }
@@ -298,7 +298,7 @@ final class EcosystemStore: ObservableObject {
                 self.setBusy(nil)
                 self.labChanged()
                 if let failed = done.first(where: { $0.status == .failed }) {
-                    self.notify(nil, "Khởi tạo \(spec.name) dừng ở «\(failed.title)»: \(failed.message)")
+                    self.notify(nil, "Khởi tạo \(spec.name) dừng ở “\(failed.title)”: \(failed.message)")
                 } else {
                     self.notify("Đã khởi tạo \(spec.name).", nil)
                 }

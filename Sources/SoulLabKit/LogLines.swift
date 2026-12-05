@@ -102,4 +102,21 @@ public enum LogLines {
         if raw.first == " " || raw.first == "\t" { return true }
         return matches(raw, "^\\s*[0-9]+ \\|") || raw.hasPrefix("|")
     }
+
+    // MARK: Showing lines
+
+    /// A line cut for display: a tool call can be a whole shell script. Errors are never cut.
+    public static func shortened(_ line: String, kind: LogKind, limit: Int = 160) -> String {
+        guard kind == .tool, line.count > limit else { return line }
+        return String(line.prefix(limit)) + "…"
+    }
+
+    /// The AI's words with their markdown shown as formatting: `**bold**`, `code`, links. Line breaks stay as written.
+    /// Not markdown that makes sense inline (headings, lists) is left as text, except the `#` of a heading.
+    public static func markdown(_ text: String) -> AttributedString {
+        let cleaned = text.replacingOccurrences(of: #"(?m)^\s*#{1,6}\s+"#, with: "", options: .regularExpression)
+        let options = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: false,
+                                                              interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: cleaned, options: options)) ?? AttributedString(cleaned)
+    }
 }

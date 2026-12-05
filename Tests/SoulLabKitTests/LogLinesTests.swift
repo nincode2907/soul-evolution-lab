@@ -47,4 +47,26 @@ struct LogLinesTests {
         #expect(LogLines.errorLines(in: text) == ["Foo.swift:1:1: error: boom", "  let x = y", "  ^", "fatal: no repo"])
         #expect(LogLines.errorLines(in: "all good").isEmpty)
     }
+
+    @Test func longToolLinesAreCutButErrorsAreNot() {
+        let long = "→ Bash " + String(repeating: "x", count: 300)
+        #expect(LogLines.shortened(long, kind: .tool).count == 161)
+        #expect(LogLines.shortened(long, kind: .tool).hasSuffix("…"))
+        #expect(LogLines.shortened("→ Read a.swift", kind: .tool) == "→ Read a.swift")
+        #expect(LogLines.shortened(long, kind: .error) == long)
+    }
+
+    @Test func aiMarkdownBecomesFormatting() {
+        let a = LogLines.markdown("- **Cờ:** mã nằm sau `\"t6\"`, tắt cờ là về nút cũ.\n## Tiêu đề")
+        let plain = String(a.characters)
+        #expect(!plain.contains("**"))
+        #expect(!plain.contains("`"))
+        #expect(plain.contains("Cờ: mã nằm sau"))
+        #expect(plain.contains("\n"))
+        #expect(!plain.contains("##"))
+        #expect(a.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
+        #expect(a.runs.contains { $0.inlinePresentationIntent?.contains(.code) == true })
+        // A lone asterisk or a path stays as written.
+        #expect(String(LogLines.markdown("a * b and src/*.swift").characters).contains("src/*.swift"))
+    }
 }

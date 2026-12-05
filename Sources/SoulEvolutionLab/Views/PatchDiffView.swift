@@ -8,6 +8,8 @@ struct PatchDiffView: View {
     @Binding var selection: String?
     var minHeight: CGFloat = 420
     var listWidth: CGFloat = 230
+    /// A short word per file (path → «sửa tiếp» / «mới đụng»), shown under its name.
+    var tags: [String: String] = [:]
 
     private var picked: PatchFile? { files.first { $0.path == selection } ?? files.first }
 
@@ -19,6 +21,12 @@ struct PatchDiffView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text((f.path as NSString).lastPathComponent).font(.system(size: 12, weight: .semibold)).lineLimit(1)
                             HStack(spacing: 6) {
+                                if let tag = tags[f.path] {
+                                    Text(tag).font(.system(size: 9.5, weight: .bold))
+                                        .foregroundColor(tag == "mới đụng" ? LiquidPalette.accentBlue : LiquidPalette.accentAmber)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(Capsule().fill((tag == "mới đụng" ? LiquidPalette.accentBlue : LiquidPalette.accentAmber).opacity(0.14)))
+                                }
                                 Text((f.path as NSString).deletingLastPathComponent).font(.system(size: 10)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
                                 Spacer()
                                 Text("+\(f.added)").font(.system(size: 10.5, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.accentEmerald)
@@ -52,6 +60,7 @@ struct PatchDiffView: View {
                                 .textSelection(.enabled)
                         }
                     }
+                    .frame(minHeight: minHeight, alignment: .top)
                 }
                 .frame(minHeight: minHeight)
                 .padding(6)

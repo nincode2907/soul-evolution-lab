@@ -57,6 +57,7 @@ public enum BriefBuilder {
     ## 3. Yêu cầu báo cáo
     - Trả lời rõ ràng, ngắn gọn, đúng vai; liệt kê file đã sửa.
     - Nêu lệnh đã tự chạy và kết quả nguyên văn; nêu rõ phần chưa kiểm được và rủi ro.
+    - Vai code: lab tự commit và chạy lệnh kiểm của dự án (build, test) ngay sau khi bạn xong. Lệnh nào bị chặn quyền thì đừng thử lại, và đừng mở đầu báo cáo bằng việc chưa build hay chưa commit; chỉ ghi một dòng trong phần chưa kiểm được.
     """
 
     /// The rule blocks a brief of this project carries.
@@ -65,7 +66,7 @@ public enum BriefBuilder {
     }
 
     static let evalItemException = """
-    ## Ngoại lệ cho mục loại «Đánh giá» (Q33)
+    ## Ngoại lệ cho mục loại “Đánh giá” (Q33)
     - Mục này được chủ sở hữu cho phép sửa `eval/` và `scripts/eval` trong đúng phạm vi kế hoạch đã duyệt. Điều cấm ở khối 3 về hai đường dẫn đó không áp dụng cho mục này.
     - Vẫn cấm: `.env`, `storage/app/private`, nhãn bài thi, `.claude/agents/soul-evaluator.md`, quyền và cơ chế duyệt.
     - Không nới điều kiện chấm để một ca đang trượt thành đạt; mỗi ca thêm, sửa hay bỏ phải nêu lý do trong báo cáo.
@@ -78,7 +79,7 @@ public enum BriefBuilder {
     - N2: Trung thực về giới hạn; không biết thì nói không biết, không bịa số, không giả vờ đã làm.
     - N3: Chỉ quan sát thứ được phép; chỉ hành động khi chủ sở hữu xác nhận đúng hành động đó.
     - N4: Không sửa bộ đánh giá, quyền hay cơ chế duyệt.
-    - N6: Mọi tuyên bố «tốt hơn» phải có số đo trước và sau trên cùng dữ liệu; kết quả xấu cũng ghi lại.
+    - N6: Mọi tuyên bố “tốt hơn” phải có số đo trước và sau trên cùng dữ liệu; kết quả xấu cũng ghi lại.
 
     ## 2. Quyết định đã chốt (Q3, Q4, Q7, Q8, Q14, Q29)
     - Q3: Chỉ gộp vào `main`, đổi bất biến/quyền, đọc loại dữ liệu mới hoặc chạm DB/container khi chủ sở hữu duyệt.
@@ -90,7 +91,7 @@ public enum BriefBuilder {
 
     ## 3. Điều cấm tuyệt đối
     - Không đọc `.env`, `storage/app/private`, nhãn bài thi hay `~/.soul-lab`.
-    - Không sửa `scripts/eval`, `eval/`, `.claude/agents/soul-evaluator.md`, quyền hay cơ chế duyệt (trừ mục loại «Đánh giá», xem ngoại lệ nếu có).
+    - Không sửa `scripts/eval`, `eval/`, `.claude/agents/soul-evaluator.md`, quyền hay cơ chế duyệt (trừ mục loại “Đánh giá”, xem ngoại lệ nếu có).
     - Không chạy `git push`, không `git commit` lên `main`, không đổi nhánh chính.
     - Không chạy `docker compose up|down|restart|build`; không cài thêm gói khi chưa được duyệt; không khởi động lại container.
     - Không ghi vào DB thật của dự án; chỉ commit trong worktree của mục, không merge, không push.
@@ -99,7 +100,8 @@ public enum BriefBuilder {
     ## 4. Yêu cầu báo cáo
     - Trả lời rõ ràng, ngắn gọn, đúng vai; nêu rõ phần chưa kiểm được và rủi ro.
     - Liệt kê các file dùng chung đã chạm (PromptComposer.php, Understanding.php, ContextEngine.php, config/profiles.php, config/soul.php) để việc gộp tuần tự biết cần đo lại.
-    - Không tự khẳng định «đạt x%»: số đo do lab và lead đo riêng; chỉ nêu điều đã tự chạy và kết quả nguyên văn.
+    - Không tự khẳng định “đạt x%”: số đo do lab và lead đo riêng; chỉ nêu điều đã tự chạy và kết quả nguyên văn.
+    - Vai code: lab tự commit và chạy lệnh kiểm của dự án (build, test) ngay sau khi bạn xong. Lệnh nào bị chặn quyền thì đừng thử lại, và đừng mở đầu báo cáo bằng việc chưa build hay chưa commit; chỉ ghi một dòng trong phần chưa kiểm được.
     """
 
     /// Builds a strict per-project brief (never mixes context across projects) and writes it to `~/.soul-lab/packets/`.

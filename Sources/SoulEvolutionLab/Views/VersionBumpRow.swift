@@ -9,6 +9,10 @@ struct VersionBumpRow: View {
     @Binding var bump: ProjectVersion.Bump
     var aiBump: ProjectVersion.Bump?
     var reason: String = ""
+    /// «AI đề xuất» when the model advised; «Gợi ý» when it is the lab's own default.
+    var adviceLabel: String = "AI đề xuất"
+    /// How the version is written (tag, commit subject, file); nil hides the choice.
+    var mode: Binding<ProjectVersion.WriteMode>? = nil
     /// What the current choice does (from `ProjectVersion.effect`); empty for «Giữ nguyên».
     var effect: String = ""
 
@@ -28,8 +32,18 @@ struct VersionBumpRow: View {
                 .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 520)
                 Spacer(minLength: 0)
             }
+            if let mode, bump != .none {
+                HStack(spacing: 10) {
+                    Text("GHI BẰNG").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                    Picker("", selection: mode) {
+                        ForEach(version.modes, id: \.self) { m in Text(m.label).tag(m) }
+                    }
+                    .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 380)
+                    Spacer(minLength: 0)
+                }
+            }
             if let ai = aiBump {
-                (Text("AI đề xuất ").foregroundColor(LiquidPalette.textMuted(scheme))
+                (Text("\(adviceLabel) ").foregroundColor(LiquidPalette.textMuted(scheme))
                     + Text(ai == .none ? "giữ nguyên" : "\(ai.label.lowercased()) (\(ai.meaning))").fontWeight(.semibold).foregroundColor(LiquidPalette.textSecondary(scheme))
                     + Text(reason.isEmpty ? "" : ": \(reason)").foregroundColor(LiquidPalette.textMuted(scheme)))
                     .font(.system(size: 11.5))

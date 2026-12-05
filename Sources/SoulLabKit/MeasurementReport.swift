@@ -71,7 +71,7 @@ public enum MeasurementReport {
             for gate in gates where gate.level == level && LevelTracking.testSuite(forGate: gate.name) == run.suite {
                 let v = LevelTracking.verdict(gateName: gate.name, run: run)
                 body += """
-                - Cửa «\(gate.name)»: ngưỡng «\(gate.threshold)» · lab đọc: \(v.line) → \(v.met == true ? "ĐẠT" : (v.met == false ? "CHƯA ĐẠT" : "chưa rõ"))
+                - Cửa “\(gate.name)”: ngưỡng “\(gate.threshold)” · lab đọc: \(v.line) → \(v.met == true ? "ĐẠT" : (v.met == false ? "CHƯA ĐẠT" : "chưa rõ"))
                 - levels.md đang ghi: \(clip(gate.current, 900)) · điểm \(gate.score.map { "\($0)/\(gate.maxScore ?? 25)" } ?? "?")
 
                 """
@@ -92,7 +92,7 @@ public enum MeasurementReport {
             }
         }
         return """
-        Em là AI quản lý việc đo cho sếp. Lab vừa đo Soul trên model thật cho ticket «\(item.title)». Viết báo cáo tiếng Việt, ngắn,
+        Em là AI quản lý việc đo cho sếp. Lab vừa đo Soul trên model thật cho ticket “\(item.title)”. Viết báo cáo tiếng Việt, ngắn,
         có tiêu đề nhỏ, đúng 4 phần:
         1. **Đo có đúng không** — ca nào lỗi hay không đo được, bộ đo đã được sếp duyệt chưa, số lượt có đủ tin không, có gì bất thường.
         2. **So với ngưỡng và lần trước** — tiến hay lùi, con số cụ thể (cộng đủ các phần đo).

@@ -15,7 +15,7 @@ public enum SoulMySQLClient {
                          failedTurns: [], rejectedMemories: [], latestDiagnosis: nil)
         }
         guard FileManager.default.fileExists(atPath: paths.mysqlConfigURL.path) else {
-            return failed(false, "Chưa có tài khoản chỉ đọc (\(paths.mysqlConfigURL.path)). Mở Cài đặt → «Tạo tài khoản chỉ đọc».")
+            return failed(false, "Chưa có tài khoản chỉ đọc (\(paths.mysqlConfigURL.path)). Mở Cài đặt → “Tạo tài khoản chỉ đọc”.")
         }
         let conn: MySQLConnection
         do {

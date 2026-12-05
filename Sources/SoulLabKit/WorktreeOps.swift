@@ -151,7 +151,7 @@ public enum WorktreeOps {
     public static func remove(repoPath: String, state: WorktreeState, discardChanges: Bool, deleteBranch: Bool, forceBranch: Bool) throws {
         guard !state.isMain else { throw LabDBError.invalidTransition("Không xoá nhánh chính.") }
         if !state.dirtyFiles.isEmpty && !discardChanges {
-            throw LabDBError.invalidTransition("Worktree còn \(state.dirtyFiles.count) file chưa commit: phải chọn «Bỏ các file này» mới xoá được.")
+            throw LabDBError.invalidTransition("Worktree còn \(state.dirtyFiles.count) file chưa commit: phải chọn “Bỏ các file này” mới xoá được.")
         }
         guard let out = git(["-C", repoPath, "worktree", "remove"] + (discardChanges ? ["--force"] : []) + [state.path], timeout: 30) else {
             throw LabDBError.execFailed("Không chạy được git.")

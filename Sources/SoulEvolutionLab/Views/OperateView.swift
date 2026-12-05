@@ -162,7 +162,7 @@ struct OperateView: View {
                     }
                 }
             } else if config.start.isEmpty && config.stop.isEmpty {
-                note("Loại project này không có service để bật/tắt. Bấm «Sửa lệnh» nếu sếp muốn khai lệnh riêng.")
+                note("Loại project này không có service để bật/tắt. Bấm “Sửa lệnh” nếu sếp muốn khai lệnh riêng.")
             }
         }
         .padding(14)
@@ -253,7 +253,7 @@ struct OperateView: View {
                         Text(r.tag).font(.system(size: 12, design: .monospaced)).foregroundColor(LiquidPalette.textPrimary(scheme))
                         Text(String(r.at.prefix(16)).replacingOccurrences(of: "T", with: " ")).font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
                         if !r.commit.isEmpty { Text(r.commit).font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)) }
-                        if !r.ok { Text("dừng ở «\(r.failedStep)»").font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentCoral).lineLimit(1).help(r.note) }
+                        if !r.ok { Text("dừng ở “\(r.failedStep)”").font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentCoral).lineLimit(1).help(r.note) }
                         Spacer()
                     }
                 }
