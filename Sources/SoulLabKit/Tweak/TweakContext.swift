@@ -197,6 +197,11 @@ public enum TweakContext {
     /// Which way a request should go, and why (the owner can change it).
     public static func suggestLane(kind: TweakKind, items: [TweakItem]) -> (lane: TweakLane, reason: String) {
         let anchors = items.compactMap(\.anchor)
+        // The whole window's file only lays the window out: a quick fix there could not reach the screen's own files,
+        // and a config-only run could not change the window at all — so it wins over a project slot in the same basket.
+        if anchors.contains(where: \.isWholeWindow) {
+            return (.full, "Cả cửa sổ: chưa rõ chỗ sửa, để kế hoạch xác định.")
+        }
         if anchors.contains(where: \.isSlot) {
             return (.config, "Vùng là ô riêng của project: chỉ cần ghi cấu hình, không build lại.")
         }

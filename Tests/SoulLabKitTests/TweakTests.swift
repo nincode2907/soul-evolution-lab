@@ -42,6 +42,28 @@ struct TweakTests {
         #expect(TweakContext.suggestLane(kind: .change, items: [TweakItem(anchor: a, text: "nhỏ")]).lane == .full)
     }
 
+    @Test func wholeWindowIsKnownById() {
+        #expect(Self.anchor(EditAnchor.wholeWindowId, file: "SoulEvolutionLab/Views/ContentView.swift").isWholeWindow)
+        #expect(EditAnchor.wholeWindowId == "window")
+        #expect(!Self.anchor("topbar").isWholeWindow)
+        #expect(!Self.anchor("window.title").isWholeWindow)
+    }
+
+    @Test func wholeWindowGoesFull() {
+        let w = Self.anchor(EditAnchor.wholeWindowId, file: "SoulEvolutionLab/Views/ContentView.swift")
+        let alone = TweakContext.suggestLane(kind: .change, items: [TweakItem(anchor: w, text: "sáng hơn")])
+        #expect(alone.lane == .full)
+        #expect(alone.reason.contains("Cả cửa sổ"))
+        // Together with an ordinary region, the whole window still needs a plan.
+        let mixed = [TweakItem(anchor: Self.anchor("home.card"), text: "nhỏ"), TweakItem(anchor: w, text: "nhỏ")]
+        #expect(TweakContext.suggestLane(kind: .change, items: mixed).lane == .full)
+        // Together with a project slot, the whole window must not fall into the config-only lane.
+        let withSlot = [TweakItem(anchor: Self.anchor("slot.overview"), text: "thêm số container"), TweakItem(anchor: w, text: "sáng hơn")]
+        let slotLane = TweakContext.suggestLane(kind: .change, items: withSlot)
+        #expect(slotLane.lane == .full)
+        #expect(slotLane.reason.contains("Cả cửa sổ"))
+    }
+
     @Test func bugGoesQuickWithoutRegion() {
         #expect(TweakContext.suggestLane(kind: .bug, items: [TweakItem(anchor: nil, text: "")]).lane == .quick)
     }

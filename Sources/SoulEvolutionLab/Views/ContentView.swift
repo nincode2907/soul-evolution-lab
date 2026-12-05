@@ -58,6 +58,8 @@ struct ContentView: View {
             }
             .padding(.top, 28)
             .padding([.horizontal, .bottom], 8)
+            // The whole window as one region («Chọn cả cửa sổ» in the edit-mode bar): its frame only, no outline.
+            .editableFrame(EditAnchor.wholeWindowId, "Cả cửa sổ")
 
             // Edit mode and the basket float at the bottom: the top bar stays usable.
             VStack {
@@ -65,7 +67,8 @@ struct ContentView: View {
                 HStack(alignment: .bottom, spacing: 12) {
                     Spacer()
                     EditModeBar()
-                    BasketCapsule()
+                    // Out of the «before» picture while a region is photographed.
+                    if !editMode.capturing { BasketCapsule() }
                 }
                 .padding(.leading, 250).padding([.trailing, .bottom], 18)
             }
@@ -134,10 +137,11 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "cursorarrow.rays")
-                    Text(editMode.on ? "Đang chọn vùng" : "Sửa")
+                    // While photographing, show the button as it normally looks so the «before» picture is clean.
+                    Text(editMode.on && !editMode.capturing ? "Đang chọn vùng" : "Sửa")
                 }
             }
-            .buttonStyle(LiquidGlassButtonStyle(prominent: editMode.on))
+            .buttonStyle(LiquidGlassButtonStyle(prominent: editMode.on && !editMode.capturing))
             .help("Chế độ sửa (⌥E): bấm vào vùng muốn đổi của chính My Lab rồi gõ yêu cầu.")
             .editable("topbar.tweak", "Nút Sửa")
 

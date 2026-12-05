@@ -19,6 +19,14 @@ final class EditModeState: ObservableObject {
         TweakCenter.shared.note(on ? "Bật chế độ sửa" : "Tắt chế độ sửa")
     }
 
+    /// Leaves edit mode whatever it was (a ⌥E pressed while a region is photographed must not turn it back on).
+    func exit() {
+        guard on else { hoverStack = []; return }
+        on = false
+        hoverStack = []
+        TweakCenter.shared.note("Tắt chế độ sửa (đã chọn vùng)")
+    }
+
     func hover(_ id: String, _ inside: Bool) {
         hoverStack.removeAll { $0 == id }
         if inside { hoverStack.append(id) }
@@ -249,19 +257,36 @@ final class TweakCenter: ObservableObject {
 
     // MARK: Composing
 
-    /// The owner clicked a region in edit mode: photograph it now, then ask what to change.
+    /// The owner clicked a region in edit mode: photograph it now, leave edit mode, then ask what to change.
     func pick(_ anchor: EditAnchor, instance: UUID? = nil) {
         var a = anchor
         a.screen = Self.screenName(store?.destination ?? .overview)
         if let instance { a.instance = ordered(a.id).firstIndex { $0.0 == instance } ?? 0 }
-        // The edit-mode outline and label must not be in the «before» picture: hide them for one frame, then photograph.
+        // The edit-mode outline, label, bar and basket must not be in the «before» picture: hide them for one frame, then photograph.
         EditModeState.shared.capturing = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self else { return }
             let shot = self.capture(anchorId: a.id, rank: a.instance, into: self.tweakStore.dir.appendingPathComponent("pending", isDirectory: true))
+            // The whole window is only worth asking about with its picture: stay in edit mode and say so, so the owner can try again.
+            if shot == nil, a.isWholeWindow {
+                EditModeState.shared.capturing = false
+                self.store?.bannerError = "Không chụp được ảnh cả cửa sổ. Bấm «Chọn cả cửa sổ» để thử lại."
+                return
+            }
+            // Leave edit mode before the outlines come back, so they never show again after the pick.
+            EditModeState.shared.exit()
             EditModeState.shared.capturing = false
             self.draft = TweakDraft(kind: .change, anchor: a, beforeImage: shot)
         }
+    }
+
+    /// «Chọn cả cửa sổ» in edit mode: the whole main window (sidebar and the screen in view) as one region.
+    func pickWholeWindow() {
+        guard let anchor = anchors[EditAnchor.wholeWindowId], let first = ordered(anchor.id).first else {
+            store?.bannerError = "Không thấy khung cả cửa sổ để chụp."
+            return
+        }
+        pick(anchor, instance: first.0)
     }
 
     /// «Sửa lỗi này» on an error message: the lab gathers the context itself.
@@ -1353,7 +1378,8 @@ final class TweakCenter: ObservableObject {
                 let parts = key.split(separator: "#", maxSplits: 1).map(String.init)
                 let rank = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
                 // The owner's picture was taken where he had scrolled to; this copy opens at the top of the page.
-                await bringIntoView(parts[0], rank: rank)
+                // The whole window is never scrolled to: it is taller than any page view and would make the window grow.
+                if parts[0] != EditAnchor.wholeWindowId { await bringIntoView(parts[0], rank: rank) }
                 if let rect = frame(parts[0], rank: rank), let png = RegionCapture.png(rect: rect) {
                     try? png.write(to: dir.appendingPathComponent(TweakRunner.captureFileName(key)))
                 }

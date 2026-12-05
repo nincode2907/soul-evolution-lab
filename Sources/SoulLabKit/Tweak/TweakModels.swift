@@ -46,6 +46,10 @@ public struct EditAnchor: Codable, Hashable, Sendable, Identifiable {
     public var repoRelativePath: String { "Sources/" + file }
     /// Regions that hold a project's own panels: requests there are config, not code.
     public var isSlot: Bool { id.hasPrefix("slot.") }
+    /// Id of the region that covers the whole main window (picked with «Chọn cả cửa sổ» in edit mode).
+    public static let wholeWindowId = "window"
+    /// The whole main window: the file is only where the window is laid out, not where the change will land.
+    public var isWholeWindow: Bool { id == Self.wholeWindowId }
 }
 
 public enum TweakLane: String, Codable, CaseIterable, Sendable, Identifiable {
