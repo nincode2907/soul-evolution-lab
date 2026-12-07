@@ -74,6 +74,9 @@ struct ImprovementHubView: View {
     @State private var testSoulModel = ""
     @State private var testJudgeModel = "claude-sonnet-5-5"
     @State private var mergePicked: Set<Int64> = []
+    // t11: «Chi tiết từng ý →» scrolls the Code & Review tab to the findings box and flashes it.
+    @State private var t11ScrollTick = 0
+    @State private var t11FindingsFlash = false
 
     private var stageFilteredItems: [ImprovementItem] {
         let base = store.selectedProjectItems
@@ -741,6 +744,30 @@ struct ImprovementHubView: View {
                     }
                 }
                 TicketTabBar(selection: tab, badges: tabBadges(item: item, card: card, reviews: reviews, mergeBlockers: mergeBlockers))
+                if TweakFlags.on("t11") {
+                    ScrollViewReader { proxy in
+                        ScrollView(showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                switch tab.wrappedValue {
+                                case .overview: overviewTab(item: item, plan: plan)
+                                case .codeReview: codeReviewTab(item: item, plan: plan, card: card, reviews: reviews)
+                                case .diff: diffTab(item: item, card: card)
+                                case .measure: measureTab(item: item, card: card, measurements: measurements)
+                                case .history:
+                                    ItemHistoryView(events: (try? store.db.listItemEvents(itemId: item.id)) ?? [], jobs: store.jobsByItem[item.id] ?? [],
+                                                    measurements: measurements, gateTest: false)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .onChange(of: t11ScrollTick) { _ in
+                            // One beat later so the tab (and a just-opened round) is built before scrolling.
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("t11-findings", anchor: .top) }
+                            }
+                        }
+                    }
+                } else {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 14) {
                         switch tab.wrappedValue {
@@ -754,6 +781,7 @@ struct ImprovementHubView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 }
             }
         }
@@ -1086,7 +1114,19 @@ struct ImprovementHubView: View {
                             Text("Review vòng \(sub + 1): \(summary)").font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.textSecondary(scheme))
                         }
                         if r.id == reviews.last?.id {
-                            FindingsPanel(round: store.round, item: item, latestReviewId: r.id, reviews: reviews)
+                            if TweakFlags.on("t11") {
+                                FindingsPanel(round: store.round, item: item, latestReviewId: r.id, reviews: reviews)
+                                    .id("t11-findings")
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(LiquidPalette.accentBlue, lineWidth: 2)
+                                            .opacity(t11FindingsFlash ? 1 : 0)
+                                            .animation(.easeInOut(duration: 0.25), value: t11FindingsFlash)
+                                            .allowsHitTesting(false)
+                                    )
+                            } else {
+                                FindingsPanel(round: store.round, item: item, latestReviewId: r.id, reviews: reviews)
+                            }
                         } else if r.id == tr?.review?.id, let tr {
                             olderFindings(item: item, tr, next: trail.round(sub + 1), reviews: reviews)
                         }
@@ -1509,7 +1549,18 @@ struct ImprovementHubView: View {
             if !shown.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(shown) { f in findingDecisionRow(item: item, f, reviews: reviews) }
-                    Button("Chi tiết từng ý (file, lập luận, cách sửa) →") { ticketTabs[item.id] = .codeReview }
+                    Button("Chi tiết từng ý (file, lập luận, cách sửa) →") {
+                        if TweakFlags.on("t11") {
+                            ticketTabs[item.id] = .codeReview
+                            // The round holding the newest review may be collapsed: open it so the findings box is built.
+                            if let sub = reviews.last?.subRound { openRounds.insert(sub) }
+                            t11ScrollTick += 1
+                            t11FindingsFlash = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { t11FindingsFlash = false }
+                        } else {
+                            ticketTabs[item.id] = .codeReview
+                        }
+                    }
                         .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
                 }
                 .padding(10)
