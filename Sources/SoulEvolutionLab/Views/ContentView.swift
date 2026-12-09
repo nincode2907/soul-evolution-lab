@@ -482,9 +482,9 @@ struct ContentView: View {
                 Spacer()
                 if badge > 0 {
                     Text("\(badge)")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
+                        .font(.system(size: TweakFlags.pick("t25", 10, 11), weight: .bold, design: .rounded))
+                        .padding(.horizontal, TweakFlags.pick("t25", 5, 7))
+                        .padding(.vertical, TweakFlags.pick("t25", 1, 2))
                         .background(Capsule().fill(LiquidPalette.accentCoral))
                         .foregroundColor(.white)
                 }
@@ -760,9 +760,12 @@ struct ContentView: View {
         .liquidGlassCard(cornerRadius: 13, highlighted: selected || dragging)
         .overlay {
             if let phase {
-                ProjectPhaseBreath(phase: phase, cornerRadius: 13)
+                ProjectPhaseBackdrop(phase: phase, cornerRadius: 13)
+                    .id(phase)
+                    .transition(.opacity)
             }
         }
+        .animation(.easeInOut(duration: 0.35), value: phase)
         .overlay {
             // The project the screens on the right belong to: tinted card and strong border.
             RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -770,11 +773,6 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .stroke(LiquidPalette.accentBlue.opacity(selected ? 0.95 : 0), lineWidth: 1.6))
                 .allowsHitTesting(false)
-        }
-        .overlay {
-            if let phase {
-                ProjectPhaseBorder(phase: phase, cornerRadius: 13)
-            }
         }
         .shadow(color: LiquidPalette.accentBlue.opacity(selected ? 0.38 : 0), radius: 9, y: 2)
         .animation(.easeOut(duration: 0.2), value: selected)
@@ -822,13 +820,39 @@ struct ContentView: View {
         )
     }
 
-    /// What the project is doing now, from its tickets: coding first, then measuring/review, then planning; nil when idle.
+    /// What the project is doing now: the AI call or test running live first, then its tickets' states.
+    /// Coding wins, then review, then measuring, then planning; nil when idle.
     private func projectPhase(for project: Project) -> ProjectPhase? {
-        let states = store.allItems.filter { $0.projectId == project.id }.map(\.state)
-        if states.contains(.working) { return .coding }
-        if states.contains(.measuring) { return .measuring }
-        if states.contains(.planning) { return .planning }
-        return nil
+        let items = store.allItems.filter { $0.projectId == project.id }
+        let ids = Set(items.map(\.id))
+        var phases = Set<ProjectPhase>()
+        var handedOff: Int64?
+        if store.isBusy, let active = store.activeItemId, ids.contains(active) {
+            let roles = store.activeRunModels.keys
+            if roles.contains("implement") {
+                // The worker handed off: `finishCode` reports its steps as «#id vòng N · …» while it checks the diff and runs the checks.
+                if store.busyMessage.hasPrefix("#\(active) vòng ") {
+                    handedOff = active
+                    phases.insert(.measuring)
+                } else {
+                    phases.insert(.coding)
+                }
+            }
+            if roles.contains("review") { phases.insert(.reviewing) }
+            if roles.contains(where: { ["propose", "critique", "synthesise"].contains($0) }) { phases.insert(.planning) }
+        }
+        if store.round.running, let running = store.round.runningItemId, ids.contains(running) { phases.insert(.measuring) }
+        if store.pipelineStep.keys.contains(where: ids.contains) { phases.insert(.measuring) }
+        for item in items {
+            switch item.state {
+            case .working where item.id == handedOff: phases.insert(.measuring)
+            case .working: phases.insert(.coding)
+            case .measuring: phases.insert(.measuring)
+            case .planning: phases.insert(.planning)
+            default: break
+            }
+        }
+        return [ProjectPhase.coding, .reviewing, .measuring, .planning].first(where: phases.contains)
     }
 
     @ViewBuilder
@@ -852,13 +876,14 @@ struct ContentView: View {
 
 /// The step a project's tickets are at (t21), which sets the colour of its card in the sidebar.
 enum ProjectPhase: Hashable {
-    case planning, coding, measuring
+    case planning, coding, reviewing, measuring
 
     var label: String {
         switch self {
         case .planning: return "Đang lập KH"
         case .coding: return "Đang code"
-        case .measuring: return "Đang đo/review"
+        case .reviewing: return "Đang review"
+        case .measuring: return "Đang đo/test"
         }
     }
 
@@ -866,55 +891,8 @@ enum ProjectPhase: Hashable {
         switch self {
         case .planning: return LiquidPalette.accentEmerald
         case .coding: return LiquidPalette.accentBlue
+        case .reviewing: return LiquidPalette.violetGlow
         case .measuring: return LiquidPalette.accentAmber
-        }
-    }
-}
-
-/// A bright arc that keeps running round the card's edge. Still when Reduce Motion is on; never takes clicks or drags.
-struct ProjectPhaseBorder: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let phase: ProjectPhase
-    let cornerRadius: CGFloat
-
-    var body: some View {
-        if !reduceMotion {
-            TimelineView(.animation) { context in
-                let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3) / 3
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        AngularGradient(
-                            stops: [
-                                .init(color: phase.color.opacity(0), location: 0),
-                                .init(color: phase.color, location: 0.3),
-                                .init(color: phase.color.opacity(0), location: 0.5),
-                                .init(color: phase.color.opacity(0), location: 1)
-                            ],
-                            center: .center,
-                            angle: .degrees(turn * 360)
-                        ),
-                        lineWidth: 1.6
-                    )
-                    .allowsHitTesting(false)
-            }
-        }
-    }
-}
-
-/// The card's background of a working project, breathing between 5% and 12% of the phase colour.
-struct ProjectPhaseBreath: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let phase: ProjectPhase
-    let cornerRadius: CGFloat
-
-    var body: some View {
-        if !reduceMotion {
-            TimelineView(.animation(minimumInterval: 1.0 / 20)) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(phase.color.opacity(0.085 + 0.035 * sin(t * 2 * .pi / 2.8)))
-                    .allowsHitTesting(false)
-            }
         }
     }
 }
@@ -943,5 +921,206 @@ final class RunClock: ObservableObject {
     func update(busy: Bool, running: Bool) {
         if busy { if busySince == nil { busySince = Date() } } else if busySince != nil { busySince = nil }
         if running || busy { if runningSince == nil { runningSince = Date() } } else if runningSince != nil { runningSince = nil }
+    }
+}
+
+/// Position in a repeating cycle, 0...1, for time `t` with the cycle starting `delay` seconds late.
+private func phaseCycle(_ t: Double, period: Double, delay: Double = 0) -> Double {
+    let x = (t - delay).truncatingRemainder(dividingBy: period)
+    return (x < 0 ? x + period : x) / period
+}
+
+/// Value at `u` between keyframes `(position, value)`; `eased` smooths each segment (ease-in-out).
+private func phaseKeyframe(_ u: Double, _ points: [(Double, Double)], eased: Bool = false) -> Double {
+    guard let first = points.first, let last = points.last else { return 0 }
+    if u <= first.0 { return first.1 }
+    for i in 1..<points.count where u <= points[i].0 {
+        let (p0, v0) = points[i - 1]
+        let (p1, v1) = points[i]
+        var k = (u - p0) / (p1 - p0)
+        if eased { k = k * k * (3 - 2 * k) }
+        return v0 + (v1 - v0) * k
+    }
+    return last.1
+}
+
+/// The animated backdrop of a working project's card (t21): falling code, a magnifier over text, or a notebook ticking
+/// off lines, in the phase colour on the right 62% of the card and fading out to the left. Still when Reduce Motion is on;
+/// never takes clicks or drags.
+struct ProjectPhaseBackdrop: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let phase: ProjectPhase
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .trailing) {
+                zone
+                    .frame(width: geo.size.width * 0.62, height: geo.size.height)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0),
+                                .init(color: .black, location: 0.35),
+                                .init(color: .black, location: 1)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .trailing)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var zone: some View {
+        if reduceMotion {
+            animation(at: staticTime)
+        } else {
+            TimelineView(.animation) { context in
+                animation(at: context.date.timeIntervalSinceReferenceDate)
+            }
+        }
+    }
+
+    private var staticTime: Double {
+        switch phase {
+        case .coding: return 1.5
+        case .reviewing, .measuring: return 0
+        case .planning: return 4.3
+        }
+    }
+
+    @ViewBuilder
+    private func animation(at t: Double) -> some View {
+        switch phase {
+        case .coding: ProjectCodeRain(color: phase.color, t: t)
+        case .reviewing, .measuring: ProjectReviewLens(color: phase.color, t: t)
+        case .planning: ProjectPlanNotebook(color: phase.color, t: t)
+        }
+    }
+}
+
+/// Five columns of code characters falling at their own speeds.
+private struct ProjectCodeRain: View {
+    let color: Color
+    let t: Double
+
+    private static let columns: [(chars: [String], duration: Double, delay: Double)] = [
+        (["1", "0", "{", "}", ";", "<", "/", ">"], 3.0, 0),
+        (["=>", "0", "1", "(", ")", ";", "}"], 2.2, 0.6),
+        (["{", "1", "/", "0", "<", ">", "}", ";"], 3.4, 1.1),
+        (["0", ";", "(", "1", ")", "{", "=>"], 2.6, 0.2),
+        (["}", "<", "1", ";", "0", "/", "{", ">"], 3.1, 1.5)
+    ]
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            ForEach(0..<Self.columns.count, id: \.self) { i in
+                let column = Self.columns[i]
+                let u = phaseCycle(t, period: column.duration, delay: column.delay)
+                VStack(spacing: 0) {
+                    ForEach(0..<column.chars.count, id: \.self) { j in
+                        Text(column.chars[j]).frame(height: 12)
+                    }
+                }
+                .offset(y: CGFloat(-110 + 190 * u))
+            }
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .foregroundColor(color.opacity(0.32))
+        .padding(.trailing, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+    }
+}
+
+/// Five lines of fake text with a magnifier sliding over them: right, down, then back to the start (3.6s).
+private struct ProjectReviewLens: View {
+    let color: Color
+    let t: Double
+
+    private static let widths: [CGFloat] = [0.9, 0.65, 0.8, 0.5, 0.75]
+
+    var body: some View {
+        let u = phaseCycle(t, period: 3.6)
+        let x = phaseKeyframe(u, [(0, 0), (0.25, 45), (0.5, 100), (0.75, 120), (1, 0)], eased: true)
+        let y = phaseKeyframe(u, [(0, 0), (0.25, 6), (0.5, -4), (0.75, 8), (1, 0)], eased: true)
+        ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(0..<Self.widths.count, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(color.opacity(0.3))
+                        .frame(width: 150 * Self.widths[i], height: 4)
+                }
+            }
+            .padding(.top, 2)
+            ZStack(alignment: .topLeading) {
+                Circle()
+                    .fill(color.opacity(0.18))
+                    .overlay(Circle().strokeBorder(color, lineWidth: 2))
+                    .frame(width: 22, height: 22)
+                Rectangle()
+                    .fill(color)
+                    .frame(width: 9, height: 2)
+                    .rotationEffect(.degrees(45))
+                    .offset(x: 20, y: 24)
+            }
+            .offset(x: CGFloat(x), y: CGFloat(10 + y))
+        }
+        .frame(width: 150, height: 46, alignment: .topLeading)
+        .padding(.trailing, 36)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+}
+
+/// A notebook with three lines: each bar grows left to right, then its tick pops in; 5s cycle, lines 1.2s apart.
+private struct ProjectPlanNotebook: View {
+    let color: Color
+    let t: Double
+
+    private static let barWidths: [CGFloat] = [60, 44, 52]
+
+    var body: some View {
+        Canvas { ctx, _ in
+            let page = Path(roundedRect: CGRect(x: 22, y: 4, width: 96, height: 40), cornerRadius: 4)
+            ctx.fill(page, with: .color(color.opacity(0.06)))
+            ctx.stroke(page, with: .color(color.opacity(0.4)), lineWidth: 1.5)
+            for x in [38, 56, 74, 92, 108] as [CGFloat] {
+                ctx.fill(Path(ellipseIn: CGRect(x: x - 2, y: 2, width: 4, height: 4)), with: .color(color.opacity(0.5)))
+            }
+            for row in 0..<3 {
+                let y = 11 + 11 * CGFloat(row)
+                let u = phaseCycle(t, period: 5, delay: 1.2 * Double(row))
+                let barScale = phaseKeyframe(u, [(0, 0), (0.2, 1), (1, 1)])
+                let barOpacity = phaseKeyframe(u, [(0, 1), (0.88, 1), (1, 0)])
+                let tickOpacity = phaseKeyframe(u, [(0, 0), (0.22, 0), (0.3, 1), (0.88, 1), (1, 0)])
+                let tickScale = phaseKeyframe(u, [(0, 0.3), (0.22, 0.3), (0.3, 1.25), (0.36, 1), (1, 1)])
+
+                ctx.stroke(
+                    Path(roundedRect: CGRect(x: 30, y: y, width: 7, height: 7), cornerRadius: 1.5),
+                    with: .color(color.opacity(0.6)), lineWidth: 1.4
+                )
+                let bar = Path(roundedRect: CGRect(x: 43, y: y + 1.5, width: Self.barWidths[row] * CGFloat(barScale), height: 4), cornerRadius: 2)
+                ctx.fill(bar, with: .color(color.opacity(0.5 * barOpacity)))
+
+                var tick = ctx
+                tick.opacity = tickOpacity
+                tick.translateBy(x: 33.75, y: y + 3.5)
+                tick.scaleBy(x: CGFloat(tickScale), y: CGFloat(tickScale))
+                tick.translateBy(x: -33.75, y: -(y + 3.5))
+                var path = Path()
+                path.move(to: CGPoint(x: 31, y: y + 3.5))
+                path.addLine(to: CGPoint(x: 33, y: y + 5.5))
+                path.addLine(to: CGPoint(x: 36.5, y: y + 1.5))
+                tick.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .frame(width: 150, height: 46)
+        .padding(.trailing, 36)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
     }
 }

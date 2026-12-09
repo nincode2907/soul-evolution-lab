@@ -10,6 +10,8 @@ struct PatchDiffView: View {
     var listWidth: CGFloat = 230
     /// A short word per file (path → «sửa tiếp» / «mới đụng»), shown under its name.
     var tags: [String: String] = [:]
+    /// Fixes blank panes: fresh scroll view per file, eager stack, and a note for files without diff lines.
+    var robust = false
 
     private var picked: PatchFile? { files.first { $0.path == selection } ?? files.first }
 
@@ -47,26 +49,67 @@ struct PatchDiffView: View {
             .liquidGlassCard(cornerRadius: 12)
 
             if let picked {
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 1) {
-                        ForEach(Array(picked.lines.prefix(2000).enumerated()), id: \.offset) { _, line in
-                            Text(line.isEmpty ? " " : line)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(Self.lineColor(line, scheme))
-                                .fixedSize(horizontal: true, vertical: false)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 6)
-                                .background(Self.lineBackground(line))
-                                .textSelection(.enabled)
+                if robust {
+                    robustPane(picked)
+                } else {
+                    ScrollView([.vertical, .horizontal]) {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(Array(picked.lines.prefix(2000).enumerated()), id: \.offset) { _, line in
+                                Text(line.isEmpty ? " " : line)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(Self.lineColor(line, scheme))
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 6)
+                                    .background(Self.lineBackground(line))
+                                    .textSelection(.enabled)
+                            }
                         }
+                        .frame(minHeight: minHeight, alignment: .top)
                     }
-                    .frame(minHeight: minHeight, alignment: .top)
+                    .frame(minHeight: minHeight)
+                    .padding(6)
+                    .liquidGlassCard(cornerRadius: 12)
                 }
-                .frame(minHeight: minHeight)
-                .padding(6)
-                .liquidGlassCard(cornerRadius: 12)
             }
         }
+    }
+
+    /// The right-hand pane when `robust`: one ScrollView per file, no lazy stack, capped at 2000 lines.
+    private func robustPane(_ picked: PatchFile) -> some View {
+        let hasDiffLines = picked.lines.contains { $0.hasPrefix("@@") }
+        return ScrollView([.vertical, .horizontal]) {
+            VStack(alignment: .leading, spacing: 1) {
+                if hasDiffLines {
+                    ForEach(Array(picked.lines.prefix(2000).enumerated()), id: \.offset) { _, line in
+                        Text(line.isEmpty ? " " : line)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(Self.lineColor(line, scheme))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 6)
+                            .background(Self.lineBackground(line))
+                            .textSelection(.enabled)
+                    }
+                    if picked.lines.count > 2000 {
+                        Text("Chỉ hiện 2000 dòng đầu")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(LiquidPalette.accentAmber)
+                            .padding(6)
+                    }
+                } else {
+                    Text("File này không có dòng diff để hiện (nhị phân / chỉ đổi tên / đổi quyền)")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(LiquidPalette.textMuted(scheme))
+                        .padding(10)
+                }
+            }
+            .frame(minHeight: minHeight, alignment: .top)
+        }
+        .id(picked.path)
+        .frame(minHeight: minHeight)
+        .padding(6)
+        .liquidGlassCard(cornerRadius: 12)
     }
 
     static func lineColor(_ line: String, _ scheme: ColorScheme) -> Color {

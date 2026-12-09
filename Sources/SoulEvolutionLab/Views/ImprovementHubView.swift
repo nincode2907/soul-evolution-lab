@@ -368,14 +368,14 @@ struct ImprovementHubView: View {
             if TweakFlags.on("t15") {
                 if showLiveLog || (store.isBusy && !liveLogFolded) {
                     VStack(spacing: 2) {
-                        AutoScrollLog(text: store.liveLogText, height: CGFloat(liveLogHeight), running: store.isBusy)
+                        AutoScrollLog(text: store.liveLogText, height: CGFloat(liveLogHeight), running: store.isBusy, aiTab: TweakFlags.on("t28"))
                         ResizeHandle(axis: .vertical, value: $liveLogHeight, range: 60...400)
                             .help("Kéo để đổi chiều cao log")
                     }
                 }
             } else {
             if showLiveLog || store.isBusy {
-                AutoScrollLog(text: store.liveLogText, height: 150, running: store.isBusy)
+                AutoScrollLog(text: store.liveLogText, height: 150, running: store.isBusy, aiTab: TweakFlags.on("t28"))
             }
             }
 
@@ -697,35 +697,71 @@ struct ImprovementHubView: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    if mergeMode {
-                        Image(systemName: mergePicked.contains(item.id) ? "checkmark.square.fill" : "square")
-                            .foregroundColor(mergeable ? LiquidPalette.accentBlue : LiquidPalette.textMuted(scheme))
+                if TweakFlags.on("t25") {
+                    HStack(spacing: 6) {
+                        if mergeMode {
+                            Image(systemName: mergePicked.contains(item.id) ? "checkmark.square.fill" : "square")
+                                .foregroundColor(mergeable ? LiquidPalette.accentBlue : LiquidPalette.textMuted(scheme))
+                        }
+                        Text("\(item.cycleLabel.uppercased()) · #\(item.id)")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(LiquidPalette.accentBlue)
+                            .lineLimit(1).fixedSize()
+                        if issueCount > 1 {
+                            Text("\(issueCount) vấn đề").font(.system(size: 9.5, weight: .bold))
+                                .lineLimit(1).fixedSize()
+                                .foregroundColor(.white).padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(LiquidPalette.accentEmerald))
+                        }
+                        Spacer(minLength: 0)
                     }
-                    Text("\(item.cycleLabel.uppercased()) · #\(item.id)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(LiquidPalette.accentBlue)
-                    if issueCount > 1 {
-                        Text("\(issueCount) vấn đề").font(.system(size: 10, weight: .bold))
-                            .foregroundColor(.white).padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(LiquidPalette.accentEmerald))
+                    Text(item.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            compactStatePill(item.state, item: item)
+                            Spacer(minLength: 0)
+                            ticketCostLine(item)
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            compactStatePill(item.state, item: item)
+                            ticketCostLine(item)
+                        }
                     }
-                    Spacer()
-                    statePill(item.state, item: item)
-                }
-                Text(item.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(LiquidPalette.textPrimary(scheme))
-                    .lineLimit(2)
-                let cost = store.ticketCost(itemId: item.id)
-                if item.state.isTerminal {
-                    Text(resolvedLine(item) + (cost > 0 ? " · \(cost.usdText)" : ""))
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(item.state == .merged ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
-                } else if cost > 0 {
-                    Text(cost.usdText)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(LiquidPalette.accentAmber)
+                } else {
+                    HStack {
+                        if mergeMode {
+                            Image(systemName: mergePicked.contains(item.id) ? "checkmark.square.fill" : "square")
+                                .foregroundColor(mergeable ? LiquidPalette.accentBlue : LiquidPalette.textMuted(scheme))
+                        }
+                        Text("\(item.cycleLabel.uppercased()) · #\(item.id)")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(LiquidPalette.accentBlue)
+                        if issueCount > 1 {
+                            Text("\(issueCount) vấn đề").font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.white).padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(Capsule().fill(LiquidPalette.accentEmerald))
+                        }
+                        Spacer()
+                        statePill(item.state, item: item)
+                    }
+                    Text(item.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
+                        .lineLimit(2)
+                    let cost = store.ticketCost(itemId: item.id)
+                    if item.state.isTerminal {
+                        Text(resolvedLine(item) + (cost > 0 ? " · \(cost.usdText)" : ""))
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundColor(item.state == .merged ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
+                    } else if cost > 0 {
+                        Text(cost.usdText)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundColor(LiquidPalette.accentAmber)
+                    }
                 }
             }
             .padding(12)
@@ -872,15 +908,29 @@ struct ImprovementHubView: View {
     private func ticketHeader(_ item: ImprovementItem) -> some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    LiquidPill(text: "\(item.cycleLabel) · #\(item.id)", tint: LiquidPalette.accentBlue, filled: true)
-                    statePill(item.state, item: item)
-                    if item.worktreePath != nil {
-                        LiquidPill(text: item.codeRoundLabel, tint: LiquidPalette.accentBlue)
-                            .help("Mỗi lần code → review là một vòng của ticket")
+                if TweakFlags.on("t25") {
+                    HStack(spacing: 6) {
+                        compactBadge("\(item.cycleLabel) · #\(item.id)", tint: LiquidPalette.accentBlue, filled: true)
+                        compactStatePill(item.state, item: item)
+                        if item.worktreePath != nil {
+                            compactBadge(item.codeRoundLabel, tint: LiquidPalette.accentBlue)
+                                .help("Mỗi lần code → review là một vòng của ticket")
+                        }
+                        if let branch = item.branch {
+                            Text(branch).font(.system(size: 10.5, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
+                        }
                     }
-                    if let branch = item.branch {
-                        Text(branch).font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
+                } else {
+                    HStack(spacing: 8) {
+                        LiquidPill(text: "\(item.cycleLabel) · #\(item.id)", tint: LiquidPalette.accentBlue, filled: true)
+                        statePill(item.state, item: item)
+                        if item.worktreePath != nil {
+                            LiquidPill(text: item.codeRoundLabel, tint: LiquidPalette.accentBlue)
+                                .help("Mỗi lần code → review là một vòng của ticket")
+                        }
+                        if let branch = item.branch {
+                            Text(branch).font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(1)
+                        }
                     }
                 }
                 Text(item.title)
@@ -1320,7 +1370,8 @@ struct ImprovementHubView: View {
                 roundDiffHeader(item: item, r)
                 if let rf = r.files, !rf.isEmpty {
                     PatchDiffView(files: rf, selection: Binding(get: { diffFile[item.id] }, set: { diffFile[item.id] = $0 }),
-                                  tags: Dictionary(uniqueKeysWithValues: rf.compactMap { f in r.tag(for: f.path).map { (f.path, $0) } }))
+                                  tags: Dictionary(uniqueKeysWithValues: rf.compactMap { f in r.tag(for: f.path).map { (f.path, $0) } }),
+                                  robust: TweakFlags.on("t18"))
                 } else {
                     Text(r.files == nil ? "Lab không đọc được commit cuối của vòng này (nhánh đã xoá, hoặc vòng cũ chưa ghi commit)." : "Vòng này không đổi file nào.")
                         .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -1328,7 +1379,8 @@ struct ImprovementHubView: View {
             } else if files.isEmpty {
                 Text("Chưa có thay đổi nào so với điểm tách nhánh.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
             } else {
-                PatchDiffView(files: files, selection: Binding(get: { diffFile[item.id] }, set: { diffFile[item.id] = $0 }))
+                PatchDiffView(files: files, selection: Binding(get: { diffFile[item.id] }, set: { diffFile[item.id] = $0 }),
+                              robust: TweakFlags.on("t18"))
             }
         } else {
             Text("Chưa có thay đổi: ticket chưa code.").font(.system(size: 12.5)).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -2032,6 +2084,58 @@ struct ImprovementHubView: View {
             stage = .plan
         }
         selectedTurnIds.removeAll()
+    }
+
+    /// Colour of a ticket's state: amber waits for the owner, blue runs, green is done, red failed; nil for the rest (t25).
+    private func stateStripeColor(_ state: ItemState, item: ImprovementItem) -> Color? {
+        if item.title.hasPrefix(LabStore.gateTestPrefix), state == .resultReady { return LiquidPalette.accentEmerald }
+        if state.needsOwnerAttention { return LiquidPalette.accentAmber }
+        if state == .merged { return LiquidPalette.accentEmerald }
+        if state == .failed || state == .pausedLimit { return LiquidPalette.accentCoral }
+        if state.isActive { return LiquidPalette.accentBlue }
+        return nil
+    }
+
+    /// Small pill with fixed one-line text, for ticket cards and the ticket header (t25).
+    private func compactBadge(_ text: String, tint: Color, filled: Bool = false, dot: Bool = false, help: String = "") -> some View {
+        HStack(spacing: 4) {
+            if dot { Circle().fill(tint).frame(width: 5, height: 5) }
+            Text(text)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundColor(filled ? .white : tint.opacity(0.92))
+                .lineLimit(1)
+        }
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(filled ? tint.opacity(scheme == .dark ? 0.34 : 0.85) : (scheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.05))))
+        .overlay(Capsule().stroke(filled ? tint.opacity(0.55) : (scheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.10)), lineWidth: 1))
+        .help(help)
+    }
+
+    /// Compact state badge; a long label is shortened and the full one stays in the tooltip (t25).
+    private func compactStatePill(_ state: ItemState, item: ImprovementItem) -> some View {
+        let measured = item.title.hasPrefix(LabStore.gateTestPrefix) && state == .resultReady
+        let full = measured ? "Đã đo" : state.label
+        let text = full.count > 14 ? full.replacingOccurrences(of: "kế hoạch", with: "KH").replacingOccurrences(of: " (hạn mức)", with: "") : full
+        let tint = stateStripeColor(state, item: item) ?? LiquidPalette.textSecondary(scheme)
+        return compactBadge(text, tint: tint, filled: state.needsOwnerAttention || measured, dot: true, help: full)
+    }
+
+    /// Cost line at the foot of a ticket card; a closed ticket says when and why first (t25).
+    @ViewBuilder
+    private func ticketCostLine(_ item: ImprovementItem) -> some View {
+        let cost = store.ticketCost(itemId: item.id)
+        if item.state.isTerminal {
+            Text(resolvedLine(item) + (cost > 0 ? " · \(cost.usdText)" : ""))
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(item.state == .merged ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
+                .lineLimit(1)
+        } else if cost > 0 {
+            Text(cost.usdText)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(LiquidPalette.accentAmber)
+        }
     }
 
     private func statePill(_ state: ItemState, item: ImprovementItem? = nil) -> some View {

@@ -55,9 +55,37 @@ struct CommitGroup: Identifiable, Equatable {
 
 /// git work for the commit panel: plain functions, run off the main thread.
 enum GitCommitOps {
+    private static let readOnlyCommands: Set<String> = ["status", "diff", "rev-parse", "merge-base", "log"]
+
+    /// Read-only commands skip git's optional index refresh, so they never hold index.lock while a commit runs.
     static func git(_ args: [String], repo: String, env: [String: String] = [:], timeout: Double = 20) -> CommandOutput? {
         guard let bin = GitInspector.gitBinary() else { return nil }
+        var env = env
+        if TweakFlags.on("t26"), let sub = args.first, readOnlyCommands.contains(sub) { env["GIT_OPTIONAL_LOCKS"] = "0" }
         return try? ProcessRunner.run(executable: bin, arguments: ["-C", repo] + args, extraEnv: env, timeoutSeconds: timeout)
+    }
+
+    private static func isLockError(_ out: CommandOutput) -> Bool {
+        out.exitCode != 0 && (out.stderr + out.stdout).contains("index.lock")
+    }
+
+    /// A write command; with t26 it waits a little and retries (up to 3 times) when another git process holds index.lock.
+    private static func gitWrite(_ args: [String], repo: String, env: [String: String], timeout: Double) -> CommandOutput? {
+        var out = git(args, repo: repo, env: env, timeout: timeout)
+        guard TweakFlags.on("t26") else { return out }
+        var retries = 0
+        while retries < 3, let o = out, isLockError(o) {
+            retries += 1
+            Thread.sleep(forTimeInterval: 0.4 * Double(retries))
+            out = git(args, repo: repo, env: env, timeout: timeout)
+        }
+        return out
+    }
+
+    private static func failureText(_ out: CommandOutput) -> String {
+        let text = (out.stderr.isEmpty ? out.stdout : out.stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard TweakFlags.on("t26"), isLockError(out) else { return text }
+        return text + "\nGit đang bận hoặc còn sót file khoá index.lock (đã thử lại 3 lần). Đợi tiến trình git khác xong, hoặc xoá file khoá nếu không có git nào đang chạy, rồi bấm Commit lại."
     }
 
     /// ProcessRunner hides the global git config; a commit must carry the owner's own identity.
@@ -168,14 +196,14 @@ enum GitCommitOps {
     /// Stages and commits only the given paths. Returns the short hash, or the reason it failed.
     static func commit(repo: String, message: String, pathspec: [String]) -> (hash: String?, error: String?) {
         let env = ownerEnv()
-        guard let add = git(["add", "-A", "--"] + pathspec, repo: repo, env: env, timeout: 30) else { return (nil, "Không tìm thấy lệnh git trên máy.") }
-        guard add.exitCode == 0 else { return (nil, (add.stderr.isEmpty ? add.stdout : add.stderr).trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard let add = gitWrite(["add", "-A", "--"] + pathspec, repo: repo, env: env, timeout: 30) else { return (nil, "Không tìm thấy lệnh git trên máy.") }
+        guard add.exitCode == 0 else { return (nil, failureText(add)) }
         let m = CommitMessage(raw: message)
         var args = ["commit", "-m", m.subject]
         if !m.body.isEmpty { args += ["-m", m.body] }
         args += ["--"] + pathspec
-        guard let out = git(args, repo: repo, env: env, timeout: 120) else { return (nil, "Không tìm thấy lệnh git trên máy.") }
-        guard out.exitCode == 0 else { return (nil, (out.stderr.isEmpty ? out.stdout : out.stderr).trimmingCharacters(in: .whitespacesAndNewlines)) }
+        guard let out = gitWrite(args, repo: repo, env: env, timeout: 120) else { return (nil, "Không tìm thấy lệnh git trên máy.") }
+        guard out.exitCode == 0 else { return (nil, failureText(out)) }
         let head = git(["rev-parse", "--short", "HEAD"], repo: repo)?.stdout.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return (head.isEmpty ? nil : head, head.isEmpty ? "Đã commit nhưng không đọc được mã commit." : nil)
     }
@@ -457,7 +485,7 @@ final class GitCommitModel: ObservableObject {
         refreshDerived()
     }
 
-    func commit(_ id: UUID, store: LabStore, repo: String, applyBump: Bool = false) async {
+    func commit(_ id: UUID, store: LabStore, repo: String, applyBump: Bool = false, refresh: Bool = true) async {
         guard busyGroup == nil, let g = groups.first(where: { $0.id == id }), g.hash == nil,
               !g.files.isEmpty, !g.messageIsEmpty else { return }
         busyGroup = id
@@ -489,17 +517,27 @@ final class GitCommitModel: ObservableObject {
             note = "Đã nâng phiên bản lên \(text)" + (r.tag != nil ? " (tag \(text) chỉ nằm trên máy cho tới khi Push)." : ".")
             if r.tag != nil { refreshTags() }
         }
-        reload(repo: repo)
-        store.refreshAll()
+        if refresh || !TweakFlags.on("t26") {
+            reload(repo: repo)
+            store.refreshAll()
+        }
     }
 
     /// The waiting commits the owner left ticked, in order; stops at the first failure.
+    /// With t26 the page reloads once, after the last commit or when it stops on an error.
     func commitSelected(store: LabStore, repo: String, applyBump: Bool = false) {
         let ids = selected.filter { !$0.messageIsEmpty }.map(\.id)
         Task { @MainActor in
-            for id in ids {
-                await commit(id, store: store, repo: repo, applyBump: applyBump)
-                if error != nil { break }
+            for (n, id) in ids.enumerated() {
+                let isLast = n == ids.count - 1
+                await commit(id, store: store, repo: repo, applyBump: applyBump, refresh: TweakFlags.on("t26") ? isLast : true)
+                if error != nil {
+                    if TweakFlags.on("t26"), !isLast {
+                        reload(repo: repo)
+                        store.refreshAll()
+                    }
+                    break
+                }
             }
         }
     }
@@ -589,13 +627,14 @@ final class GitCommitModel: ObservableObject {
         pushing = true
         error = nil
         note = nil
+        if TweakFlags.on("t26") { pushCheckText = nil }
         let tags = unpushedTags
         Task.detached(priority: .userInitiated) {
             let r = CommitGit.push(repo: repo, tags: tags)
             await MainActor.run {
                 self.pushing = false
                 if r.ok { self.note = "Đã push \(self.upstream ?? "nhánh hiện tại")" + (tags.isEmpty ? "." : " và tag \(tags.joined(separator: ", ")).") } else { self.error = "Push lỗi: \(r.message)" }
-                self.recheck(store: store, repo: repo)
+                if r.ok, TweakFlags.on("t26") { self.checkPush(store: store, repo: repo) } else { self.recheck(store: store, repo: repo) }
             }
         }
     }
@@ -626,6 +665,22 @@ final class GitCommitModel: ObservableObject {
 }
 
 // MARK: - View
+
+/// Tick / warning icon of the push check: pops up in place with a spring when it appears.
+private struct PushCheckIcon: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let name: String
+    let color: Color
+    @State private var shown = false
+
+    var body: some View {
+        Image(systemName: name)
+            .foregroundColor(color)
+            .scaleEffect(shown || reduceMotion ? 1 : 0.2)
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .onAppear { withAnimation(.spring(response: 0.38, dampingFraction: 0.5)) { shown = true } }
+    }
+}
 
 struct GitCommitPanel: View {
     @Environment(\.colorScheme) private var scheme
@@ -826,6 +881,37 @@ struct GitCommitPanel: View {
 
     /// What the last «Kiểm tra push» found: green tick when everything is on the remote, amber otherwise.
     @ViewBuilder private var pushCheckResult: some View {
+        if TweakFlags.on("t26") { pushCheckResultInPlace } else { pushCheckResultSliding }
+    }
+
+    /// Loading and result share one spot: they fade and scale in place, and the icon pops with a spring.
+    private var pushCheckResultInPlace: some View {
+        ZStack(alignment: .leading) {
+            if model.checkingPush {
+                HStack(spacing: 4) {
+                    PulsingDot(color: LiquidPalette.accentBlue, size: 6)
+                    Text("Đang hỏi git và remote…")
+                        .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                        .shimmer()
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+            } else if let text = model.pushCheckText {
+                let color = model.pushCheckGood ? LiquidPalette.accentEmerald : LiquidPalette.accentAmber
+                HStack(alignment: .top, spacing: 6) {
+                    PushCheckIcon(name: model.pushCheckGood ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", color: color)
+                    Text(text)
+                        .font(.system(size: 11.5, weight: .medium)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .leading)))
+            }
+        }
+        .animation(.easeOut(duration: 0.25), value: model.checkingPush)
+        .animation(.easeOut(duration: 0.25), value: model.pushCheckText)
+    }
+
+    @ViewBuilder private var pushCheckResultSliding: some View {
         Group {
             if model.checkingPush {
                 Text("Đang hỏi git và remote…")

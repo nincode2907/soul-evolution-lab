@@ -3,7 +3,7 @@ import SoulLabKit
 
 /// A log that follows its last line while it grows. Lines are coloured by what they are (error, warning, done, the AI's words,
 /// a tool it called) and the AI's markdown shows as formatting. A toolbar above the text holds the clock (while the run goes on),
-/// «Tất cả / Chỉ lỗi», «Sao chép lỗi» and the follow button, so nothing floats over the text. While `running`, the last line ends
+/// «AI thinking / Tất cả / Chỉ lỗi», «Sao chép lỗi» and the follow button, so nothing floats over the text. While `running`, the last line ends
 /// with a pulsing dot. The arrow button turns following off to read older lines (the log keeps growing underneath) and on again.
 struct AutoScrollLog: View {
     @Environment(\.colorScheme) private var scheme
@@ -15,10 +15,19 @@ struct AutoScrollLog: View {
     var running: Bool = false
     /// When the run began; without it the clock counts from the moment `running` turned on.
     var since: Date? = nil
+    /// Show the «AI thinking» tab (only the AI's words) and open on it.
+    var aiTab: Bool = false
     @State private var follow = true
-    @State private var errorsOnly = false
+    @State private var picked: Filter?
     @State private var copied = false
     @State private var startedAt: Date?
+
+    private enum Filter: Equatable { case ai, all, errors }
+
+    private var filter: Filter {
+        let f = picked ?? (aiTab ? .ai : .all)
+        return f == .ai && !aiTab ? .all : f
+    }
 
     /// Only the tail is drawn: a long log must not make every poll slow.
     private static let maxLines = 600
@@ -29,17 +38,48 @@ struct AutoScrollLog: View {
         var lastKind: LogKind = .plain
         var lineCount: Int
         var errors: Int
+        var aiTurns: Int = 0
+    }
+
+    /// The AI's messages, one per turn, without the blank lines that trail them.
+    private static func aiTurns(_ lines: [String], _ kinds: [LogKind]) -> [[(String, LogKind)]] {
+        var turns: [[(String, LogKind)]] = []
+        var current: [(String, LogKind)] = []
+        func close() {
+            while let l = current.last, l.0.trimmingCharacters(in: .whitespaces).isEmpty { current.removeLast() }
+            if !current.isEmpty { turns.append(current) }
+            current = []
+        }
+        for (i, kind) in kinds.enumerated() {
+            guard kind == .ai else { close(); continue }
+            let l = lines[i].trimmingCharacters(in: .whitespaces)
+            if l.hasPrefix("Claude:") || l.hasPrefix("Codex:") { close() }
+            current.append((lines[i], kind))
+        }
+        close()
+        return turns
     }
 
     private func shown() -> Shown {
         let lines = text.components(separatedBy: .newlines)
         let kinds = text.isEmpty ? [] : LogLines.classify(lines)
         let errors = kinds.filter { $0 == .error }.count
+        let turns = aiTab ? Self.aiTurns(lines, kinds) : []
         var rows = Array(zip(lines, kinds))
-        if errorsOnly { rows = rows.filter { $0.1.isError } }
+        switch filter {
+        case .errors: rows = rows.filter { $0.1.isError }
+        case .ai:
+            // A blank row between turns so each message reads on its own.
+            rows = []
+            for turn in turns {
+                if !rows.isEmpty { rows.append(("", .plain)) }
+                rows += turn
+            }
+        case .all: break
+        }
         if rows.count > Self.maxLines { rows = Array(rows.suffix(Self.maxLines)) }
         while let l = rows.last, l.0.trimmingCharacters(in: .whitespaces).isEmpty { rows.removeLast() }
-        guard let last = rows.last else { return Shown(body: AttributedString(), last: nil, lineCount: 0, errors: errors) }
+        guard let last = rows.last else { return Shown(body: AttributedString(), last: nil, lineCount: 0, errors: errors, aiTurns: turns.count) }
         var body = AttributedString()
         let older = Array(rows.dropLast())
         var segments: [AttributedString] = []
@@ -63,7 +103,7 @@ struct AutoScrollLog: View {
         }
         let lastText = last.1 == .ai ? aiText(last.0) : styled(last.0, last.1)
         return Shown(body: body, last: lastText, lastKind: last.1 == .success && last.0.hasPrefix("■") ? .success : last.1,
-                     lineCount: rows.count, errors: errors)
+                     lineCount: rows.count, errors: errors, aiTurns: turns.count)
     }
 
     private func aiText(_ text: String) -> AttributedString {
@@ -101,11 +141,12 @@ struct AutoScrollLog: View {
         let view = shown()
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 6) {
-                toolbar(proxy, errors: view.errors, lines: view.lineCount)
+                toolbar(proxy, errors: view.errors, aiTurns: view.aiTurns, lines: view.lineCount)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         if text.isEmpty || view.last == nil {
-                            Text(text.isEmpty ? placeholder : "(Chưa có dòng lỗi)")
+                            Text(text.isEmpty ? placeholder
+                                 : filter == .ai ? "(AI chưa nói gì — bấm Tất cả để xem log đầy đủ)" : "(Chưa có dòng lỗi)")
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(LiquidPalette.textMuted(scheme))
                         } else {
@@ -131,7 +172,7 @@ struct AutoScrollLog: View {
             .liquidGlassCard(cornerRadius: 10)
             .editable("liveLog.box", "Khung log tự cuộn")
             .onChange(of: text) { _ in if follow { scrollToEnd(proxy) } }
-            .onChange(of: errorsOnly) { _ in if follow { DispatchQueue.main.async { scrollToEnd(proxy) } } }
+            .onChange(of: filter) { _ in if follow { DispatchQueue.main.async { scrollToEnd(proxy) } } }
             .onAppear {
                 if running, startedAt == nil { startedAt = since ?? Date() }
                 DispatchQueue.main.async { scrollToEnd(proxy) }
@@ -173,13 +214,17 @@ struct AutoScrollLog: View {
 
     // MARK: Toolbar
 
-    private func toolbar(_ proxy: ScrollViewProxy, errors: Int, lines: Int) -> some View {
+    private func toolbar(_ proxy: ScrollViewProxy, errors: Int, aiTurns: Int, lines: Int) -> some View {
         HStack(spacing: 8) {
             clock(lines: lines)
             Spacer(minLength: 8)
             HStack(spacing: 0) {
-                chip("Tất cả", on: !errorsOnly) { errorsOnly = false }
-                chip(errors > 0 ? "Chỉ lỗi (\(errors))" : "Chỉ lỗi", on: errorsOnly, tint: LiquidPalette.accentCoral) { errorsOnly = true }
+                if aiTab {
+                    chip(aiTurns > 0 ? "AI thinking (\(aiTurns))" : "AI thinking", on: filter == .ai) { picked = .ai }
+                        .help("Chỉ lời AI nói: nó định làm gì, kiểm tra thêm gì, kết luận ra sao.")
+                }
+                chip("Tất cả", on: filter == .all) { picked = .all }
+                chip(errors > 0 ? "Chỉ lỗi (\(errors))" : "Chỉ lỗi", on: filter == .errors, tint: LiquidPalette.accentCoral) { picked = .errors }
             }
             .background(Capsule().fill(scheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06)))
             Button { copyErrors() } label: {
