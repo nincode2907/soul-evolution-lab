@@ -13,6 +13,10 @@ public struct BirthSpec: Equatable, Sendable {
     public var effort: String?
     /// The owner's skill the AI follows when it sets the repo up (`project-ai-bootstrap`).
     public var skillPath: String
+    /// Files settled in «Phòng ý tưởng» (docs/idea.md, features.md, plan.md, ban-bac.md), written by the «Tệp nền» step.
+    public var docs: [String: String] = [:]
+    /// One ticket per milestone of the settled plan, created once the project is registered.
+    public var tickets: [BirthTicket] = []
 
     public init(name: String, idea: String, kind: ProjectKind, root: String = Portfolio.defaultRoot, createGitHub: Bool = true,
                 aiBootstrap: Bool = true, provider: WorkerProvider = .claude, model: String = "", effort: String? = "medium",
@@ -29,7 +33,13 @@ public struct BirthSpec: Equatable, Sendable {
 }
 
 public enum BirthStepID: String, CaseIterable, Sendable {
-    case folder, git, files, ports, docker, manifest, register, ai, commit, github
+    case folder, git, files, ports, docker, manifest, register, tickets, ai, commit, github
+}
+
+public struct BirthTicket: Equatable, Sendable {
+    public var title: String
+    public var summary: String
+    public init(title: String, summary: String) { self.title = title; self.summary = summary }
 }
 
 public struct BirthStep: Equatable, Sendable, Identifiable {
@@ -52,7 +62,9 @@ public enum ProjectBirth {
         var steps: [BirthStep] = [
             BirthStep(id: .folder, title: "Tạo thư mục", detail: spec.repoPath),
             BirthStep(id: .git, title: "Khởi tạo git", detail: "git init, nhánh main"),
-            BirthStep(id: .files, title: "Tệp nền", detail: "README.md, .gitignore, docs/idea.md (ý tưởng của sếp), AGENTS.md khung"),
+            BirthStep(id: .files, title: spec.docs.isEmpty ? "Tệp nền" : "Tệp nền và bản thiết kế",
+                      detail: spec.docs.isEmpty ? "README.md, .gitignore, docs/idea.md (ý tưởng của sếp), AGENTS.md khung"
+                          : "README.md, .gitignore, AGENTS.md khung, " + spec.docs.keys.sorted().joined(separator: ", ")),
         ]
         if spec.kind.hasServer {
             steps.append(BirthStep(id: .ports, title: "Xin khối cổng ở Dev Hub",
@@ -66,6 +78,9 @@ public enum ProjectBirth {
             steps.append(BirthStep(id: .manifest, title: "Manifest extension", detail: "manifest.json (Manifest V3) bản 0.1.0"))
         }
         steps.append(BirthStep(id: .register, title: "Đăng ký vào My Lab", detail: "Theo dõi sức khỏe, hồ sơ, Lab cải tiến"))
+        if !spec.tickets.isEmpty {
+            steps.append(BirthStep(id: .tickets, title: "Tạo \(spec.tickets.count) ticket trong Lab cải tiến", detail: "Mỗi mốc của kế hoạch là một ticket: " + spec.tickets.map(\.title).joined(separator: " · ")))
+        }
         steps.append(BirthStep(id: .ai, title: "AI dựng nền theo skill của sếp",
                                detail: "\(spec.provider.displayName)/\(spec.model) làm theo \((spec.skillPath as NSString).deletingLastPathComponent.components(separatedBy: "/").last ?? "skill"): AGENTS.md, quy ước, môi trường chạy",
                                enabled: spec.aiBootstrap))
@@ -117,9 +132,10 @@ public enum ProjectBirth {
                 case .files:
                     try write("README.md", "# \(spec.name)\n\n\(spec.idea)\n")
                     try write(".gitignore", gitignore(for: spec.kind))
+                    for (rel, text) in spec.docs.sorted(by: { $0.key < $1.key }) { try write(rel, text) }
                     try write("docs/idea.md", "# Ý tưởng ban đầu\n\n\(spec.idea)\n\nLoại project: \(spec.kind.label).\n")
                     try write("AGENTS.md", "# \(spec.name)\n\n\(spec.idea)\n\n## Git workflow\n\n- Làm trên nhánh hiện tại; chỉ commit hoặc push khi chủ sở hữu yêu cầu.\n")
-                    steps[i].message = "README.md, .gitignore, docs/idea.md, AGENTS.md"
+                    steps[i].message = spec.docs.isEmpty ? "README.md, .gitignore, docs/idea.md, AGENTS.md" : "README.md, .gitignore, AGENTS.md, \(spec.docs.count) tệp docs"
 
                 case .ports:
                     if let existing = hubEntry(), let b = existing.portBlock {
@@ -160,6 +176,15 @@ public enum ProjectBirth {
                                                      priority: known.count + 1, dataPolicy: .allowAll))
                     }
                     steps[i].message = "id \(spec.slug)"
+
+                case .tickets:
+                    let existing = try db.listItems(projectId: spec.slug)
+                    var made: [String] = []
+                    for t in spec.tickets where !existing.contains(where: { $0.title == t.title }) {
+                        let item = try db.createItem(projectId: spec.slug, title: t.title, summary: t.summary, kind: .capability)
+                        made.append("#\(item.id)")
+                    }
+                    steps[i].message = made.isEmpty ? "đã có đủ ticket" : made.joined(separator: ", ")
 
                 case .ai:
                     guard let project = try db.listProjects().first(where: { $0.id == spec.slug }) else { throw BirthError.failed("Project chưa được đăng ký vào lab.") }
@@ -247,6 +272,7 @@ public enum ProjectBirth {
         ## Việc lab đã làm xong
         \(facts.joined(separator: "\n"))
         - Đã có: git (nhánh main), README.md, .gitignore, docs/idea.md, AGENTS.md khung\(spec.kind == .dockerWeb ? ", compose.yaml, .env.example" : "")\(spec.kind == .chromeExtension ? ", manifest.json" : "").
+        \(spec.docs.isEmpty ? "" : "- Bản thiết kế sếp đã chốt ở Phòng ý tưởng: \(spec.docs.keys.sorted().joined(separator: ", ")). ĐỌC TRƯỚC khi dựng nền; chọn công nghệ và quy ước theo đó. Không sửa các tệp này; chưa làm chức năng nào (mỗi mốc đã là một ticket riêng).")
 
         ## Kết thúc
         Trả lời ngắn bằng tiếng Việt: đã tạo/sửa file nào, việc nào còn cần chủ sở hữu quyết.

@@ -7,6 +7,9 @@ struct NewProjectSheet: View {
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
     @Environment(\.dismiss) private var dismiss
+    /// Filled when the owner skips the discussion in «Phòng ý tưởng».
+    var initialName = ""
+    var initialIdea = ""
 
     @State private var name = ""
     @State private var idea = ""
@@ -138,6 +141,8 @@ struct NewProjectSheet: View {
         }
         .frame(width: 720)
         .onAppear {
+            if name.isEmpty { name = initialName }
+            if idea.isEmpty { idea = initialIdea }
             provider = store.defaultWorkerProvider
             model = store.defaultWorkerModel
             effort = store.defaultWorkerEffort

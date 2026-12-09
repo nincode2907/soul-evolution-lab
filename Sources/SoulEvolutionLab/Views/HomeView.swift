@@ -7,7 +7,8 @@ struct HomeView: View {
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
     // For screenshots: SOUL_LAB_START=newproject opens the sheet at launch.
-    @State private var showNewProject = ProcessInfo.processInfo.environment["SOUL_LAB_START"] == "newproject"
+    // SOUL_LAB_START=idea with SOUL_LAB_IDEA=<draft id> opens that saved draft of «Phòng ý tưởng».
+    @State private var showNewProject = ["newproject", "idea"].contains(ProcessInfo.processInfo.environment["SOUL_LAB_START"] ?? "")
     @State private var showAllSuggestions = false
     @State private var filter = ""
     @State private var spinning = false
@@ -23,6 +24,7 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 header.editable("home.header", "Đầu trang Nhà")
+                IdeaDraftsSection(room: eco.ideas) { id in openRoom(id) }
                 if !eco.suggestions.isEmpty { todayCard.editable("home.today", "Việc nên làm hôm nay") }
                 if eco.entries.isEmpty {
                     if eco.scanning {
@@ -54,8 +56,11 @@ struct HomeView: View {
             if scanning { withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { spinning = true } }
             else { withAnimation(.easeOut(duration: 0.25)) { spinning = false } }
         }
-        .onAppear { if eco.lastScan == nil { store.refreshEcosystem() } }
-        .sheet(isPresented: $showNewProject) { NewProjectSheet().environmentObject(store) }
+        .onAppear {
+            if eco.lastScan == nil { store.refreshEcosystem() }
+            if let id = ProcessInfo.processInfo.environment["SOUL_LAB_IDEA"], eco.ideas.draft == nil { eco.ideas.open(id) }
+        }
+        .sheet(isPresented: $showNewProject, onDismiss: { eco.ideas.close() }) { IdeaRoomSheet(room: eco.ideas).environmentObject(store) }
     }
 
     private var header: some View {
@@ -82,7 +87,7 @@ struct HomeView: View {
             .buttonStyle(LiquidGlassButtonStyle())
             .disabled(eco.scanning)
             Button {
-                showNewProject = true
+                openRoom(nil)
             } label: { Label("Tạo project mới", systemImage: "plus") }
             .buttonStyle(LiquidGlassButtonStyle(prominent: true))
         }
@@ -181,6 +186,13 @@ struct HomeView: View {
                 if let id = e.labProjectId {
                     Button("Mở") { open(id, .overview) }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
                     Button("Vận hành") { open(id, .operate) }.buttonStyle(LiquidGlassButtonStyle())
+                    if let plan = eco.ideas.plan(forProject: id) {
+                        Button { openRoom(plan.id) } label: {
+                            Label("Kế hoạch \(plan.blueprint.doneTaskCount)/\(plan.blueprint.taskCount)", systemImage: "checklist")
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentEmerald))
+                        .help("Checklist theo kế hoạch đã chốt ở Phòng ý tưởng")
+                    }
                     let waiting = store.inboxItems.filter { $0.projectId == id }.count
                     if waiting > 0 {
                         Button("\(waiting) chờ duyệt") { open(id, .improvement) }.buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentCoral))
@@ -229,8 +241,64 @@ struct HomeView: View {
         return days < 60 ? "\(days) ngày trước" : "\(days / 30) tháng trước"
     }
 
+    /// «Phòng ý tưởng»: a new draft (nil) or one saved earlier.
+    private func openRoom(_ id: String?) {
+        if let id { eco.ideas.open(id) } else { eco.ideas.draft = nil }
+        showNewProject = true
+    }
+
     private func open(_ projectId: String, _ destination: SidebarDestination) {
         store.selectProject(projectId)
         store.destination = destination
+    }
+}
+
+
+/// Drafts still being talked over in «Phòng ý tưởng», so an idea left for later is one click away.
+struct IdeaDraftsSection: View {
+    @Environment(\.colorScheme) private var scheme
+    @ObservedObject var room: IdeaRoomStore
+    let open: (String) -> Void
+
+    var body: some View {
+        let list = room.openDrafts
+        if !list.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("ĐANG BÀN Ý TƯỞNG · \(list.count)").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
+                    .foregroundColor(LiquidPalette.textMuted(scheme))
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 290, maximum: 420), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+                    ForEach(Array(list.enumerated()), id: \.element.id) { i, d in card(d).appearAnimation(index: i) }
+                }
+            }
+        }
+    }
+
+    private func card(_ d: IdeaDraft) -> some View {
+        let s = d.blueprint.settled
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                Image(systemName: "lightbulb.max").font(.system(size: 18)).foregroundColor(LiquidPalette.accentAmber).frame(width: 32, height: 32)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(LiquidPalette.accentAmber.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(d.displayName).font(.system(size: 14, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme)).lineLimit(1)
+                    Text(d.idea.isEmpty ? "Chưa viết ý tưởng" : d.idea).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).lineLimit(2)
+                }
+                Spacer()
+                if room.busy && room.draft?.id == d.id { PulsingDot(color: LiquidPalette.accentBlue, size: 6) }
+            }
+            HStack(spacing: 8) {
+                Text(d.stage == .finalize ? "Đang chốt" : (d.messages.isEmpty ? "Chưa bàn" : "\(d.messages.count) lượt · chốt \(s.done)/\(s.total)"))
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                Spacer()
+                Button("Bàn tiếp") { open(d.id) }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                Menu {
+                    Button("Xoá nháp", role: .destructive) { withAnimation { room.delete(d.id) } }
+                } label: { Image(systemName: "ellipsis.circle") }
+                    .menuStyle(.borderlessButton).frame(width: 28)
+            }
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassCard(cornerRadius: 14)
     }
 }

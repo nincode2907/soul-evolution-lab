@@ -23,8 +23,9 @@ public enum ProjectIconLocator {
 
     /// Folders searched when no fixed candidate exists (monorepos, browser extensions, branding folders);
     /// `*` stands for one directory level.
+    /// A brand folder's `icons/` comes before the folder itself: it holds the icon cut to size, the folder the source artwork.
     public static let searchDirs: [String] = [
-        "assets/branding", "assets", "branding",
+        "assets/branding/icons", "assets/branding", "assets/brand/icons", "assets/brand", "assets", "branding",
         "apps/*/public", "apps/*/assets", "packages/*/public",
         "extension/icons", "extension/public", "web/public", "app/public",
     ]

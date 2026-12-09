@@ -42,6 +42,23 @@ struct ProjectIconTests {
         #expect(ProjectIconLocator.find(repoPath: brand.path) == brand.appendingPathComponent("assets/branding/app-icon-maskable.svg").path)
     }
 
+    @Test("assets/brand: the cut icon in icons/ wins over the larger source artwork beside it")
+    func brandFolder() throws {
+        let repo = try tempRepo([])
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let sizes = ["assets/brand/lingora-icon.png": 800, "assets/brand/icons/icon-512.png": 200,
+                     "assets/brand/icons/icon-192.png": 40, "assets/brand/icons/favicon-32.png": 3]
+        for (path, kb) in sizes {
+            let url = repo.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(count: kb * 1024).write(to: url)
+        }
+        #expect(ProjectIconLocator.find(repoPath: repo.path) == repo.appendingPathComponent("assets/brand/icons/icon-512.png").path)
+
+        try FileManager.default.removeItem(at: repo.appendingPathComponent("assets/brand/icons"))
+        #expect(ProjectIconLocator.find(repoPath: repo.path) == repo.appendingPathComponent("assets/brand/lingora-icon.png").path)
+    }
+
     @Test("Initials fallback")
     func initials() {
         #expect(ProjectIconLocator.initials(of: "Chess Learn AI") == "CL")

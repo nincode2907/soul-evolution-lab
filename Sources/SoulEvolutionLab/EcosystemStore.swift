@@ -39,12 +39,17 @@ final class EcosystemStore: ObservableObject {
     @Published var birthRunning = false
     @Published var birthSpec: BirthSpec?
 
+    /// «Phòng ý tưởng»: drafts worked on before a project is created, and the plan checklist after.
+    let ideas: IdeaRoomStore
+
     init(db: LabDatabase, paths: LabPaths) {
         self.db = db
         self.paths = paths
+        self.ideas = IdeaRoomStore(db: db, paths: paths)
         if let raw = db.getSetting(key: "portfolio_archived"), let list = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
             archived = Set(list)
         }
+        ideas.eco = self
     }
 
     // MARK: - Portfolio
@@ -271,7 +276,7 @@ final class EcosystemStore: ObservableObject {
     }
 
     /// Runs the steps that are not done yet (also «Chạy tiếp» after a failure).
-    func runBirth(enabled: Set<BirthStepID>) {
+    func runBirth(enabled: Set<BirthStepID>, onFinish: (([BirthStep]) -> Void)? = nil) {
         guard let spec = birthSpec, !birthRunning else { return }
         birthRunning = true
         var steps = birthSteps
@@ -297,6 +302,7 @@ final class EcosystemStore: ObservableObject {
                 self.birthRunning = false
                 self.setBusy(nil)
                 self.labChanged()
+                onFinish?(done)
                 if let failed = done.first(where: { $0.status == .failed }) {
                     self.notify(nil, "Khởi tạo \(spec.name) dừng ở “\(failed.title)”: \(failed.message)")
                 } else {

@@ -37,16 +37,25 @@ struct ProjectIconView: View {
     }
 }
 
-/// Icons are read once per repo path; the sidebar redraws often.
+/// Icons are read once per repo path; the sidebar redraws often. A repo without an icon is looked at again after a while:
+/// a ticket may add one while the lab is open.
 @MainActor
 final class ProjectIconCache {
     static let shared = ProjectIconCache()
-    private var images: [String: NSImage?] = [:]
+    private var images: [String: NSImage] = [:]
+    private var missing: [String: Date] = [:]
+    private let recheckAfter: TimeInterval = 30
 
     func image(for project: Project) -> NSImage? {
-        if let hit = images[project.repoPath] { return hit }
-        let image = ProjectIconLocator.find(repoPath: project.repoPath).flatMap { NSImage(contentsOfFile: $0) }
-        images[project.repoPath] = image
+        let key = project.repoPath
+        if let hit = images[key] { return hit }
+        if let checked = missing[key], Date().timeIntervalSince(checked) < recheckAfter { return nil }
+        guard let image = ProjectIconLocator.find(repoPath: key).flatMap({ NSImage(contentsOfFile: $0) }) else {
+            missing[key] = Date()
+            return nil
+        }
+        missing[key] = nil
+        images[key] = image
         return image
     }
 }
