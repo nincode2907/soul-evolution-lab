@@ -503,6 +503,12 @@ struct ContentView: View {
         .pointerCursor()
     }
 
+    /// Opens the ticket in «Lab cải tiến», switching to its project first when another one is selected (t23).
+    private func openRunningTicket(_ item: ImprovementItem) {
+        if item.projectId != store.selectedProjectId { store.selectProject(item.projectId) }
+        store.openItem(item.id)
+    }
+
     /// The running work in the top bar (t15): spinner, what runs, clock, ticket cost, «Xem» and «Tạm dừng vòng».
     private var runningInline: some View {
         HStack(spacing: 8) {
@@ -541,7 +547,7 @@ struct ContentView: View {
                     .fixedSize()
                     .help("Chi phí của ticket “\(t.title)” (cập nhật liên tục). Mỗi ticket tính riêng.")
                 Button {
-                    store.openItem(t.id)
+                    if TweakFlags.on("t23") { openRunningTicket(t) } else { store.openItem(t.id) }
                 } label: {
                     Image(systemName: "eye")
                 }
@@ -601,7 +607,7 @@ struct ContentView: View {
                         .help("Chi phí của ticket “\(t.title)” (cập nhật liên tục). Mỗi ticket tính riêng.")
                     // «Xem»: jump to the running ticket in «Lab cải tiến».
                     Button {
-                        store.openItem(t.id)
+                        if TweakFlags.on("t23") { openRunningTicket(t) } else { store.openItem(t.id) }
                     } label: {
                         Label("Xem", systemImage: "eye")
                     }
@@ -627,7 +633,17 @@ struct ContentView: View {
                 Text(err).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                 Spacer()
                 if store.bannerItemId != nil {
-                    Button("Xem") { store.openBannerItem() }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    Button("Xem") {
+                        if TweakFlags.on("t23") {
+                            if let item = store.allItems.first(where: { $0.id == store.bannerItemId }),
+                               item.projectId != store.selectedProjectId {
+                                store.selectProject(item.projectId)
+                            }
+                            store.openBannerItem()
+                        } else {
+                            store.openBannerItem()
+                        }
+                    }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
                 }
                 if !PreviewGuard.isPreview {
                     Button {
