@@ -21,6 +21,9 @@ struct SoulEvolutionLabApp: App {
                         window.titlebarAppearsTransparent = true
                         window.isMovableByWindowBackground = true
                     }
+                    PermissionCenter.shared.install()
+                    PermissionCenter.shared.switchToFull = { store.setWorkerPermissionMode(.full) }
+                    TelegramBridge.shared.start(store: store)
                     store.refreshAll()
                     RegionCapture.applyWindowSizeIfAsked()
                     TweakCenter.shared.resumeIfNeeded()

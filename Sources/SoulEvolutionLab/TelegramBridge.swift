@@ -1,0 +1,648 @@
+import Foundation
+import SoulLabKit
+
+/// The lab on the owner's phone: a Telegram bot run by the app itself (long polling, no server, no open port).
+/// Only the owner's account is heard; everything it does goes through the same LabStore actions as the buttons on screen,
+/// and every command is written to `~/.soul-lab/logs/telegram.log`. Stale commands sent while the app was closed are dropped.
+@MainActor
+final class TelegramBridge: ObservableObject {
+    static let shared = TelegramBridge()
+
+    @Published private(set) var config = TelegramConfig()
+    /// One line for Settings: off, listening, or the last error.
+    @Published private(set) var status = "Tắt"
+
+    private weak var store: LabStore?
+    private var pollTask: Task<Void, Never>?
+    private var watchTask: Task<Void, Never>?
+    private var offset: Int64 = 0
+    private var snapshot: [Int64: ItemState]?
+    /// Telegram message → ticket, so a reply to a ticket's message becomes the owner's words for that ticket.
+    private var ticketOfMessage: [Int64: Int64] = [:]
+    /// Permission question → its message (to close it once answered) and its text.
+    private var permissionMessages: [UUID: (id: Int64, html: String)] = [:]
+    private var answeredBeforeSent: Set<UUID> = []
+    private var mirrorInstalled = false
+
+    private var api: TelegramAPI { TelegramAPI(token: config.token) }
+    private var paths: LabPaths? { store?.paths }
+
+    func start(store: LabStore) {
+        self.store = store
+        config = TelegramConfig.load(store.paths)
+        if !mirrorInstalled {
+            mirrorInstalled = true
+            PermissionCenter.shared.mirrors.append((
+                show: { [weak self] r in self?.showPermission(r) },
+                dismiss: { [weak self] id in self?.closePermission(id) }
+            ))
+        }
+        restart()
+    }
+
+    func save(_ c: TelegramConfig) throws {
+        guard let paths else { return }
+        try c.save(paths)
+        config = c
+        restart()
+    }
+
+    /// «Kiểm tra»: who the token is, and a hello in the owner's chat (the owner must have pressed Start in the bot once).
+    func check(_ c: TelegramConfig) async -> String {
+        let api = TelegramAPI(token: c.token)
+        do {
+            let name = try await api.botName()
+            guard c.ownerId != 0 else { return "Bot \(name) dùng được. Điền user id của sếp để bot biết nghe ai." }
+            try await api.sendKeys(chatId: c.ownerId, html: "My Lab đã nối với bot \(TelegramText.html(name)).\n\n" + TelegramText.html(TelegramCommand.helpText))
+            return "Bot \(name) đã gửi tin chào tới sếp."
+        } catch {
+            return "Không được: \(error.localizedDescription). Nếu là «chat not found», hãy mở bot trên Telegram và bấm Start trước."
+        }
+    }
+
+    private func restart() {
+        pollTask?.cancel(); watchTask?.cancel()
+        pollTask = nil; watchTask = nil
+        snapshot = nil
+        guard config.isUsable else {
+            status = config.enabled ? "Thiếu token hoặc user id" : "Tắt"
+            return
+        }
+        status = "Đang kết nối…"
+        pollTask = Task { [weak self] in await self?.pollLoop() }
+        watchTask = Task { [weak self] in await self?.watchLoop() }
+    }
+
+    private func audit(_ text: String) {
+        if let paths { TelegramAudit.append(text, paths: paths) }
+    }
+
+    private func send(_ html: String, buttons: [[(String, TelegramAction)]] = [], replyTo: Int64? = nil) async -> Int64? {
+        do {
+            return try await api.send(chatId: config.ownerId, html: html, buttons: buttons, replyTo: replyTo)
+        } catch {
+            status = "Gửi tin lỗi: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    // MARK: - Listening
+
+    private func pollLoop() async {
+        // Commands queued while the app was closed are not run: a /stop or a merge from an hour ago is not what the owner wants now.
+        let menu = TelegramCommand.menu.map { ["command": $0.command, "description": $0.description] }
+        _ = try? await api.call("setMyCommands", ["commands": menu])
+        do {
+            let backlog = try await api.updates(offset: -1, wait: 0)
+            offset = (backlog.last?.updateId ?? -1) + 1
+            if !backlog.isEmpty { audit("Bỏ qua tin cũ gửi lúc My Lab đang tắt") }
+        } catch {
+            status = "Lỗi kết nối: \(error.localizedDescription)"
+        }
+        while !Task.isCancelled {
+            do {
+                let updates = try await api.updates(offset: offset)
+                status = "Đang nghe"
+                for u in updates {
+                    offset = max(offset, u.updateId + 1)
+                    await handle(u)
+                }
+            } catch {
+                if Task.isCancelled { return }
+                status = "Lỗi kết nối: \(error.localizedDescription)"
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+            }
+        }
+    }
+
+    private func handle(_ u: TelegramUpdate) async {
+        guard let from = u.fromId else { return }
+        guard from == config.ownerId else {
+            audit("Người lạ \(from) nhắn bot: bỏ qua")
+            return
+        }
+        switch u {
+        case .message(_, _, _, let messageId, let text, let replyTo):
+            if let cmd = TelegramCommand.parse(text) {
+                audit("Lệnh \(text)")
+                await run(cmd, replyTo: messageId)
+            } else if let r = replyTo, let itemId = ticketOfMessage[r] {
+                audit("Ý của sếp cho #\(itemId): \(text)")
+                let old = store?.ownerNote(itemId) ?? ""
+                store?.setOwnerNote(itemId, old.isEmpty ? text : old + "\n" + text)
+                // The note is saved; the moves that use it come right under, so «lập kế hoạch đi» is one tap away.
+                var buttons: [[(String, TelegramAction)]] = []
+                if let store, let it = item(itemId) { buttons = ticketActions(store, it) }
+                buttons.append([("📂 Mở ticket", .ticket(itemId))])
+                let html = "📝 Đã ghi ý của sếp cho #\(itemId)." + (buttons.count > 1 ? " Bấm bước sau để dùng ý này:" : "")
+                if let mid = await send(html, buttons: buttons, replyTo: messageId) { ticketOfMessage[mid] = itemId }
+            } else {
+                try? await api.sendKeys(chatId: config.ownerId, html: TelegramText.html(TelegramCommand.helpText))
+            }
+        case .callback(_, let queryId, _, _, let messageId, let data):
+            guard let action = TelegramAction.parse(data) else { await api.answerButton(queryId); return }
+            audit("Bấm \(data)")
+            let reply = await perform(action, messageId: messageId)
+            await api.answerButton(queryId, text: String(reply.prefix(190)))
+        case .other:
+            break
+        }
+    }
+
+    // MARK: - Commands
+
+    private func run(_ cmd: TelegramCommand, replyTo: Int64) async {
+        guard let store else { return }
+        switch cmd {
+        case .help, .unknown:
+            try? await api.sendKeys(chatId: config.ownerId, html: TelegramText.html(TelegramCommand.helpText))
+        case .status:
+            _ = await send(statusText(store), replyTo: replyTo)
+        case .stop:
+            if !store.isStopped { store.toggleStop() }
+            _ = await send(store.isStopped ? "⛔️ Đã DỪNG KHẨN: mọi tiến trình con đã dừng. /resume để gỡ." : "Không dừng được: \(TelegramText.html(store.bannerError ?? "?"))", replyTo: replyTo)
+        case .resume:
+            if store.isStopped { store.toggleStop() }
+            _ = await send(store.isStopped ? "Vẫn đang DỪNG: \(TelegramText.html(store.bannerError ?? "?"))" : "▶️ Đã gỡ DỪNG. Lab chạy lại được.", replyTo: replyTo)
+        case .log(let itemId, let lines):
+            _ = await send(logText(store, itemId: itemId, lines: lines), replyTo: replyTo)
+        case .projects:
+            let s = projectsScreen(store)
+            _ = await send(s.html, buttons: s.buttons)
+        case .waiting:
+            let s = waitingScreen(store)
+            _ = await send(s.html, buttons: s.buttons)
+        case .ticket(let id):
+            let s = ticketScreen(store, id: id)
+            if let mid = await send(s.html, buttons: s.buttons) { ticketOfMessage[mid] = id }
+        }
+    }
+
+    private func statusText(_ store: LabStore) -> String {
+        let items = (try? store.db.listItems()) ?? []
+        var out: [String] = []
+        if store.isStopped { out.append("⛔️ Lab đang DỪNG (/resume để gỡ)") }
+        if store.isRunningSomething {
+            var line = "⚙️ " + TelegramText.html(store.busyMessage.isEmpty ? "Đang chạy" : store.busyMessage)
+            if !store.liveRunLabel.isEmpty { line += "\n   " + TelegramText.html(store.liveRunLabel) }
+            if let c = store.priceBook.cost(model: store.liveRunModel, usage: store.liveRunUsage), c > 0 { line += " · \(c.usdText)" }
+            out.append(line)
+        } else {
+            out.append("💤 Không có việc nào đang chạy")
+        }
+        let waiting = PermissionBroker.shared.openRequestCount
+        if waiting > 0 { out.append("🔐 \(waiting) lệnh đang chờ sếp cho phép") }
+        let active = items.filter { $0.state.isActive }
+        let owner = items.filter { $0.state.needsOwnerAttention }
+        let broken = items.filter { $0.state == .failed || $0.state == .pausedLimit }
+        func row(_ i: ImprovementItem) -> String { "\(TelegramMenu.mark(i.state)) #\(i.id) \(TelegramText.html(projectName(store, i.projectId))) · \(TelegramText.html(TelegramText.head(i.title, max: 40))) · <i>\(TelegramMenu.need(i.state))</i>" }
+        if !active.isEmpty { out.append("\n<b>Đang làm</b>\n" + active.map(row).joined(separator: "\n")) }
+        if !owner.isEmpty { out.append("\n<b>Chờ sếp</b>\n" + owner.prefix(10).map(row).joined(separator: "\n")) }
+        if !broken.isEmpty { out.append("\n<b>Lỗi / tạm dừng</b>\n" + broken.prefix(5).map(row).joined(separator: "\n")) }
+        out.append("\nQuyền khi code: \(store.workerPermissionMode.label)")
+        return out.joined(separator: "\n")
+    }
+
+    private func logText(_ store: LabStore, itemId: Int64?, lines: Int) -> String {
+        var path = store.activeLogPath
+        var projectId = store.selectedProjectId
+        if let itemId {
+            guard let item = ((try? store.db.listItems()) ?? []).first(where: { $0.id == itemId }) else { return "Không có ticket #\(itemId)." }
+            projectId = item.projectId
+            path = ((try? store.db.listJobs(projectId: item.projectId, limit: 500)) ?? []).first { $0.itemId == itemId }?.logPath
+        }
+        guard let path else { return "Chưa có lượt nào đang chạy. Gõ /log &lt;số ticket&gt;." }
+        guard config.mayShowDetails(of: store.projects.first { $0.id == projectId }) else {
+            return "Dự án \(TelegramText.html(projectId)) không cho gửi log ra ngoài (deny_all hoặc sếp tắt «gửi chi tiết»)."
+        }
+        guard let data = FileManager.default.contents(atPath: path) else { return "Không đọc được log." }
+        let raw = String(decoding: data.suffix(400_000), as: UTF8.self)
+        let readable = WorkerAdapter.readableLog(raw).split(separator: "\n", omittingEmptySubsequences: true).suffix(lines).joined(separator: "\n")
+        let name = (path as NSString).lastPathComponent
+        return "<b>\(TelegramText.html(name))</b>\n<pre>\(TelegramText.html(TelegramText.tail(readable)))</pre>"
+    }
+
+    // MARK: - Buttons
+
+    private func item(_ id: Int64) -> ImprovementItem? {
+        ((try? store?.db.listItems()) ?? []).first { $0.id == id }
+    }
+
+    /// Runs a store action and returns what it reported (its banner).
+    private func act(_ body: () -> Void) -> String {
+        guard let store else { return "" }
+        store.bannerError = nil
+        store.bannerSuccess = nil
+        body()
+        if store.pendingApproval != nil { return "Dự án đang ở «hỏi trước lần đầu»: mở My Lab trên máy để cho phép gửi mã tới model này." }
+        return store.bannerError ?? store.bannerSuccess ?? "Đã làm."
+    }
+
+    private func perform(_ action: TelegramAction, messageId: Int64) async -> String {
+        guard let store else { return "" }
+        switch action {
+        case .cancel:
+            try? await api.edit(chatId: config.ownerId, messageId: messageId, html: "Đã huỷ.")
+            return "Đã huỷ"
+
+        case .projects:
+            await show(projectsScreen(store), in: messageId)
+            return ""
+        case .waiting:
+            await show(waitingScreen(store), in: messageId)
+            return ""
+        case .project(let id):
+            await show(projectScreen(store, id: id), in: messageId)
+            return ""
+        case .ticket(let id):
+            await show(ticketScreen(store, id: id), in: messageId)
+            ticketOfMessage[messageId] = id
+            return ""
+        case .log(let id):
+            _ = await send(logText(store, itemId: id, lines: 30), replyTo: messageId)
+            return ""
+        case .planText(let id):
+            guard let it = item(id), config.mayShowDetails(of: store.projects.first(where: { $0.id == it.projectId })),
+                  let plan = try? store.db.latestPlan(itemId: id) else { return "Không có kế hoạch, hoặc dự án không cho gửi chi tiết." }
+            _ = await send("📋 <b>Kế hoạch v\(plan.version) · #\(id)</b>\n\n\(TelegramText.readable(plan.cardText))", replyTo: messageId)
+            return ""
+        case .planPrepare(let id):
+            return await preparePlan(store, id: id, messageId: messageId)
+        case .planRun(let id):
+            return await runPlan(store, id: id, messageId: messageId)
+        case .packetText(let id):
+            guard let p = preparedPlans[id] else { return "Gói đã cũ, bấm 🧠 Lập kế hoạch lại." }
+            _ = await send("📄 <b>Gói gửi AI · #\(id)</b>\n<pre>\(TelegramText.html(TelegramText.head(p.content, max: 3500)))</pre>", replyTo: messageId)
+            return ""
+        case .codeContinue(let id):
+            guard let it = item(id), it.state == .planApproved || it.state == .failed else { return "Ticket #\(id) không ở bước code tiếp." }
+            guard !store.isBusy, !store.isStopped else { return "Lab đang bận hoặc đang DỪNG, thử lại sau." }
+            let msg = act { store.continueTicketRemotely(it) }
+            let started = store.isBusy && store.bannerError == nil && store.pendingApproval == nil
+            _ = await send(started ? "▶️ #\(id): đang code bằng \(TelegramText.html(store.defaultWorkerModel)). Xong sẽ báo." : "#\(id): \(TelegramText.html(msg))", replyTo: messageId)
+            return started ? "Đã bắt đầu" : msg
+        case .reviewText(let id):
+            guard let it = item(id), config.mayShowDetails(of: store.projects.first(where: { $0.id == it.projectId })),
+                  (try? store.db.listReviews(itemId: id))?.isEmpty == false else { return "Chưa có review, hoặc dự án không cho gửi chi tiết." }
+            var buttons = ticketActions(store, it)
+            buttons.append([("📄 Bản đầy đủ", .reviewFull(id)), ("📂 Mở ticket", .ticket(id))])
+            let html = "🔎 <b>Review #\(id)</b> · \(TelegramText.html(TelegramText.head(it.title, max: 60)))\n\n" + reviewDigest(store, itemId: id)
+            if let mid = await send(html, buttons: buttons, replyTo: messageId) { ticketOfMessage[mid] = id }
+            return ""
+        case .reviewFull(let id):
+            guard let it = item(id), config.mayShowDetails(of: store.projects.first(where: { $0.id == it.projectId })),
+                  let review = (try? store.db.listReviews(itemId: id))?.last else { return "Chưa có review, hoặc dự án không cho gửi chi tiết." }
+            _ = await send("📄 <b>Review #\(id) · bản đầy đủ</b> · \(TelegramText.html(review.model)) · \(TelegramText.verdict(review.verdict))\n\n\(TelegramText.readable(review.text))", replyTo: messageId)
+            return ""
+
+        case .permission(let id, let kind):
+            switch kind {
+            case .allow: PermissionBroker.shared.answer(id, .allow)
+            case .similar: PermissionBroker.shared.answer(id, .allowSimilar)
+            case .deny: PermissionBroker.shared.answer(id, .deny("Sếp không cho phép lệnh này (từ điện thoại)."))
+            case .full:
+                // Full mode is switched on at the Mac only (a lost or borrowed phone must not unlock every command).
+                return "Toàn quyền chỉ bật được trên máy (Cài đặt hoặc hộp xin quyền)."
+            }
+            return kind == .deny ? "Đã từ chối" : "Đã cho phép"
+
+        case .approvePlanAndCode(let id):
+            guard let it = item(id), it.state == .planReady, let plan = try? store.db.latestPlan(itemId: id) else {
+                return "Ticket #\(id) không còn chờ duyệt kế hoạch."
+            }
+            guard !store.isBusy, !store.isStopped else { return "Lab đang bận hoặc đang DỪNG, thử lại sau." }
+            store.selectProject(it.projectId)
+            var msg = act { store.approvePlan(item: it, plan: plan) }
+            if let approved = item(id), approved.state == .planApproved {
+                msg = act {
+                    store.executeItemAsync(item: approved, plan: plan, provider: store.defaultWorkerProvider,
+                                           model: store.defaultWorkerModel, effort: store.defaultWorkerEffort)
+                }
+            }
+            _ = await send("▶️ #\(id): \(TelegramText.html(msg))", replyTo: messageId)
+            return msg
+
+        case .nextRound(let id):
+            guard let it = item(id), it.state == .resultReady else { return "Ticket #\(id) không ở bước chờ duyệt kết quả." }
+            guard !store.isBusy, !store.isStopped else { return "Lab đang bận hoặc đang DỪNG, thử lại sau." }
+            store.selectProject(it.projectId)
+            let notes = store.ownerNote(id)
+            let msg = act {
+                store.approveNextRound(item: it, notes: notes, provider: store.defaultWorkerProvider,
+                                       model: store.defaultWorkerModel, effort: store.defaultWorkerEffort)
+            }
+            if !notes.isEmpty, store.bannerError == nil { store.setOwnerNote(id, "") }
+            _ = await send("🔁 #\(id): \(TelegramText.html(msg))", replyTo: messageId)
+            return msg
+
+        case .mergeAsk(let id):
+            if let why = mergeBlocker(id) { return why }
+            let html = "Merge #\(id) vào nhánh chính? Các cửa Merge vẫn được kiểm như trên máy."
+            _ = await send(html, buttons: [[("✅ Merge thật", .mergeConfirm(id)), ("Huỷ", .cancel)]], replyTo: messageId)
+            return "Bấm «Merge thật» để xác nhận"
+
+        case .mergeConfirm(let id):
+            if let why = mergeBlocker(id) { return why }
+            guard let it = item(id), let card = try? store.db.latestResultCard(itemId: id) else { return "Không có kết quả để merge." }
+            store.selectProject(it.projectId)
+            let msg = act { store.approveDone(item: it, card: card) }
+            try? await api.edit(chatId: config.ownerId, messageId: messageId, html: "🔀 #\(id): \(TelegramText.html(msg))")
+            return msg
+        }
+    }
+
+    /// The same conditions as «Duyệt xong (Merge)» on screen; the engine's Merge gates apply after that.
+    private func mergeBlocker(_ id: Int64) -> String? {
+        guard let store, let it = item(id) else { return "Không có ticket #\(id)." }
+        guard it.state == .resultReady else { return "Ticket #\(id) không ở bước chờ duyệt kết quả." }
+        guard !store.isBusy else { return "Lab đang bận, thử lại sau." }
+        guard let card = try? store.db.latestResultCard(itemId: id), card.verdict == "offer" else { return "Kết quả chưa đủ điều kiện merge." }
+        if case .blocked(let why) = mergeReview(store, it) { return why }
+        return nil
+    }
+
+    /// The screen's rule for «Duyệt xong»: the reviewer accepted the current round, or none of its points is left open.
+    private func mergeReview(_ store: LabStore, _ it: ImprovementItem) -> OwnerMergeReview {
+        let current = (try? store.db.listReviews(itemId: it.id))?.last.flatMap { $0.subRound == it.subRound ? $0 : nil }
+        let findings = current.map { RoundLedger(db: store.db).findings(itemId: it.id, reviewId: $0.id) } ?? []
+        return OwnerMergeReview.evaluate(review: current, findings: findings)
+    }
+
+    // MARK: - Menu screens (one message, edited in place)
+
+    typealias Screen = (html: String, buttons: [[(String, TelegramAction)]])
+
+    private func show(_ screen: Screen, in messageId: Int64) async {
+        // «message is not modified» when nothing changed since the last press: nothing to do.
+        try? await api.edit(chatId: config.ownerId, messageId: messageId, html: screen.html, buttons: screen.buttons)
+    }
+
+    private func projectsScreen(_ store: LabStore) -> Screen {
+        let items = (try? store.db.listItems()) ?? []
+        var lines = ["<b>Dự án</b>"]
+        var buttons: [[(String, TelegramAction)]] = []
+        var row: [(String, TelegramAction)] = []
+        for p in store.projects {
+            let mine = items.filter { $0.projectId == p.id }
+            let waiting = mine.filter { $0.state.needsOwnerAttention }.count
+            let active = mine.filter { $0.state.isActive }.count
+            let broken = mine.filter { $0.state == .failed || $0.state == .pausedLimit }.count
+            let open = mine.filter { !$0.state.isTerminal }.count
+            let mark = waiting > 0 ? "🟡" : (broken > 0 ? "🔴" : (active > 0 ? "⚙️" : "⚪️"))
+            var parts: [String] = []
+            if waiting > 0 { parts.append("\(waiting) chờ sếp") }
+            if active > 0 { parts.append("\(active) đang làm") }
+            if broken > 0 { parts.append("\(broken) lỗi") }
+            if parts.isEmpty { parts.append(open > 0 ? "\(open) ticket mở" : "rảnh") }
+            lines.append("\(mark) <b>\(TelegramText.html(p.name))</b> · \(parts.joined(separator: ", "))")
+            guard TelegramMenu.fitsButton(projectId: p.id) else { continue }
+            row.append(("\(mark) \(p.name)", .project(p.id)))
+            if row.count == 2 { buttons.append(row); row = [] }
+        }
+        if !row.isEmpty { buttons.append(row) }
+        let waitingAll = items.filter { $0.state.needsOwnerAttention }.count
+        buttons.append([("🟡 Chờ sếp (\(waitingAll))", .waiting), ("🔄 Làm mới", .projects)])
+        if store.isStopped { lines.insert("⛔️ Lab đang DỪNG", at: 1) }
+        return (lines.joined(separator: "\n"), buttons)
+    }
+
+    private func projectScreen(_ store: LabStore, id: String) -> Screen {
+        guard let p = store.projects.first(where: { $0.id == id }) else { return ("Không có dự án \(TelegramText.html(id)).", [[("⬅️ Dự án", .projects)]]) }
+        let mine = ((try? store.db.listItems()) ?? []).filter { $0.projectId == id }
+        let open = TelegramMenu.openTickets(mine)
+        let merged = mine.filter { $0.state == .merged }.count
+        let cost = ((try? store.db.listJobs(projectId: id, limit: 5000)) ?? []).reduce(0) { $0 + $1.costUSD }
+        var html = "<b>\(TelegramText.html(p.name))</b> · nhánh \(TelegramText.html(p.defaultBranch))"
+        html += "\n\(open.count) ticket mở · \(merged) đã merge" + (cost > 0 ? " · tổng chi phí AI \(cost.usdText)" : "")
+        if open.isEmpty { html += "\n\nKhông có ticket nào đang mở." }
+        var buttons: [[(String, TelegramAction)]] = open.prefix(15).map { [(TelegramMenu.ticketTitle($0), .ticket($0.id))] }
+        if open.count > 15 { html += "\n(hiện 15 ticket đầu; /t &lt;số&gt; để mở ticket khác)" }
+        buttons.append([("⬅️ Dự án", .projects), ("🔄 Làm mới", .project(id))])
+        return (html, buttons)
+    }
+
+    private func projectName(_ store: LabStore, _ id: String) -> String {
+        store.projects.first { $0.id == id }?.name ?? id
+    }
+
+    /// Grouped by project in the text, one short button per ticket.
+    private func waitingScreen(_ store: LabStore) -> Screen {
+        let items = (try? store.db.listItems()) ?? []
+        let list = TelegramMenu.openTickets(items.filter { $0.state.needsOwnerAttention || $0.state == .failed || $0.state == .pausedLimit })
+        guard !list.isEmpty else { return ("🎉 Không có ticket nào chờ sếp.", [[("📂 Dự án", .projects), ("🔄 Làm mới", .waiting)]]) }
+        var lines = ["<b>🟡 Chờ sếp · \(list.count) ticket</b>"]
+        for p in store.projects {
+            let mine = list.filter { $0.projectId == p.id }
+            guard !mine.isEmpty else { continue }
+            lines.append("\n<b>\(TelegramText.html(p.name))</b>")
+            for i in mine { lines.append("\(TelegramMenu.mark(i.state)) #\(i.id) · \(TelegramMenu.need(i.state))") }
+        }
+        var buttons: [[(String, TelegramAction)]] = list.prefix(20).map { [(TelegramMenu.ticketTitle($0, max: 32), .ticket($0.id))] }
+        buttons.append([("📂 Dự án", .projects), ("🔄 Làm mới", .waiting)])
+        return (lines.joined(separator: "\n"), buttons)
+    }
+
+    private func ticketActions(_ store: LabStore, _ it: ImprovementItem) -> [[(String, TelegramAction)]] {
+        let card = try? store.db.latestResultCard(itemId: it.id)
+        return TelegramMenu.actions(for: it.id, state: it.state, reviewAccepted: mergeReview(store, it).allowed, resultOffered: card?.verdict == "offer")
+    }
+
+    private func ticketScreen(_ store: LabStore, id: Int64) -> Screen {
+        guard let it = item(id) else { return ("Không có ticket #\(id).", [[("📂 Dự án", .projects)]]) }
+        let project = store.projects.first { $0.id == it.projectId }
+        let details = config.mayShowDetails(of: project)
+        let plan = try? store.db.latestPlan(itemId: id)
+        let review = (try? store.db.listReviews(itemId: id))?.last
+        let jobs = ((try? store.db.listJobs(projectId: it.projectId, limit: 5000)) ?? []).filter { $0.itemId == id }
+        let cost = jobs.reduce(0) { $0 + $1.costUSD }
+
+        var html = "\(TelegramMenu.mark(it.state)) #\(id) · \(TelegramText.html(project?.name ?? it.projectId))"
+        html += "\n<b>\(TelegramText.html(TelegramText.head(it.title, max: 90)))</b>"
+        html += "\n\n📍 <b>\(TelegramText.html(it.state.label))</b> · \(it.cycleLabel) · \(it.codeRoundLabel)"
+        if let plan { html += "\n📋 Kế hoạch v\(plan.version)" + (plan.approvedAt != nil ? " · đã duyệt" : " · chưa duyệt") }
+        if let review { html += "\n🔎 " + reviewSummary(store, itemId: id, review: review).replacingOccurrences(of: "\n", with: "\n     ") }
+        if cost > 0 { html += "\n💵 \(cost.usdText)" }
+        let note = store.ownerNote(id)
+        if !note.isEmpty { html += "\n📝 Ý sếp: <i>\(TelegramText.html(TelegramText.head(note, max: 200)))</i>" }
+        html += "\n\n<i>💬 Reply tin này để ghi ý của sếp</i>"
+
+        var buttons = ticketActions(store, it)
+        var more: [(String, TelegramAction)] = []
+        if details, plan != nil { more.append(("📋 Kế hoạch", .planText(id))) }
+        if details, review != nil { more.append(("🔎 Review", .reviewText(id))) }
+        if details, !jobs.isEmpty { more.append(("📜 Log", .log(id))) }
+        if !more.isEmpty { buttons.append(more) }
+        var nav: [(String, TelegramAction)] = []
+        if TelegramMenu.fitsButton(projectId: it.projectId) { nav.append(("⬅️ \(project?.name ?? it.projectId)", .project(it.projectId))) }
+        nav.append(("🔄", .ticket(id)))
+        buttons.append(nav)
+        return (html, buttons)
+    }
+
+    // MARK: - Planning and coding from the phone
+
+    /// Packets built for «🧠 Lập kế hoạch», waiting for «▶️ Chạy».
+    private var preparedPlans: [Int64: (packet: PacketRecord, content: String, note: String)] = [:]
+
+    private func preparePlan(_ store: LabStore, id: Int64, messageId: Int64) async -> String {
+        guard let it = item(id), [.draft, .failed, .planReady].contains(it.state) else { return "Ticket #\(id) không ở bước lập kế hoạch." }
+        guard !store.isBusy, !store.isStopped else { return "Lab đang bận hoặc đang DỪNG, thử lại sau." }
+        guard let project = store.projects.first(where: { $0.id == it.projectId }) else { return "Không thấy dự án." }
+        let note = store.ownerNote(id)
+        do {
+            let res = try store.engine.preparePlanPacket(project: project, item: it, provider: store.defaultProposerProvider,
+                                                         model: store.defaultProposerModel, ownerNote: note)
+            preparedPlans[id] = (res.packet, res.content, note)
+            let kb = max(1, res.content.utf8.count / 1024)
+            let critic = store.defaultPlanMode == .threeRound ? " · phản biện \(TelegramText.html(store.defaultCriticModel))" : ""
+            var html = "🧠 <b>Lập kế hoạch #\(id)</b> · \(TelegramText.html(project.name))"
+            html += "\n\(TelegramText.html(store.defaultPlanMode.label)): đề xuất \(TelegramText.html(store.defaultProposerModel))\(critic)"
+            html += "\nGói gửi AI: \(kb) KB"
+            html += note.isEmpty ? "\nKhông kèm ý của sếp" : "\n📝 Kèm ý sếp: <i>\(TelegramText.html(TelegramText.head(note, max: 200)))</i>"
+            var buttons: [[(String, TelegramAction)]] = [[("▶️ Chạy", .planRun(id)), ("Huỷ", .cancel)]]
+            if config.mayShowDetails(of: project) { buttons.insert([("📄 Xem gói", .packetText(id))], at: 1) }
+            _ = await send(html, buttons: buttons, replyTo: messageId)
+            return "Kiểm tra rồi bấm ▶️ Chạy"
+        } catch {
+            return "Không tạo được gói: \(error.localizedDescription)"
+        }
+    }
+
+    private func runPlan(_ store: LabStore, id: Int64, messageId: Int64) async -> String {
+        guard var prepared = preparedPlans[id] else { return "Gói đã cũ, bấm 🧠 Lập kế hoạch lại." }
+        guard let it = item(id), [.draft, .failed, .planReady].contains(it.state) else { return "Ticket #\(id) không còn ở bước lập kế hoạch." }
+        guard !store.isBusy, !store.isStopped else { return "Lab đang bận hoặc đang DỪNG, thử lại sau." }
+        guard store.ownerNote(id) == prepared.note else {
+            preparedPlans[id] = nil
+            return "Ý của sếp đã đổi sau khi tạo gói: bấm 🧠 Lập kế hoạch lại."
+        }
+        store.selectProject(it.projectId)
+        do {
+            try store.db.acknowledgePacket(id: prepared.packet.id)
+            prepared.packet.previewAckAt = ISO8601DateFormatter().string(from: Date())
+        } catch {
+            return error.localizedDescription
+        }
+        preparedPlans[id] = nil
+        let msg = act {
+            store.runPlanAsync(item: it, packet: prepared.packet, packetContent: prepared.content, mode: store.defaultPlanMode,
+                               proposerProvider: store.defaultProposerProvider, proposerModel: store.defaultProposerModel,
+                               proposerEffort: store.defaultProposerEffort, criticProvider: store.defaultCriticProvider,
+                               criticModel: store.defaultCriticModel, criticEffort: store.defaultCriticEffort, ownerNote: prepared.note)
+        }
+        let started = store.isBusy && store.bannerError == nil
+        try? await api.edit(chatId: config.ownerId, messageId: messageId,
+                            html: started ? "🧠 Đang lập kế hoạch #\(id). Xong sẽ báo kèm nút duyệt." : "🧠 #\(id): \(TelegramText.html(msg))")
+        return started ? "Đã bắt đầu" : msg
+    }
+
+    // MARK: - Ticket messages
+
+    private func watchLoop() async {
+        while !Task.isCancelled {
+            if let store {
+                let items = (try? store.db.listItems()) ?? []
+                if let previous = snapshot {
+                    for e in ItemWatch.changes(previous: previous, items: items) { await notify(e, store: store) }
+                }
+                snapshot = ItemWatch.snapshot(items)
+            }
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+        }
+    }
+
+    /// «Review GPT-6.2-Sol: 🟡 cần sửa tiếp · ý vòng trước ✅ 3 🟡 4 · còn 6 ý cần sửa»: the review in one or two lines.
+    private func reviewSummary(_ store: LabStore, itemId: Int64, review: ReviewRecord) -> String {
+        var out = "Review \(TelegramText.html(review.model)): <b>\(TelegramText.verdict(review.verdict))</b>"
+        let t = TelegramText.tally(review.text)
+        if t.fixed + t.partial + t.notFixed > 0 {
+            var parts: [String] = []
+            if t.fixed > 0 { parts.append("✅ \(t.fixed) đã sửa") }
+            if t.partial > 0 { parts.append("🟡 \(t.partial) một phần") }
+            if t.notFixed > 0 { parts.append("🔴 \(t.notFixed) chưa sửa") }
+            out += "\nÝ vòng trước: " + parts.joined(separator: " · ")
+        }
+        let open = RoundLedger(db: store.db).findings(itemId: itemId, reviewId: review.id).filter { $0.disposition == .open }.count
+        if open > 0 { out += "\nCòn <b>\(open)</b> ý cần sửa" }
+        return out
+    }
+
+    /// The review as the «SẾP CẦN QUYẾT» box shows it: rounds, then the open points with weight and gist.
+    private func reviewDigest(_ store: LabStore, itemId: Int64, maxPoints: Int = 6) -> String {
+        let reviews = (try? store.db.listReviews(itemId: itemId)) ?? []
+        return ReviewDigest.render(reviews: reviews, findings: RoundLedger(db: store.db).findings(itemId: itemId), maxPoints: maxPoints)
+    }
+
+    private func itemCost(_ store: LabStore, _ it: ImprovementItem) -> Double {
+        ((try? store.db.listJobs(projectId: it.projectId, limit: 5000)) ?? []).filter { $0.itemId == it.id }.reduce(0) { $0 + $1.costUSD }
+    }
+
+    /// Short on purpose (owner 08/12/2026: the phone is for watching and quick decisions): what happened, what it needs,
+    /// buttons. Plan, review and log open on a button.
+    private func notify(_ e: ItemWatch.Event, store: LabStore) async {
+        let it = e.item
+        let details = config.mayShowDetails(of: store.projects.first { $0.id == it.projectId })
+        let title = "#\(it.id) · \(TelegramText.html(projectName(store, it.projectId)))\n<b>\(TelegramText.html(TelegramText.head(it.title, max: 70)))</b>"
+        let cost = itemCost(store, it)
+        let costText = cost > 0 ? "\n💵 \(cost.usdText)" : ""
+        var html = ""
+        var buttons: [[(String, TelegramAction)]] = []
+        switch it.state {
+        case .planReady:
+            let plan = try? store.db.latestPlan(itemId: it.id)
+            html = "📋 \(title)\nKế hoạch v\(plan?.version ?? 0) chờ sếp duyệt"
+            html += "\nCode bằng \(TelegramText.html(store.defaultWorkerModel)) · \(store.defaultWorkerEffort.rawValue)"
+            buttons = ticketActions(store, it)
+            if details, plan != nil { buttons.append([("📋 Xem kế hoạch", .planText(it.id)), ("📂 Mở", .ticket(it.id))]) }
+        case .resultReady:
+            let review = (try? store.db.listReviews(itemId: it.id))?.last
+            html = "\(review?.verdict == "accept" ? "✅" : "🟡") \(title) · \(it.codeRoundLabel) xong"
+            if review != nil { html += "\n\n" + reviewDigest(store, itemId: it.id, maxPoints: 4) }
+            html += "\n" + costText
+            buttons = ticketActions(store, it)
+            var more: [(String, TelegramAction)] = []
+            if details, review != nil { more.append(("📄 Review đầy đủ", .reviewFull(it.id))) }
+            more.append(("📂 Mở", .ticket(it.id)))
+            buttons.append(more)
+        case .failed:
+            html = "🔴 \(title)\nBị lỗi lúc «\(e.from.label)»" + costText
+            buttons = ticketActions(store, it) + [[("📜 Xem log", .log(it.id)), ("📂 Mở", .ticket(it.id))]]
+        case .pausedLimit:
+            html = "⏸ \(title)\nTạm dừng: chạm hạn mức model" + costText
+            buttons = [[("📂 Mở", .ticket(it.id))]]
+        case .merged:
+            html = "✅ \(title)\nĐã merge" + costText
+        default:
+            return
+        }
+        if let mid = await send(html, buttons: buttons) { ticketOfMessage[mid] = it.id }
+    }
+
+    // MARK: - Permission questions
+
+    private func showPermission(_ r: PermissionRequest) {
+        guard config.isUsable, let store else { return }
+        let project = store.projects.first { $0.id == r.projectId }
+        let what = config.mayShowDetails(of: project)
+            ? "<pre>\(TelegramText.html(TelegramText.head(r.summary, max: 700)))</pre>"
+            : "(chương trình: \(TelegramText.html(r.similarKey.isEmpty ? r.toolName : r.similarKey)), chi tiết xem trên máy)"
+        var html = "🔐 <b>#\(r.itemId) · \(TelegramText.html(r.projectId))</b> xin chạy \(TelegramText.html(r.toolName))\n\(what)"
+        if !r.description.isEmpty { html += "\n\(TelegramText.html(r.description))" }
+        var buttons: [[(String, TelegramAction)]] = [[("✅ Cho phép", .permission(r.id, .allow)), ("✋ Từ chối", .permission(r.id, .deny))]]
+        if !r.similarKey.isEmpty { buttons.append([("Cho phép «\(r.similarKey)» tới hết lượt", .permission(r.id, .similar))]) }
+        Task {
+            guard let mid = await send(html, buttons: buttons) else { return }
+            permissionMessages[r.id] = (mid, html)
+            if answeredBeforeSent.remove(r.id) != nil { closePermission(r.id) }
+        }
+    }
+
+    private func closePermission(_ id: UUID) {
+        guard let m = permissionMessages.removeValue(forKey: id) else {
+            if config.isUsable { answeredBeforeSent.insert(id) }
+            return
+        }
+        let chat = config.ownerId
+        Task { try? await api.edit(chatId: chat, messageId: m.id, html: m.html + "\n\n☑️ Đã trả lời") }
+    }
+}

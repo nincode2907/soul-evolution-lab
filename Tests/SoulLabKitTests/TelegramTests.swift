@@ -1,0 +1,236 @@
+import Foundation
+import Testing
+@testable import SoulLabKit
+
+@Suite("Telegram: lệnh, nút bấm, tin báo ticket")
+struct TelegramTests {
+    static func item(_ id: Int64, _ state: ItemState) -> ImprovementItem {
+        ImprovementItem(id: id, projectId: "p", slug: "x", title: "t", summary: "", kind: .fix, state: state, createdAt: "", updatedAt: "")
+    }
+
+    @Test func updatesAreReadFromRealShapes() {
+        let msg: [String: Any] = ["update_id": 10, "message": ["message_id": 5, "from": ["id": 42], "chat": ["id": 42], "text": "/log 30",
+                                                              "reply_to_message": ["message_id": 3]]]
+        #expect(TelegramUpdate.parse(msg) == .message(updateId: 10, chatId: 42, fromId: 42, messageId: 5, text: "/log 30", replyTo: 3))
+        let cb: [String: Any] = ["update_id": 11, "callback_query": ["id": "q1", "from": ["id": 42], "data": "plan:30",
+                                                                     "message": ["message_id": 7, "chat": ["id": 42]]]]
+        #expect(TelegramUpdate.parse(cb) == .callback(updateId: 11, queryId: "q1", chatId: 42, fromId: 42, messageId: 7, data: "plan:30"))
+        #expect(TelegramUpdate.parse(["update_id": 12, "edited_message": [:]]) == .other(updateId: 12))
+        #expect(TelegramUpdate.parse(["nothing": 1]) == nil)
+    }
+
+    @Test func commandsAreParsed() {
+        #expect(TelegramCommand.parse("/status") == .status)
+        #expect(TelegramCommand.parse("/status@MyLabBot") == .status)
+        #expect(TelegramCommand.parse("/start") == .help)
+        #expect(TelegramCommand.parse("/log") == .log(itemId: nil, lines: 25))
+        #expect(TelegramCommand.parse("/log #30 50") == .log(itemId: 30, lines: 50))
+        #expect(TelegramCommand.parse("/log 30 9999") == .log(itemId: 30, lines: 80))
+        #expect(TelegramCommand.parse("/STOP") == .stop)
+        #expect(TelegramCommand.parse("/rm -rf") == .unknown("rm"))
+        #expect(TelegramCommand.parse("thêm test cho màn kanji") == nil)
+        #expect(TelegramCommand.parse("/menu") == .projects)
+        #expect(TelegramCommand.parse("/tickets") == .waiting)
+        #expect(TelegramCommand.parse("/t #30") == .ticket(30))
+        #expect(TelegramCommand.parse("/t") == .waiting)
+        #expect(TelegramCommand.menu.allSatisfy { $0.command == $0.command.lowercased() && !$0.description.isEmpty })
+    }
+
+    @Test func buttonsRoundTripAndFitTelegramsLimit() {
+        let actions: [TelegramAction] = [.permission(UUID(), .allow), .permission(UUID(), .similar), .permission(UUID(), .deny),
+                                         .permission(UUID(), .full), .approvePlanAndCode(30), .nextRound(30), .mergeAsk(30),
+                                         .mergeConfirm(9_999_999), .cancel, .projects, .waiting, .project("language-learn"),
+                                         .project("a-b_c"), .ticket(30), .log(30), .planText(30), .reviewText(30),
+                                         .planPrepare(31), .planRun(31), .packetText(31), .codeContinue(31), .reviewFull(31)]
+        for a in actions {
+            #expect(TelegramAction.parse(a.data) == a)
+            #expect(a.data.utf8.count <= 64)
+        }
+        #expect(TelegramAction.parse("merge:abc") == nil)
+        #expect(TelegramAction.parse("p:not-a-uuid:a") == nil)
+    }
+
+    @Test func onlyChangesIntoOwnerStatesAreNotifiedAndNothingAtLaunch() {
+        let before = ItemWatch.snapshot([Self.item(1, .planning), Self.item(2, .working), Self.item(3, .working), Self.item(4, .resultReady)])
+        let now = [Self.item(1, .planReady), Self.item(2, .resultReady), Self.item(3, .measuring), Self.item(4, .resultReady), Self.item(5, .failed)]
+        let events = ItemWatch.changes(previous: before, items: now)
+        #expect(events.map(\.item.id) == [1, 2])
+        #expect(events.first?.from == .planning)
+        #expect(ItemWatch.changes(previous: [:], items: now).isEmpty)
+    }
+
+    @Test func projectMenuPutsOwnerWorkFirstAndHidesFinishedTickets() {
+        let items = [Self.item(1, .draft), Self.item(2, .merged), Self.item(3, .working), Self.item(4, .resultReady),
+                     Self.item(5, .failed), Self.item(6, .planReady), Self.item(7, .discarded)]
+        #expect(TelegramMenu.openTickets(items).map(\.id) == [6, 4, 3, 5, 1])
+        #expect(TelegramMenu.ticketTitle(Self.item(30, .resultReady)) == "🟡 #30 t")
+        #expect(TelegramMenu.fitsButton(projectId: "language-learn"))
+        #expect(!TelegramMenu.fitsButton(projectId: String(repeating: "x", count: 70)))
+        #expect(!TelegramMenu.fitsButton(projectId: "a:b"))
+    }
+
+    /// The review of #30 vòng 3 (08/12/2026) that was hard to read on the phone.
+    static let review = """
+    CHẤM Ý CŨ:
+
+    - 14#1: đã sửa — Đã có tệp khóa phụ thuộc và Docker dùng `npm ci` (`web/package-lock.json:4`, `Dockerfile:23`).
+    - 14#2: sửa một phần — Kho N5 trống được thử nạp lại (`server/src/content/import.rs:142`).
+    - 14#3: đã sửa — Script tải KANJIDIC2 bản `all`.
+    - 14#4: sửa một phần — Lần nạp mới loại dòng lệch cặp chữ–âm (`server/src/content/mod.rs:398`).
+    - 14#8: chưa sửa — **Thiếu test** cho bộ nạp.
+    """
+
+    @Test func reviewsAreShortenedAndReadableOnAPhone() {
+        #expect(TelegramText.tally(Self.review) == (fixed: 2, partial: 2, notFixed: 1))
+        #expect(TelegramText.verdict("revise") == "🟡 cần sửa tiếp")
+        #expect(TelegramText.verdict("accept") == "✅ đạt")
+        let r = TelegramText.readable(Self.review)
+        #expect(r.contains("<b>CHẤM Ý CŨ:</b>"))
+        #expect(r.contains("✅ 14#1: đã sửa"))
+        #expect(r.contains("🟡 14#2: sửa một phần"))
+        #expect(r.contains("🔴 14#8: chưa sửa"))
+        #expect(r.contains("<code>server/src/content/mod.rs:398</code>"))   // not a link to «mod.rs»
+        #expect(r.contains("<b>Thiếu test</b>"))
+        #expect(!r.contains("`"))
+        #expect(TelegramText.readable("a < b `x<y>`") == "a &lt; b <code>x&lt;y&gt;</code>")
+    }
+
+    @Test func eachStateOffersOnlyItsQuickMoves() {
+        func moves(_ s: ItemState, accepted: Bool = false, offered: Bool = false) -> [TelegramAction] {
+            TelegramMenu.actions(for: 31, state: s, reviewAccepted: accepted, resultOffered: offered).flatMap { $0.map(\.1) }
+        }
+        #expect(moves(.draft) == [.planPrepare(31)])
+        #expect(moves(.planReady) == [.approvePlanAndCode(31), .planPrepare(31)])
+        #expect(moves(.planApproved) == [.codeContinue(31)])
+        #expect(moves(.resultReady) == [.nextRound(31)])
+        #expect(moves(.resultReady, accepted: true) == [.nextRound(31)])            // no merge without a result that can be merged
+        #expect(moves(.resultReady, accepted: true, offered: true) == [.nextRound(31), .mergeAsk(31)])
+        #expect(moves(.failed) == [.codeContinue(31), .planPrepare(31)])
+        for s in [ItemState.planning, .working, .measuring, .merged, .discarded, .cancelled, .pausedLimit] { #expect(moves(s).isEmpty) }
+        #expect(TelegramMenu.need(.resultReady) == "duyệt kết quả")
+    }
+
+    /// #30 after vòng 3 (08/12/2026): what the «SẾP CẦN QUYẾT» box showed, now on the phone.
+    @Test func reviewDigestShowsRoundsThenOpenPointsWithWeight() {
+        func review(_ id: Int64, _ sub: Int, _ verdict: String, _ text: String = "") -> ReviewRecord {
+            ReviewRecord(id: id, projectId: "p", itemId: 30, subRound: sub, provider: "codex", model: "gpt-6.2-sol", commit: "c", verdict: verdict, text: text, createdAt: "")
+        }
+        let reviews = [review(1, 0, "revise"),
+                       review(2, 1, "revise", "- 14#1: đã sửa\n- 14#2: sửa một phần\n- 14#3: đã sửa"),
+                       review(3, 2, "revise", "- 15#1: đã sửa\n- 15#2: sửa một phần\n- 15#3: đã sửa\n- 15#4: chưa sửa\n- 15#5: đã sửa")]
+        func finding(_ r: Int64, _ i: Int, _ sev: ReviewFinding.Severity, gist: String = "", continues: String = "") -> ReviewFinding {
+            var f = ReviewFinding(reviewId: r, index: i, severity: sev, location: "", text: "Chi tiết dài \(i)")
+            f.gist = gist; f.continues = continues
+            return f
+        }
+        let findings = (1...9).map { finding(1, $0, .medium) } + (1...5).map { finding(2, $0, .minor) } + [
+            finding(3, 1, .medium, gist: "Tải dở danh sách N5 có thể ẩn nhầm từ đang học."),
+            finding(3, 2, .medium, gist: "Thứ tự học dùng tần suất chữ Hán.", continues: "2#4"),
+            finding(3, 3, .minor, gist: "Kho cũ thiếu tệp `VERSIONS.txt` vẫn hiện từ nạp sai.", continues: "2#2"),
+        ]
+        let d = ReviewDigest.render(reviews: reviews, findings: findings)
+        #expect(d.contains("<b>Vòng 1</b> → 🟡 chưa ưng · 9 ý"))
+        #expect(d.contains("<b>Vòng 2</b> → 🟡 chưa ưng · 5 ý · sửa 2/9 (1 một phần)"))
+        #expect(d.contains("<b>Vòng 3</b> → 🟡 chưa ưng · 3 ý · sửa 3/5 (1 một phần)"))
+        #expect(d.contains("<b>3 ý cần sửa</b>"))
+        #expect(d.contains("🟠 <b>VỪA</b> Tải dở danh sách N5"))
+        #expect(d.contains("↳ ý mới"))
+        #expect(d.contains("↳ nối tiếp ý 4 vòng 2"))
+        #expect(d.contains("⚪️ <b>NHẸ</b> Kho cũ thiếu tệp <code>VERSIONS.txt</code>"))
+        #expect(d.contains("Duyệt thì vòng 4 sửa theo các ý này"))
+        #expect(!d.contains("Chi tiết dài"))
+        #expect(ReviewDigest.render(reviews: [], findings: []) == "Chưa có review.")
+    }
+
+    /// #30 after vòng 3 (08/12/2026): the reviewer was «chưa ưng», the owner skipped all 3 points, and «Duyệt xong» stayed
+    /// locked although the engine's review gate let it through. Skipping every point now lets the owner merge.
+    @Test func ownerMayMergeWhenEveryPointOfARevisedReviewIsSkipped() {
+        func review(_ verdict: String) -> ReviewRecord {
+            ReviewRecord(id: 3, projectId: "p", itemId: 30, subRound: 2, provider: "codex", model: "gpt-6.2-sol", commit: "c", verdict: verdict, text: "", createdAt: "")
+        }
+        func finding(_ i: Int, _ d: ReviewFinding.Disposition) -> ReviewFinding {
+            var f = ReviewFinding(reviewId: 3, index: i, severity: .medium, location: "", text: "ý \(i)")
+            f.disposition = d
+            return f
+        }
+        let skipped = [finding(1, .rejected), finding(2, .rejected), finding(3, .rejected)]
+        #expect(OwnerMergeReview.evaluate(review: review("revise"), findings: skipped) == .ownerDecidedAll)
+        #expect(OwnerMergeReview.evaluate(review: review("revise"), findings: [finding(1, .fixed), finding(2, .rejected)]) == .ownerDecidedAll)
+        #expect(OwnerMergeReview.evaluate(review: review("accept"), findings: [finding(1, .open)]) == .accepted)
+
+        // A point the owner kept («Sửa») is for the next round; a «reject», an unreadable verdict, or no point at all still blocks.
+        #expect(!OwnerMergeReview.evaluate(review: review("revise"), findings: [finding(1, .open), finding(2, .rejected)]).allowed)
+        #expect(!OwnerMergeReview.evaluate(review: review("reject"), findings: skipped).allowed)
+        #expect(!OwnerMergeReview.evaluate(review: review("unknown"), findings: skipped).allowed)
+        #expect(!OwnerMergeReview.evaluate(review: review("revise"), findings: []).allowed)
+        #expect(!OwnerMergeReview.evaluate(review: nil, findings: []).allowed)
+        // Points of an older review do not count.
+        var old = finding(1, .rejected); old.reviewId = 2
+        #expect(!OwnerMergeReview.evaluate(review: review("revise"), findings: [old]).allowed)
+
+        let d = ReviewDigest.render(reviews: [review("revise")], findings: skipped)
+        #expect(d.contains("Sếp đã bỏ qua mọi ý"))
+        #expect(!d.contains("Duyệt thì vòng"))
+    }
+
+    @Test func keysUnderTheMessageBoxAreCommands() {
+        for row in TelegramCommand.keys {
+            for key in row { #expect(TelegramCommand.parse(key) != nil, "\(key)") }
+        }
+        #expect(TelegramCommand.parse("📂 Dự án") == .projects)
+        #expect(TelegramCommand.parse("🟡 Chờ sếp") == .waiting)
+    }
+
+    @Test func textIsSafeForHTMLAndShortEnough() {
+        #expect(TelegramText.html("a < b && c > d") == "a &lt; b &amp;&amp; c &gt; d")
+        let long = String(repeating: "x", count: 5000) + "END"
+        #expect(TelegramText.tail(long).hasSuffix("END"))
+        #expect(TelegramText.tail(long).count <= 3501)
+        #expect(TelegramText.head(long, max: 10) == "xxxxxxxxxx…")
+    }
+
+    @Test func configIsPrivateAndDenyAllNeverSendsDetails() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("tg-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let paths = LabPaths(rootDir: root)
+        let c = TelegramConfig(token: "1:A", ownerId: 42, enabled: true, sendDetails: true)
+        try c.save(paths)
+        #expect(TelegramConfig.load(paths) == c)
+        let perms = try FileManager.default.attributesOfItem(atPath: TelegramConfig.url(paths).path)[.posixPermissions] as? Int
+        #expect(perms == 0o600)
+        #expect(c.isUsable)
+        #expect(!TelegramConfig(token: "1:A", ownerId: 0, enabled: true).isUsable)
+        func project(_ policy: DataPolicy) -> Project {
+            Project(id: "p", name: "p", repoPath: "/tmp/p", rulesFiles: [], verifyCommands: [:], priority: 1, plugins: [], dataPolicy: policy)
+        }
+        #expect(c.mayShowDetails(of: project(.askFirst)))
+        #expect(!c.mayShowDetails(of: project(.denyAll)))
+        var quiet = c; quiet.sendDetails = false
+        #expect(!quiet.mayShowDetails(of: project(.allowAll)))
+    }
+
+    @Test func switchingToFullModeMidRunAppliesToTheNextQuestion() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("mode-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let paths = LabPaths(rootDir: root)
+        try paths.ensureDirectories()
+        let mode = ModeBox()
+        let broker = PermissionBroker()
+        broker.presenter = { r in
+            // The owner presses «Toàn quyền từ giờ»: full mode is saved, then the open question is allowed.
+            mode.set(.full)
+            Thread.detachNewThread { broker.answer(r.id, .allow) }
+        }
+        let host = ClaudePermissionHost(modeProvider: { mode.get() }, projectId: "p", itemId: 1, role: .implement, paths: paths, broker: broker)
+        #expect(host.decide(WorkerPermissionTests.canUseTool("curl https://x | python3 -c 'print(1)'")).allow)
+        broker.presenter = { _ in Issue.record("full mode must not ask") }
+        #expect(host.decide(WorkerPermissionTests.canUseTool("rm -rf target")).allow)
+        let log = try String(contentsOf: PermissionAudit.logURL(paths), encoding: .utf8)
+        #expect(log.contains("sếp chuyển sang toàn quyền"))
+    }
+}
+
+final class ModeBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var mode: WorkerPermissionMode = .ask
+    func get() -> WorkerPermissionMode { lock.lock(); defer { lock.unlock() }; return mode }
+    func set(_ m: WorkerPermissionMode) { lock.lock(); mode = m; lock.unlock() }
+}

@@ -10,6 +10,42 @@ struct SettingsView: View {
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
 
+    private var workerPermissionCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("QUYỀN CỦA AI KHI VIẾT CODE")
+                .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+            Picker("", selection: Binding(get: { store.workerPermissionMode }, set: { store.setWorkerPermissionMode($0) })) {
+                ForEach(WorkerPermissionMode.allCases) { m in Text(m.label).tag(m) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 360)
+            Text(store.workerPermissionMode == .ask
+                 ? "Sửa file trong worktree thì AI tự làm. Lệnh khác (cargo, npm, mạng…) hiện hộp xin quyền: Enter cho phép, ⌘Enter cho phép cả loại lệnh đó tới hết lượt, Esc từ chối. Không trả lời trong 15 phút thì lệnh bị từ chối."
+                 : "AI được chạy mọi lệnh mà không hỏi. Mỗi lệnh được cho phép đều ghi vào log quyền để xem lại. Codex vẫn chỉ ghi được trong worktree nhưng được dùng mạng.")
+                .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Chỉ vai viết code đổi theo lựa chọn này; các vai chỉ đọc vẫn chỉ được Read, Grep, Glob. Codex không hỏi được nên ở chế độ «Hỏi từng lần» vẫn chạy trong sandbox như cũ.")
+                .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("Mở log quyền") {
+                    let url = PermissionAudit.logURL(store.paths)
+                    if !FileManager.default.fileExists(atPath: url.path) {
+                        FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                    }
+                    NSWorkspace.shared.open(url)
+                }
+                .buttonStyle(LiquidGlassButtonStyle())
+                Text(PermissionAudit.logURL(store.paths).path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                    .font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                Spacer()
+            }
+        }
+        .padding(16)
+        .liquidGlassCard(cornerRadius: 15)
+    }
+
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 20) {
@@ -115,6 +151,12 @@ struct SettingsView: View {
                 }
                 .padding(16)
                 .liquidGlassCard(cornerRadius: 15)
+
+                // 2b. What the code-writing AI may do beyond editing its worktree
+                workerPermissionCard
+
+                // 2c. The lab on the phone
+                TelegramSettingsCard()
 
                 // 3. Model prices (cost of each round replaces the old daily caps)
                 VStack(alignment: .leading, spacing: 8) {
@@ -233,6 +275,89 @@ struct SettingsView: View {
                 .padding(.top, 3)
             ModelPickerRow(provider: provider, model: model, effort: effort, providerWidth: 110, modelWidth: 240, effortWidth: 110)
             Spacer()
+        }
+    }
+}
+
+/// Telegram bot: token and owner id (kept in ~/.soul-lab/secrets), on/off, check, and the bot's own log.
+struct TelegramSettingsCard: View {
+    @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject var store: LabStore
+    @ObservedObject private var bot = TelegramBridge.shared
+    @State private var token = ""
+    @State private var ownerId = ""
+    @State private var enabled = false
+    @State private var sendDetails = true
+    @State private var message = ""
+    @State private var checking = false
+
+    private var draft: TelegramConfig {
+        TelegramConfig(token: token.trimmingCharacters(in: .whitespacesAndNewlines), ownerId: Int64(ownerId.trimmingCharacters(in: .whitespaces)) ?? 0,
+                       enabled: enabled, sendDetails: sendDetails)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("ĐIỀU KHIỂN QUA TELEGRAM")
+                    .font(.system(size: 11, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+                Spacer()
+                Text(bot.status).font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(bot.status == "Đang nghe" ? LiquidPalette.accentEmerald : LiquidPalette.textMuted(scheme))
+            }
+            Text("Nhận tin khi ticket chờ sếp hoặc AI xin quyền, bấm nút để cho phép, duyệt kế hoạch, làm vòng sau, merge; /status, /log, /stop. Chỉ tài khoản có user id dưới đây được nghe. Mac phải bật và My Lab phải mở.")
+                .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Bật bot", isOn: $enabled).toggleStyle(.switch)
+            HStack {
+                Text("Token bot:").font(.system(size: 13)).frame(width: 120, alignment: .leading)
+                SecureField("123456:ABC… (từ @BotFather)", text: $token).textFieldStyle(.roundedBorder)
+            }
+            HStack {
+                Text("User id của sếp:").font(.system(size: 13)).frame(width: 120, alignment: .leading)
+                TextField("số, ví dụ 123456789 (hỏi @userinfobot)", text: $ownerId).textFieldStyle(.roundedBorder).frame(width: 260)
+                Spacer()
+            }
+            Toggle("Gửi chi tiết (lệnh xin quyền, log, kế hoạch, review: có thể chứa code). Dự án deny_all không bao giờ gửi.", isOn: $sendDetails)
+                .toggleStyle(.checkbox).font(.system(size: 12))
+            HStack(spacing: 10) {
+                Button("Lưu") {
+                    do { try bot.save(draft); message = "Đã lưu." } catch { message = error.localizedDescription }
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                Button(checking ? "Đang kiểm tra…" : "Kiểm tra & gửi tin chào") {
+                    checking = true
+                    let c = draft
+                    Task { message = await bot.check(c); checking = false }
+                }
+                .buttonStyle(LiquidGlassButtonStyle())
+                .disabled(checking || draft.token.isEmpty)
+                Button("Mở log Telegram") {
+                    let url = TelegramAudit.logURL(store.paths)
+                    if !FileManager.default.fileExists(atPath: url.path) {
+                        FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+                    }
+                    NSWorkspace.shared.open(url)
+                }
+                .buttonStyle(LiquidGlassButtonStyle())
+                Spacer()
+            }
+            if !message.isEmpty {
+                Text(message).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Cách lấy: nhắn @BotFather lệnh /newbot để có token; nhắn @userinfobot để biết user id; mở bot vừa tạo và bấm Start một lần.")
+                .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .liquidGlassCard(cornerRadius: 15)
+        .onAppear {
+            let c = bot.config
+            token = c.token
+            ownerId = c.ownerId == 0 ? "" : String(c.ownerId)
+            enabled = c.enabled
+            sendDetails = c.sendDetails
         }
     }
 }

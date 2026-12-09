@@ -156,6 +156,9 @@ final class LabStore: ObservableObject {
     // Providers the owner uses (Settings checkboxes); a provider left out disappears from every picker.
     @Published var enabledProviders: Set<WorkerProvider> = Set(WorkerProvider.allCases)
 
+    /// What the AI that writes code may do beyond editing its worktree (Settings): ask the owner each time, or everything with a log.
+    @Published var workerPermissionMode: WorkerPermissionMode = .default
+
     // Read-only database: setup steps (Settings) and «Quét dữ liệu sử dụng».
     @Published var dbSetupSteps: [SetupStep] = []
     @Published var dbSetupBusy = false
@@ -194,7 +197,7 @@ final class LabStore: ObservableObject {
 
         // For screenshots: SOUL_LAB_START=improvement|settings|journey opens that tab first.
         switch ProcessInfo.processInfo.environment["SOUL_LAB_START"] {
-        case "home", "newproject": self.destination = .home
+        case "home", "newproject", "idea": self.destination = .home
         case "operate": self.destination = .operate
         case "improvement": self.destination = .improvement
         case "settings": self.destination = .settings
@@ -247,6 +250,7 @@ final class LabStore: ObservableObject {
             self.defaultWorkerEffort = we
         }
 
+        self.workerPermissionMode = WorkerPermissionMode.load(database)
         if let raw = database.getSetting(key: "enabled_providers") {
             let set = Set(raw.split(separator: ",").compactMap { WorkerProvider(rawValue: String($0)) })
             if !set.isEmpty { self.enabledProviders = set }
@@ -287,6 +291,7 @@ final class LabStore: ObservableObject {
         }
         self.allItems = (try? database.listItems()) ?? []
 
+        RoundTrailCache.shared.onChange = { [weak self] in self?.objectWillChange.send() }
         round.report = { [weak self] error, success in
             guard let self else { return }
             if let error {
@@ -425,6 +430,8 @@ final class LabStore: ObservableObject {
     }
 
     func refreshAll() {
+        GitInspector.invalidateHeadCache()
+        RoundTrailCache.shared.invalidate()
         isStopped = paths.isStopped
         projects = (try? db.listProjects()) ?? []
         allItems = (try? db.listItems()) ?? []
@@ -767,6 +774,8 @@ final class LabStore: ObservableObject {
             let commit = try engine.mergeItem(project: project, item: item, card: card)
             bannerSuccess = "Đã Merge mục #\(item.id) vào \(project.defaultBranch) (\(commit))."
             refreshAll()
+            // A ticket of the lab itself: the app in use must be the merged code, as after «Áp dụng» of «Sửa My Lab».
+            TweakCenter.shared.rebuildAfterOwnMerge(project: project, itemId: item.id)
         } catch {
             bannerError = error.localizedDescription
         }
@@ -1273,6 +1282,11 @@ final class LabStore: ObservableObject {
     }
 
     /// At least one provider stays on. Roles that used a provider turned off move to the first provider still on.
+    func setWorkerPermissionMode(_ mode: WorkerPermissionMode) {
+        workerPermissionMode = mode
+        try? db.setSetting(key: WorkerPermissionMode.settingKey, value: mode.rawValue)
+    }
+
     func setProvider(_ provider: WorkerProvider, enabled: Bool) {
         var next = enabledProviders
         if enabled { next.insert(provider) } else { next.remove(provider) }
@@ -1842,6 +1856,24 @@ final class LabStore: ObservableObject {
     }
 
     /// «Làm tiếp» on a worktree that belongs to a ticket: the next code round of that ticket.
+    /// «Code tiếp» from the phone: code round 1 of an approved plan, or carry on after a failed run, with the default
+    /// worker model and the owner's note.
+    func continueTicketRemotely(_ item: ImprovementItem) {
+        guard let project = projects.first(where: { $0.id == item.projectId }) else { return }
+        if selectedProjectId != project.id { selectProject(project.id) }
+        var instruction = """
+        Sếp bấm «Code tiếp» từ điện thoại. Đọc worktree (commit chưa gộp, file chưa commit, kế hoạch), xác định việc còn dở, \
+        làm nốt cho xong và có test. Cuối câu trả lời: báo cáo ngắn cho sếp đã làm gì, còn gì chưa làm được và vì sao.
+        """
+        let note = ownerNote(item.id).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty { instruction += "\n\nÝ của sếp:\n\(note)" }
+        if askApproval(project: project, models: [(defaultWorkerProvider, defaultWorkerModel)], retry: { [weak self] in
+            self?.continueTicketRemotely(item)
+        }) { return }
+        continueTicket(item, instruction: instruction, provider: defaultWorkerProvider, model: defaultWorkerModel, effort: defaultWorkerEffort)
+        if bannerError == nil, item.state != .planApproved { setOwnerNote(item.id, "") }
+    }
+
     private func continueTicket(_ item: ImprovementItem, instruction: String, provider: WorkerProvider, model: String, effort: WorkerEffort) {
         guard let plan = try? db.latestPlan(itemId: item.id) else { bannerError = "Ticket #\(item.id) chưa có kế hoạch."; return }
         switch item.state {
