@@ -19,6 +19,8 @@ struct ContentView: View {
     @State private var trafficLightBottom: CGFloat?
     /// The project column is hidden (t15); remembered across launches.
     @AppStorage("t15.sidebarHidden") private var sidebarHidden = false
+    /// The last screen that was not Settings, where the gear button goes back to (t20).
+    @State private var screenBeforeSettings: SidebarDestination = .overview
 
     private var isSoulProject: Bool { store.selectedProject?.hasEvolutionPlugin == true }
 
@@ -97,6 +99,9 @@ struct ContentView: View {
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)
         }
+        .onChange(of: store.destination) { dest in
+            if TweakFlags.on("t20"), dest != .settings { screenBeforeSettings = dest }
+        }
         .onChange(of: store.isRunningSomething) { busy in
             // A new build waiting for a quiet moment: open it as soon as the running work ends.
             if !busy, tweaks.hasPendingRestart, tweaks.canRestart { tweaks.restartNow() }
@@ -123,6 +128,23 @@ struct ContentView: View {
             RegisterProjectSheet()
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)
+        }
+    }
+
+    /// Light/Dark in English for the appearance button; "Hệ thống" stays (t20).
+    private func appearanceText(_ mode: AppearanceMode) -> String {
+        switch mode {
+        case .light: return "Light"
+        case .dark: return "Dark"
+        case .system: return mode.label
+        }
+    }
+
+    /// Text that always takes the width of `widest`, so a button does not resize when its text changes (t20).
+    private func fixedWidthText(_ text: String, widest: String) -> some View {
+        ZStack {
+            Text(widest).hidden()
+            Text(text)
         }
     }
 
@@ -181,7 +203,11 @@ struct ContentView: View {
                 HStack(spacing: 5) {
                     Image(systemName: "cursorarrow.rays")
                     // While photographing, show the button as it normally looks so the «before» picture is clean.
-                    Text(editMode.on && !editMode.capturing ? "Đang chọn vùng" : "Sửa")
+                    if TweakFlags.on("t20") {
+                        fixedWidthText(editMode.on && !editMode.capturing ? "Đang chọn vùng" : "Sửa", widest: "Đang chọn vùng")
+                    } else {
+                        Text(editMode.on && !editMode.capturing ? "Đang chọn vùng" : "Sửa")
+                    }
                 }
             }
             .buttonStyle(LiquidGlassButtonStyle(prominent: editMode.on && !editMode.capturing))
@@ -207,9 +233,19 @@ struct ContentView: View {
                     store.toggleDarkMode()
                 }
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: store.appearance.icon)
-                    Text(store.appearance.label)
+                if TweakFlags.on("t20") {
+                    HStack(spacing: 5) {
+                        Image(systemName: store.appearance.icon)
+                            .contentTransition(.opacity)
+                        fixedWidthText(appearanceText(store.appearance), widest: "Hệ thống")
+                            .contentTransition(.opacity)
+                    }
+                    .animation(.easeInOut(duration: 0.2), value: store.appearance)
+                } else {
+                    HStack(spacing: 5) {
+                        Image(systemName: store.appearance.icon)
+                        Text(store.appearance.label)
+                    }
                 }
             }
             .buttonStyle(LiquidGlassButtonStyle())
@@ -217,13 +253,19 @@ struct ContentView: View {
 
             // Settings tab icon
             Button {
-                store.destination = .settings
+                if TweakFlags.on("t20") {
+                    store.destination = store.destination == .settings ? screenBeforeSettings : .settings
+                } else {
+                    store.destination = .settings
+                }
             } label: {
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 13))
             }
             .buttonStyle(LiquidGlassButtonStyle(prominent: store.destination == .settings))
-            .help("Cài đặt (Model theo vai, Ngân sách, DB chỉ đọc)")
+            .help(TweakFlags.on("t20") && store.destination == .settings
+                  ? "Đang ở Cài đặt: bấm lần nữa để thoát"
+                  : "Cài đặt (Model theo vai, Ngân sách, DB chỉ đọc)")
 
             // Refresh
             Button {
@@ -241,7 +283,11 @@ struct ContentView: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: store.isStopped ? "play.fill" : "stop.fill")
-                    Text(store.isStopped ? "Gỡ STOP" : "STOP")
+                    if TweakFlags.on("t20") {
+                        fixedWidthText(store.isStopped ? "Gỡ STOP" : "STOP", widest: "Gỡ STOP")
+                    } else {
+                        Text(store.isStopped ? "Gỡ STOP" : "STOP")
+                    }
                 }
             }
             .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: store.isStopped ? LiquidPalette.accentAmber : LiquidPalette.accentCoral))
