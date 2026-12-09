@@ -14,6 +14,9 @@ struct ContentView: View {
     @State private var projectRowHeight: CGFloat = 58
     @ObservedObject private var tweaks = TweakCenter.shared
     @ObservedObject private var editMode = EditModeState.shared
+    @ObservedObject private var runClock = RunClock.shared
+    /// How far the window's close/minimise/zoom buttons reach from the top edge (t14); nil until measured.
+    @State private var trafficLightBottom: CGFloat?
 
     private var isSoulProject: Bool { store.selectedProject?.hasEvolutionPlugin == true }
 
@@ -56,10 +59,15 @@ struct ContentView: View {
                 }
                 .liquidGlassPanel(cornerRadius: 18, opacity: 0.50)
             }
-            .padding(.top, 28)
+            // t14 (owner 09/12/2026): the panels start just under the window's three buttons (measured, plus a small gap),
+            // not 8pt from the edge where the buttons sat on the sidebar.
+            .padding(.top, TweakFlags.on("t14") ? (trafficLightBottom ?? 22) + 6 : 28)
             .padding([.horizontal, .bottom], 8)
             // The whole window as one region («Chọn cả cửa sổ» in the edit-mode bar): its frame only, no outline.
             .editableFrame(EditAnchor.wholeWindowId, "Cả cửa sổ")
+            // t14 (owner 09/12/2026, «giảm khoảng trên nữa»): the hidden title bar still keeps ~28pt of safe area on top;
+            // let the panels rise into it.
+            .ignoresSafeArea(.container, edges: TweakFlags.on("t14") ? .top : [])
 
             // Edit mode and the basket float at the bottom: the top bar stays usable.
             VStack {
@@ -88,6 +96,14 @@ struct ContentView: View {
         .onChange(of: store.isRunningSomething) { busy in
             // A new build waiting for a quiet moment: open it as soon as the running work ends.
             if !busy, tweaks.hasPendingRestart, tweaks.canRestart { tweaks.restartNow() }
+            runClock.update(busy: store.isBusy, running: busy)
+        }
+        // t14: the run's clock lives here (this view never goes away), so switching screens no longer restarts it at 0.
+        .onChange(of: store.isBusy) { busy in runClock.update(busy: busy, running: store.isRunningSomething) }
+        .onAppear {
+            runClock.update(busy: store.isBusy, running: store.isRunningSomething)
+            // The window exists only after the first layout pass.
+            DispatchQueue.main.async { measureTrafficLights() }
         }
         .alert(
             "Cho phép gửi mã tới model này?",
@@ -104,6 +120,15 @@ struct ContentView: View {
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)
         }
+    }
+
+    /// Reads where the window's three buttons end, so the panels can start right under them (t14).
+    private func measureTrafficLights() {
+        guard let window = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+              let close = window.standardWindowButton(.closeButton), let content = window.contentView else { return }
+        let f = close.convert(close.bounds, to: content)
+        let bottom = content.isFlipped ? f.maxY : content.bounds.height - f.minY
+        if bottom > 0, bottom < 80 { trafficLightBottom = bottom }
     }
 
     // Top-right bar inside main glass panel: Dark Mode toggle, Settings icon, Refresh, STOP
@@ -208,7 +233,7 @@ struct ContentView: View {
                   : "Dừng khẩn cấp: giết ngay mọi lệnh AI và lượt đo đang chạy, rồi KHOÁ lab (tạo ~/.soul-lab/STOP) cho tới khi bấm “Gỡ STOP”. Chỉ muốn dừng vòng đang chạy thì dùng “Tạm dừng vòng”.")
         }
         .padding(.horizontal, 14)
-        .padding(.top, 10)
+        .padding(.top, TweakFlags.pick("t14", CGFloat(6), CGFloat(10)))
         .padding(.bottom, 6)
         .editable("topbar", "Thanh trên cùng")
     }
@@ -385,10 +410,31 @@ struct ContentView: View {
                         .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
                         .lineLimit(1)
                 }
+                if TweakFlags.on("t14"), let start = runClock.since {
+                    // How long the current run has gone on; kept by `RunClock`, so it survives switching screens.
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        Label(AutoScrollLog.elapsed(ctx.date.timeIntervalSince(start)), systemImage: "timer")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(LiquidPalette.textSecondary(scheme))
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    .help("Thời gian chạy của việc hiện tại.")
+                }
                 Spacer()
                 if let t = store.runningTicket {
                     LiquidPill(text: "#\(t.id) · \(store.ticketCost(itemId: t.id).usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber, filled: true)
                         .help("Chi phí của ticket “\(t.title)” (cập nhật liên tục). Mỗi ticket tính riêng.")
+                    if TweakFlags.on("t14") {
+                        // «Xem»: jump to the running ticket in «Lab cải tiến».
+                        Button {
+                            store.openItem(t.id)
+                        } label: {
+                            Label("Xem", systemImage: "eye")
+                        }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                        .help("Mở ticket #\(t.id) đang chạy trong Lab cải tiến.")
+                    }
                 }
                 Button {
                     store.pauseRound()
@@ -588,4 +634,22 @@ func formatTokens(_ count: Int) -> String {
         return String(format: "%.1fk", Double(count) / 1_000.0)
     }
     return "\(count)"
+}
+
+/// When the work running now began (t14), kept outside the screens so a clock does not restart at 0 when the owner
+/// switches screen and back. `busySince` is the AI/step call (`store.isBusy`, what the live logs show);
+/// `runningSince` is any running work (`store.isRunningSomething`, what the top banner shows).
+/// Only changed from `ContentView` on the main thread; not actor-bound so the live logs can read it too.
+final class RunClock: ObservableObject {
+    static let shared = RunClock()
+    @Published private(set) var busySince: Date?
+    @Published private(set) var runningSince: Date?
+
+    /// The clock of the top banner: the current call if there is one, else the running work as a whole.
+    var since: Date? { busySince ?? runningSince }
+
+    func update(busy: Bool, running: Bool) {
+        if busy { if busySince == nil { busySince = Date() } } else if busySince != nil { busySince = nil }
+        if running || busy { if runningSince == nil { runningSince = Date() } } else if runningSince != nil { runningSince = nil }
+    }
 }

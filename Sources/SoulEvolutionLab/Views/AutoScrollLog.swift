@@ -213,7 +213,10 @@ struct AutoScrollLog: View {
     @ViewBuilder private func clock(lines: Int) -> some View {
         if running, let start = startedAt {
             TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                Text("đang chạy \(Self.elapsed(ctx.date.timeIntervalSince(start)))")
+                // t14: without its own `since`, the lab's live log counts from when the call began (`RunClock`),
+                // not from when this box appeared, so switching screens and back no longer restarts it at 0.
+                let from = (since == nil && TweakFlags.on("t14") ? RunClock.shared.busySince : nil) ?? start
+                Text("đang chạy \(Self.elapsed(ctx.date.timeIntervalSince(from)))")
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundColor(LiquidPalette.textSecondary(scheme))
             }

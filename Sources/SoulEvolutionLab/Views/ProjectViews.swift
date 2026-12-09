@@ -422,7 +422,15 @@ struct ProjectJourneyView: View {
                     .liquidGlassCard(cornerRadius: 13)
                     .editable("journey.tabs", "Thanh tab hành trình")
 
-                    if subTab == 0 { timeline.editable("journey.timeline", "Dòng thời gian") } else { costSection.editable("journey.cost", "Chi phí & lượt AI") }
+                    if subTab == 0 {
+                        if TweakFlags.on("t14") {
+                            // Ask the AI to draw the journey (summary, work per day, highlights, proposed plans).
+                            JourneyAIBox(ai: JourneyAIModel.of(project.id))
+                            timeline.editable("journey.timeline", "Dòng thời gian")
+                        } else {
+                            timeline.editable("journey.timeline", "Dòng thời gian")
+                        }
+                    } else { costSection.editable("journey.cost", "Chi phí & lượt AI") }
                 }
                 .padding(.horizontal, 24)
                 .padding(.bottom, 24)
@@ -692,5 +700,120 @@ struct ProjectJourneyView: View {
                 .foregroundColor(LiquidPalette.textSecondary(scheme))
                 .frame(width: 64, alignment: .trailing)
         }
+    }
+}
+
+// MARK: - Nhờ AI vẽ hành trình (t14)
+
+/// Above the timeline: the owner types what to see («tuần này app có gì mới?»), picks a model and gets a drawing
+/// (`JourneyVisualCard`) right below. One `JourneyAIModel` per project keeps the drawing across screens.
+private struct JourneyAIBox: View {
+    @Environment(\.colorScheme) private var scheme
+    @EnvironmentObject var store: LabStore
+    @ObservedObject var ai: JourneyAIModel
+
+    @State private var provider: WorkerProvider = .claude
+    @State private var model = ""
+    @State private var effort: WorkerEffort = .medium
+
+    private let quickAsks = ["Tuần này app có gì mới?", "Tháng này tốn bao nhiêu AI?"]
+
+    private var canDraw: Bool { !ai.running && !ai.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles").foregroundColor(LiquidPalette.accentBlue)
+                    Text("Nhờ AI vẽ hành trình")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme))
+                    Text("AI đọc commit và ticket đã đóng, vẽ tóm tắt và đề xuất kế hoạch.")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(LiquidPalette.textMuted(scheme))
+                        .lineLimit(1)
+                    Spacer()
+                }
+                HStack(spacing: 8) {
+                    TextField("Ví dụ: tuần này app có gì mới?", text: $ai.prompt)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(ai.running)
+                        .onSubmit { draw() }
+                    Button {
+                        draw()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if ai.running {
+                                ProgressView().controlSize(.small).scaleEffect(0.7).frame(width: 14, height: 14)
+                                Text("Đang vẽ…")
+                            } else {
+                                Image(systemName: "wand.and.stars")
+                                Text("Vẽ")
+                            }
+                        }
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .disabled(!canDraw)
+                    .help("Gửi yêu cầu cho model đã chọn: chỉ đọc repo, không sửa gì.")
+                }
+                HStack(alignment: .top, spacing: 6) {
+                    ForEach(quickAsks, id: \.self) { q in
+                        Button {
+                            ai.prompt = q
+                            draw()
+                        } label: {
+                            LiquidPill(text: q, dotColor: LiquidPalette.accentEmerald)
+                        }
+                        .buttonStyle(.plain)
+                        .pointerCursor()
+                        .disabled(ai.running)
+                    }
+                    Spacer()
+                    ModelPickerRow(provider: $provider, model: $model, effort: $effort, providerWidth: 86, modelWidth: 170, effortWidth: 84,
+                                   remember: "journey.ai")
+                }
+                if ai.running {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            TypingDots(color: LiquidPalette.accentBlue)
+                            Text("\(ai.modelLabel) đang đọc hành trình ·")
+                            ElapsedText(since: ai.startedAt)
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundColor(LiquidPalette.textSecondary(scheme))
+                        ForEach(Array(ai.logTail.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(LiquidPalette.textMuted(scheme))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(LiquidPalette.accentBlue.opacity(0.08)))
+                }
+            }
+            .padding(14)
+            .liquidGlassCard(cornerRadius: 14)
+            .editable("journey.ai", "Nhờ AI vẽ hành trình")
+
+            if ai.visual != nil {
+                JourneyVisualCard(ai: ai)
+                    .editable("journey.ai", "Nhờ AI vẽ hành trình")
+                    .transition(.opacity.combined(with: .offset(y: 8)))
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: ai.visual)
+        .onAppear {
+            provider = store.defaultAIProvider
+            model = store.defaultAIModel
+            effort = store.defaultAIEffort
+        }
+    }
+
+    private func draw() {
+        guard canDraw else { return }
+        ai.run(ai.prompt, store: store, provider: provider, model: model, effort: effort)
     }
 }
