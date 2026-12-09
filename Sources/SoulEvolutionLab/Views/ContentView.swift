@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.controlActiveState) private var controlActiveState
     @EnvironmentObject var store: LabStore
     @State private var showRegisterProject = false
     @State private var projectFilter = ""
@@ -701,6 +702,14 @@ struct ContentView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background(LiquidPalette.accentEmerald.opacity(0.15))
+            // t24: seen (window in front) → closes by itself after 5s; the wait restarts when the window comes back to the front.
+            .task(id: "\(ok)|\(controlActiveState != .inactive)") {
+                guard TweakFlags.on("t24"), controlActiveState != .inactive else { return }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                if !Task.isCancelled, store.bannerSuccess == ok {
+                    withAnimation(.easeOut(duration: 0.2)) { store.bannerSuccess = nil }
+                }
+            }
         }
     }
 
