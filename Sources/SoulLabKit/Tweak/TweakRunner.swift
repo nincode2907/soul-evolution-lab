@@ -62,7 +62,7 @@ public enum TweakRunner {
         guard !head.isEmpty else { throw Failure.step("Repo lab chưa có commit.") }
         // The change starts from the code the owner is running: the last commit plus whatever is not committed yet.
         let base = uncommittedSources(repo: ws.repo).isEmpty ? head : try snapshot(repo: ws.repo)
-        let branch = "tweak/\(request.flagId)"
+        let branch = "tweak/t\(request.id)"   // per request: a refinement shares its flag, not its branch
         git(["reset", "-q", "--hard"], cwd: ws.path)
         let co = git(["checkout", "-q", "-B", branch, base], cwd: ws.path)
         guard co.exitCode == 0 else { throw Failure.step("Không tạo được nhánh \(branch): \(co.stderr)") }

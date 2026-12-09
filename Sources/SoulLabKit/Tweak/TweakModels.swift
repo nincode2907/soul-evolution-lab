@@ -261,6 +261,9 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
     public var cleanupOfMany: [Int]?
     /// Files a request may touch besides its regions' (the files of the change a cleanup tidies up).
     public var extraAllowed: [String] = []
+    /// «Tinh chỉnh»: this request goes on with applied change #N, behind N's own flag (no flag of its own), so one switch still
+    /// turns the whole change off and one cleanup keeps it.
+    public var refines: Int?
 
     public init(id: Int, kind: TweakKind, lane: TweakLane, laneReason: String, items: [TweakItem], projectId: String,
                 bug: BugContext? = nil, createdAt: Date = Date()) {
@@ -268,7 +271,8 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
         self.projectId = projectId; self.bug = bug; self.createdAt = createdAt
     }
 
-    public var flagId: String { "t\(id)" }
+    /// The flag the change sits behind: its own, or the one of the change it refines.
+    public var flagId: String { "t\(refines ?? id)" }
     /// The requests whose flags this one removes (empty: not a cleanup).
     public var cleanupTargets: [Int] { cleanupOfMany ?? cleanupOf.map { [$0] } ?? [] }
     public var title: String {

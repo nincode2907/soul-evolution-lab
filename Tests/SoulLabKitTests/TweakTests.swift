@@ -536,6 +536,105 @@ struct TweakTests {
         let porcelain = "worktree \(repo)\nHEAD abc\nbranch refs/heads/main\n\nworktree \(ws.path)\nHEAD def\nbranch refs/heads/tweak/t9\n"
         #expect(GitInspector.parseWorktrees(porcelain, mainRepoPath: repo).map(\.path) == [repo])
     }
+    // MARK: Tinh chỉnh
+
+    /// A repo whose `CardView` reads flag t3 in its body, and `OtherView` reads nothing.
+    static func refineRepo() throws -> URL {
+        let repo = Self.tempDir()
+        let dir = repo.appendingPathComponent("Sources/SoulEvolutionLab/Views")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let code = """
+        struct CardView: View {
+            var body: some View {
+                Text("a").padding(TweakFlags.pick("t3", 14, 10))
+            }
+        }
+
+        struct OtherView: View {
+            var body: some View {
+                Text("b")
+            }
+        }
+        """
+        try code.write(to: dir.appendingPathComponent("Cards.swift"), atomically: true, encoding: .utf8)
+        return repo
+    }
+
+    static func applied(_ id: Int, anchor: EditAnchor?) -> TweakRequest {
+        var r = TweakRequest(id: id, kind: .change, lane: .quick, laneReason: "", items: [TweakItem(anchor: anchor, text: "thẻ to hơn")], projectId: "p")
+        r.state = .applied
+        r.flagged = true
+        r.changedFiles = ["Sources/SoulEvolutionLab/Views/Cards.swift"]
+        return r
+    }
+
+    @Test func refinementSharesTheFlagButNotTheBranchName() {
+        var r = TweakRequest(id: 9, kind: .change, lane: .quick, laneReason: "", items: [], projectId: "p")
+        #expect(r.flagId == "t9")
+        r.refines = 3
+        #expect(r.flagId == "t3")
+    }
+
+    @Test func regionWithAFlaggedChangeSuggestsRefiningIt() throws {
+        let repo = try Self.refineRepo()
+        let file = "SoulEvolutionLab/Views/Cards.swift"
+        let card = Self.anchor("home.card", file: file, line: 3)
+        let other = Self.anchor("home.other", file: file, line: 9)
+        let flags = TweakFlags.usages(inRepo: repo.path)
+        // #3 was asked elsewhere but its flag is read inside the card; #4 was asked on the other view itself.
+        let three = Self.applied(3, anchor: Self.anchor("home.header"))
+        let four = Self.applied(4, anchor: other)
+        var all = [three, four]
+        let fourFlag = flags.merging(["t4": ["Sources/SoulEvolutionLab/Views/Cards.swift:99"]]) { a, _ in a }
+        #expect(TweakRefine.candidates(for: card, repo: repo.path, all: all, flagsInCode: fourFlag, isOn: { _ in true }).map(\.id) == [3])
+        #expect(TweakRefine.candidates(for: other, repo: repo.path, all: all, flagsInCode: fourFlag, isOn: { _ in true }).map(\.id) == [4])
+        // Off, cleaned, or already being refined or cleaned: nothing to offer.
+        #expect(TweakRefine.candidates(for: card, repo: repo.path, all: all, flagsInCode: fourFlag, isOn: { $0 != "t3" }).isEmpty)
+        #expect(TweakRefine.candidates(for: card, repo: repo.path, all: all, flagsInCode: [:], isOn: { _ in true }).isEmpty)
+        var refining = TweakRequest(id: 5, kind: .change, lane: .quick, laneReason: "", items: [], projectId: "p")
+        refining.refines = 3
+        refining.state = .ready
+        all.append(refining)
+        #expect(TweakRefine.blocker(three, in: all, flagsInCode: fourFlag, isOn: { _ in true }) == "Đang có tinh chỉnh #5 của #3.")
+        #expect(TweakRefine.candidates(for: card, repo: repo.path, all: all, flagsInCode: fourFlag, isOn: { _ in true }).isEmpty)
+        // Once that refinement is applied, #3 (not #5) is offered again: a refinement is never a root.
+        all[2].state = .applied
+        #expect(TweakRefine.candidates(for: card, repo: repo.path, all: all, flagsInCode: fourFlag, isOn: { _ in true }).map(\.id) == [3])
+        #expect(TweakRefine.blocker(all[2], in: all, flagsInCode: fourFlag, isOn: { _ in true }) == nil)
+        var cleanup = TweakRequest(id: 6, kind: .change, lane: .quick, laneReason: "", items: [], projectId: "p")
+        cleanup.cleanupOfMany = [3, 4]
+        all.append(cleanup)
+        #expect(TweakRefine.blocker(three, in: all, flagsInCode: fourFlag, isOn: { _ in true }) == "Đang dọn cờ của #3 (#6).")
+    }
+
+    @Test func refineBriefGoesOnBehindTheSameFlag() throws {
+        let repo = try Self.refineRepo()
+        var parent = Self.applied(3, anchor: Self.anchor("home.card", file: "SoulEvolutionLab/Views/Cards.swift", line: 3))
+        parent.summary = "Đổi padding thẻ sau cờ t3."
+        var req = TweakRequest(id: 7, kind: .change, lane: .quick, laneReason: "", items: [TweakItem(anchor: parent.items[0].anchor, text: "nhỏ lại chút")], projectId: "p")
+        req.refines = 3
+        let b = TweakContext.quickBrief(req, .init(repoPath: repo.path, rules: [], history: [parent, req]))
+        #expect(b.contains("## Tinh chỉnh thay đổi #3"))
+        #expect(b.contains("#3 sếp yêu cầu: thẻ to hơn"))
+        #expect(b.contains("Sources/SoulEvolutionLab/Views/Cards.swift:3"))
+        #expect(b.contains("KHÔNG tạo cờ mới"))
+        #expect(!b.contains("## Cờ bật/tắt"))
+        #expect(!b.contains("\"t7\""))
+    }
+
+    @Test func newChangeIsToldWhereOtherFlagsLive() throws {
+        let repo = try Self.refineRepo()
+        let req = TweakRequest(id: 8, kind: .change, lane: .quick, laneReason: "",
+                               items: [TweakItem(anchor: Self.anchor("home.other", file: "SoulEvolutionLab/Views/Cards.swift", line: 9), text: "chữ đậm")], projectId: "p")
+        let b = TweakContext.quickBrief(req, .init(repoPath: repo.path, rules: [], history: []))
+        #expect(b.contains("## Cờ bật/tắt"))
+        #expect(b.contains("- `t3` (thay đổi #3): Sources/SoulEvolutionLab/Views/Cards.swift:3"))
+        #expect(b.contains("Không đặt cờ `t8` lồng bên trong"))
+        // No other flag in its files: no note.
+        let lone = TweakRequest(id: 8, kind: .change, lane: .quick, laneReason: "",
+                                items: [TweakItem(anchor: Self.anchor("home.x"), text: "x")], projectId: "p")
+        #expect(!TweakContext.quickBrief(lone, .init(repoPath: repo.path, rules: [], history: [])).contains("còn cờ trong các file này"))
+    }
 }
 
 @Suite("Sửa My Lab: crash report")
@@ -556,4 +655,5 @@ struct CrashReportTests {
         #expect(!r.excerpt.contains("idle"))
         #expect(CrashReports.summarize("not json").headline == "báo cáo lỗi")
     }
+
 }

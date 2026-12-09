@@ -338,6 +338,8 @@ public enum TweakContext {
             Lab sẽ build, chạy test và tìm lại lệnh gọi các cờ này: còn sót là phải sửa tiếp.
 
             """
+        } else if let parentId = request.refines {
+            s += refineSection(request, parentId: parentId, inputs)
         } else if request.kind == .change {
             s += """
             ## Cờ bật/tắt
@@ -347,6 +349,7 @@ public enum TweakContext {
             Giữ nguyên mã cũ ở nhánh còn lại. Chỗ nào không bọc được (đổi kiểu dữ liệu, thêm hàm) thì thôi.
 
             """
+            s += otherFlagsNote(request, inputs)
         }
         let rules = inputs.rules.filter(\.enabled)
         if !rules.isEmpty {
@@ -434,6 +437,57 @@ public enum TweakContext {
         \(report)
         """
         return s
+    }
+
+    /// «Tinh chỉnh»: what the change being refined asked and did, where its flag is read, and how to go on behind that flag.
+    static func refineSection(_ request: TweakRequest, parentId: Int, _ inputs: Inputs) -> String {
+        let flag = request.flagId
+        var s = "## Tinh chỉnh thay đổi #\(parentId) (đã áp dụng, còn cờ `\(flag)`)\n"
+        if let parent = inputs.history.first(where: { $0.id == parentId }) {
+            s += "#\(parentId) sếp yêu cầu: " + parent.items.map(\.text).joined(separator: " / ") + "\n"
+            if !parent.changedFiles.isEmpty { s += "#\(parentId) đã đổi: " + parent.changedFiles.joined(separator: ", ") + "\n" }
+            if !parent.summary.isEmpty { s += "AI làm #\(parentId) đã báo: " + String(parent.summary.prefix(800)) + "\n" }
+        }
+        let earlier = inputs.history.filter { $0.refines == parentId && $0.id != request.id && $0.state == .applied }
+        if !earlier.isEmpty {
+            s += "Đã tinh chỉnh trước đó: " + earlier.map { "#\($0.id) " + $0.items.map(\.text).joined(separator: " / ") }.joined(separator: "; ") + "\n"
+        }
+        let reads = TweakFlags.usages(inRepo: inputs.repoPath)[flag] ?? []
+        if !reads.isEmpty {
+            s += "Mã của #\(parentId) đang nằm sau cờ `\(flag)` ở: " + reads.prefix(30).joined(separator: ", ") + (reads.count > 30 ? ", …" : "") + "\n"
+        }
+        s += """
+
+        Việc này nối tiếp #\(parentId), không phải một thay đổi mới:
+        - Sửa trong phần MỚI của cờ `\(flag)`: khối `if TweakFlags.on("\(flag)") { … }`, giá trị đầu của `TweakFlags.pick("\(flag)", mới, cũ)`.
+        - Nhánh cũ giữ nguyên: tắt `\(flag)` phải ra đúng như trước #\(parentId).
+        - Chỗ cần đổi chưa nằm sau cờ thì bọc bằng chính `\(flag)` (nhánh cũ là mã hiện tại).
+        - KHÔNG tạo cờ mới (`t\(request.id)` hay số nào khác), không dùng cờ của thay đổi khác.
+
+        """
+        return s
+    }
+
+    /// A new change in files that still hold other changes' flagged code: say where, so the model keeps out of their branches.
+    static func otherFlagsNote(_ request: TweakRequest, _ inputs: Inputs) -> String {
+        let files = Set(allowedFiles(request).filter { !$0.hasSuffix("/") })
+        guard !files.isEmpty else { return "" }
+        let others = TweakFlags.usages(inRepo: inputs.repoPath)
+            .filter { $0.key != request.flagId }
+            .mapValues { $0.filter { files.contains(String($0.split(separator: ":").first ?? "")) } }
+            .filter { !$0.value.isEmpty }
+        guard !others.isEmpty else { return "" }
+        let lines = others.keys.sorted { Int($0.dropFirst()) ?? 0 < Int($1.dropFirst()) ?? 0 }.map { id in
+            let at = others[id]!
+            return "- `\(id)` (thay đổi #\(id.dropFirst())): " + at.prefix(8).joined(separator: ", ") + (at.count > 8 ? ", …" : "")
+        }
+        return """
+        ## Mã của thay đổi khác còn cờ trong các file này
+        \(lines.joined(separator: "\n"))
+        Không đặt cờ `\(request.flagId)` lồng bên trong nhánh của các cờ đó: tắt cờ ngoài sẽ giấu luôn thay đổi này mà sếp không biết.
+        Nếu ý sếp buộc phải sửa trong nhánh của cờ `tK` thì vẫn làm, nhưng ghi rõ ở câu trả lời: «Lồng trong cờ tK: nên dùng Tinh chỉnh #K».
+
+        """
     }
 
     /// Second try after the lab's build or tests failed on the model's change.
