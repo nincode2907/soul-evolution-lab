@@ -21,6 +21,10 @@ struct ContentView: View {
     @AppStorage("t15.sidebarHidden") private var sidebarHidden = false
     /// The last screen that was not Settings, where the gear button goes back to (t20).
     @State private var screenBeforeSettings: SidebarDestination = .overview
+    /// Refresh button state (t17): spinning, just finished (shows a tick), and when it last ran.
+    @State private var refreshing = false
+    @State private var refreshDone = false
+    @State private var lastRefreshAt: Date?
 
     private var isSoulProject: Bool { store.selectedProject?.hasEvolutionPlugin == true }
 
@@ -157,6 +161,30 @@ struct ContentView: View {
         if bottom > 0, bottom < 80 { trafficLightBottom = bottom }
     }
 
+    /// Refreshes the data and plays the button's spin, then a tick, so the refresh is visible on every screen (t17).
+    private func runRefresh() {
+        guard !refreshing else { return }
+        let stamp = Date()
+        refreshDone = false
+        refreshing = true
+        lastRefreshAt = stamp
+        store.refreshAll()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            refreshing = false
+            withAnimation(.easeInOut(duration: 0.2)) { refreshDone = true }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            if lastRefreshAt == stamp { withAnimation(.easeInOut(duration: 0.2)) { refreshDone = false } }
+        }
+    }
+
+    private var refreshHelp: String {
+        guard let at = lastRefreshAt else { return "Làm mới dữ liệu" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return "Làm mới dữ liệu · lần cuối \(f.string(from: at))"
+    }
+
     // Top-right bar inside main glass panel: Dark Mode toggle, Settings icon, Refresh, STOP
     private var topRightUtilityBar: some View {
         HStack(spacing: 10) {
@@ -268,14 +296,35 @@ struct ContentView: View {
                   : "Cài đặt (Model theo vai, Ngân sách, DB chỉ đọc)")
 
             // Refresh
-            Button {
-                store.refreshAll()
-            } label: {
-                Image(systemName: "arrow.clockwise")
+            if TweakFlags.on("t17") {
+                Button {
+                    runRefresh()
+                } label: {
+                    ZStack {
+                        Image(systemName: "arrow.clockwise")
+                            .rotationEffect(.degrees(refreshing ? 360 : 0))
+                            .animation(refreshing ? .linear(duration: 0.8).repeatForever(autoreverses: false) : .easeOut(duration: 0.2),
+                                       value: refreshing)
+                            .opacity(refreshDone ? 0 : 1)
+                        Image(systemName: "checkmark")
+                            .foregroundColor(LiquidPalette.accentEmerald)
+                            .scaleEffect(refreshDone ? 1 : 0.6)
+                            .opacity(refreshDone ? 1 : 0)
+                    }
                     .font(.system(size: 12.5))
+                }
+                .buttonStyle(LiquidGlassButtonStyle())
+                .help(refreshHelp)
+            } else {
+                Button {
+                    store.refreshAll()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12.5))
+                }
+                .buttonStyle(LiquidGlassButtonStyle())
+                .help("Làm mới dữ liệu")
             }
-            .buttonStyle(LiquidGlassButtonStyle())
-            .help("Làm mới dữ liệu")
 
             // Global Emergency STOP
             Button {
