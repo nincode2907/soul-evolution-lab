@@ -895,8 +895,15 @@ final class LabStore: ObservableObject {
         return (defaultCriticProvider, defaultCriticModel, defaultCriticEffort)
     }
 
+    /// Whether the independent review runs by itself after each code round (default on).
+    var autoReviewOn: Bool {
+        get { db.getSetting(key: "auto_review") != "false" }
+        set { try? db.setSetting(key: "auto_review", value: newValue ? "true" : "false") }
+    }
+
     /// Right after a code round: the independent review runs by itself (not when the diff is empty, nor with the coder's own model).
     func autoReview(itemId: Int64, coder: (WorkerProvider, String)?) {
+        if TweakFlags.on("t19"), !autoReviewOn { return }
         guard let item = try? db.getItem(id: itemId), item.state == .resultReady,
               let card = try? db.latestResultCard(itemId: itemId), card.diffStat != "(không có thay đổi)" else { return }
         let r = ticketReviewer

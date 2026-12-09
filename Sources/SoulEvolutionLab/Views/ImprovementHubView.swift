@@ -54,6 +54,7 @@ struct ImprovementHubView: View {
     @State private var reviewProvider: WorkerProvider = .agy
     @State private var reviewModel: String = "gemini-4-neon-medium"
     @State private var reviewEffort: WorkerEffort = .medium
+    @State private var autoReview = true
     @State private var showUsageScan = false
     @State private var deletingItem: ImprovementItem?
     @State private var showFullReview = false
@@ -217,6 +218,12 @@ struct ImprovementHubView: View {
             codeProvider = store.defaultWorkerProvider
             codeModel = store.defaultWorkerModel
             codeEffort = store.defaultWorkerEffort
+            if TweakFlags.on("t19") {
+                reviewProvider = store.defaultCriticProvider
+                reviewModel = store.defaultCriticModel
+                reviewEffort = store.defaultCriticEffort
+                autoReview = store.autoReviewOn
+            }
         }
         .sheet(isPresented: $showCreateSheet) {
             createItemSheet.tweakablePopup("create-item", "Cả hộp tạo ticket").preferredColorScheme(store.preferredScheme)
@@ -1637,9 +1644,39 @@ struct ImprovementHubView: View {
 
             TextField("Ý của sếp cho vòng tiếp (không bắt buộc)", text: $nextRoundNotes, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(1...4)
+            if TweakFlags.on("t19") {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        modelRowLabel("Model code")
+                        inlineCodeModelPickers
+                        Spacer()
+                    }
+                    HStack(spacing: 8) {
+                        modelRowLabel("Model review")
+                        inlineReviewModelPickers
+                            .opacity(autoReview ? 1 : 0.45)
+                        Toggle("Tự review sau mỗi vòng code", isOn: Binding(
+                            get: { autoReview },
+                            set: { autoReview = $0; store.autoReviewOn = $0 }
+                        ))
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 12))
+                        .fixedSize()
+                        Spacer()
+                    }
+                    if !autoReview {
+                        Text("Đang tắt tự review: review thủ công ở tab Code & Review (nút «Review độc lập» dùng đúng model này).")
+                            .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    } else if codeProvider == reviewProvider && codeModel == reviewModel {
+                        Text("Review trùng model code, sẽ không tự chạy")
+                            .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
+                    }
+                }
+            } else {
             HStack(spacing: 8) {
                 inlineCodeModelPickers
                 Spacer()
+            }
             }
             HStack(spacing: 10) {
                 Button {
@@ -1867,6 +1904,17 @@ struct ImprovementHubView: View {
 
     private var inlineCodeModelPickers: some View {
         ModelPickerRow(provider: $codeProvider, model: $codeModel, effort: $codeEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100, remember: "ticket.code")
+    }
+
+    private var inlineReviewModelPickers: some View {
+        ModelPickerRow(provider: $reviewProvider, model: $reviewModel, effort: $reviewEffort, providerWidth: 96, modelWidth: 185, effortWidth: 100, remember: "ticket.review")
+    }
+
+    private func modelRowLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundColor(LiquidPalette.textMuted(scheme))
+            .frame(width: 74, alignment: .leading)
     }
 
     private func reworkFeedbackSheet(item: ImprovementItem) -> some View {
