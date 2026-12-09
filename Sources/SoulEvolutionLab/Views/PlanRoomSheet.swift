@@ -42,6 +42,7 @@ struct PlanRoomSheet: View {
                     .pickerStyle(.segmented)
                     .frame(width: 260)
                 }
+                .editable("plan.header", "Đầu phòng kế hoạch")
 
                 OwnerNoteBox(
                     title: hasPlan ? "SẾP CHỈNH KẾ HOẠCH" : "SẾP DẶN THÊM",
@@ -52,6 +53,7 @@ struct PlanRoomSheet: View {
                 )
                 .padding(14)
                 .liquidGlassCard(cornerRadius: 14)
+                .editable("plan.ownerNote", "Ô sếp dặn / chỉnh kế hoạch")
                 .onChange(of: ownerNote) { newValue in
                     store.setOwnerNote(item.id, newValue)   // closing the sheet keeps what the owner wrote
                     // The packet no longer shows what will be sent: build and read it again.
@@ -78,6 +80,7 @@ struct PlanRoomSheet: View {
                 }
                 .padding(14)
                 .liquidGlassCard(cornerRadius: 14)
+                .editable("plan.models", "Model theo vai")
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -113,6 +116,7 @@ struct PlanRoomSheet: View {
                 }
                 .padding(14)
                 .liquidGlassCard(cornerRadius: 14)
+                .editable("plan.packet", "Gói dữ liệu gửi đi")
 
                 if let err = localError {
                     Text(err).font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentCoral)
@@ -125,10 +129,12 @@ struct PlanRoomSheet: View {
                         .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                         .disabled(preparedPacket == nil || !ownerAcknowledged || store.isStopped)
                 }
+                .editable("plan.actions", "Nút đóng / chạy lập kế hoạch")
             }
             .padding(24)
         }
         .frame(width: 780)
+        .tweakablePopup("plan-room", "Cả phòng kế hoạch")
         .onAppear {
             ownerNote = store.ownerNote(item.id)
             mode = store.defaultPlanMode

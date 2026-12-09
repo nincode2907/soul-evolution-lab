@@ -273,12 +273,32 @@ struct TweakDetailView: View {
         }
     }
 
+    /// The one-line «apply» row is the umbrella of the phase rows («apply.merge», «apply.build»…): hidden when they exist.
+    private var visibleSteps: [TweakStep] {
+        let hasPhases = req.steps.contains { $0.id.hasPrefix("apply.") }
+        return req.steps.filter { !(hasPhases && $0.id == "apply") }
+    }
+
+    /// «12 giây» running (ticks each second) or the time it took.
+    @ViewBuilder
+    private func stepClock(_ s: TweakStep) -> some View {
+        if s.status == .running, let t0 = s.startedAt {
+            TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                Text("\(max(0, Int(ctx.date.timeIntervalSince(t0)))) giây").monospacedDigit()
+                    .font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue)
+            }
+        } else if let sec = s.seconds, sec > 0 {
+            Text("\(sec) giây").monospacedDigit().font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+        }
+    }
+
     private var steps: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ForEach(req.steps) { s in
+            ForEach(visibleSteps) { s in
                 HStack(spacing: 8) {
                     stepIcon(s.status).frame(width: 16)
                     Text(s.title).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                    stepClock(s)
                     if !s.detail.isEmpty {
                         Text(s.detail).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(2)
                     }

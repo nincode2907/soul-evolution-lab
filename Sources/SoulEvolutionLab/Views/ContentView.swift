@@ -74,19 +74,20 @@ struct ContentView: View {
             }
             .animation(.easeOut(duration: 0.2), value: tweaks.basket.count)
         }
-        .sheet(item: $tweaks.draft) { d in
+        // With a tweakable popup open, these open on top of the popup instead (`.tweakablePopup`).
+        .sheet(item: Binding(get: { tweaks.topPopup == nil ? tweaks.draft : nil }, set: { tweaks.draft = $0 })) { d in
             TweakComposerSheet(draft: d)
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)
         }
-        .sheet(isPresented: $tweaks.showCenter) {
+        .sheet(isPresented: Binding(get: { tweaks.topPopup == nil && tweaks.showCenter }, set: { tweaks.showCenter = $0 })) {
             TweakCenterView()
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)
         }
         .onChange(of: store.isRunningSomething) { busy in
             // A new build waiting for a quiet moment: open it as soon as the running work ends.
-            if !busy, tweaks.pendingRestart != nil, tweaks.canRestart { tweaks.restartNow() }
+            if !busy, tweaks.hasPendingRestart, tweaks.canRestart { tweaks.restartNow() }
         }
         .alert(
             "Cho phép gửi mã tới model này?",
@@ -436,18 +437,18 @@ struct ContentView: View {
             .padding(.vertical, 6)
             .background(LiquidPalette.accentCoral.opacity(0.16))
         }
-        if let pending = tweaks.pendingRestart {
+        if tweaks.hasPendingRestart {
             HStack {
                 Image(systemName: "arrow.triangle.2.circlepath").foregroundColor(LiquidPalette.accentEmerald)
                 Text(tweaks.canRestart
-                     ? "Bản mới của My Lab (#\(pending.id)) đã build xong."
-                     : "Bản mới của My Lab (#\(pending.id)) đã build xong: tự mở lại khi việc đang chạy kết thúc.")
+                     ? "Bản mới của My Lab (\(tweaks.pendingLabel)) đã build xong."
+                     : "Bản mới của My Lab (\(tweaks.pendingLabel)) đã build xong: tự mở lại khi \(tweaks.restartBlockReason).")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
                 Spacer()
                 Button("Mở lại ngay") { tweaks.restartNow() }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                     .disabled(!tweaks.canRestart)
-                Button("Để sau") { tweaks.pendingRestart = nil }.buttonStyle(LiquidGlassButtonStyle())
+                Button("Để sau") { tweaks.pendingRestart = nil; tweaks.pendingMergeRestart = nil }.buttonStyle(LiquidGlassButtonStyle())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 6)

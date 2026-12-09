@@ -50,6 +50,10 @@ public struct EditAnchor: Codable, Hashable, Sendable, Identifiable {
     public static let wholeWindowId = "window"
     /// The whole main window: the file is only where the window is laid out, not where the change will land.
     public var isWholeWindow: Bool { id == Self.wholeWindowId }
+    /// Id of the region that covers a whole popup (`popup.<id>`, picked with «Chọn cả popup»). Unlike the main window,
+    /// the popup's file is where its changes land, so it takes the usual lanes.
+    public static func wholePopupId(_ popup: String) -> String { "popup.\(popup)" }
+    public var isWholePopup: Bool { id.hasPrefix("popup.") }
 }
 
 public enum TweakLane: String, Codable, CaseIterable, Sendable, Identifiable {
@@ -191,6 +195,9 @@ public struct TweakStep: Codable, Equatable, Sendable, Identifiable {
     public var title: String
     public var status: StepStatus
     public var detail: String
+    /// When the step began running and how many seconds it took (set by `setStep`; older saved requests have neither).
+    public var startedAt: Date?
+    public var seconds: Int?
     public init(id: String, title: String, status: StepStatus = .pending, detail: String = "") {
         self.id = id; self.title = title; self.status = status; self.detail = detail
     }
@@ -269,12 +276,19 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
     public var blockedByProtected: Bool { !protectedFiles.isEmpty }
 
     public mutating func setStep(_ id: String, _ title: String, _ status: StepStatus, _ detail: String = "") {
+        let now = Date()
         if let i = steps.firstIndex(where: { $0.id == id }) {
+            if status == .running, steps[i].status != .running { steps[i].startedAt = now; steps[i].seconds = nil }
+            if status == .done || status == .failed, steps[i].status == .running, let t0 = steps[i].startedAt {
+                steps[i].seconds = max(0, Int(now.timeIntervalSince(t0).rounded()))
+            }
             steps[i].status = status
             steps[i].detail = detail
             steps[i].title = title
         } else {
-            steps.append(TweakStep(id: id, title: title, status: status, detail: detail))
+            var step = TweakStep(id: id, title: title, status: status, detail: detail)
+            if status == .running { step.startedAt = now }
+            steps.append(step)
         }
     }
 }

@@ -13,6 +13,47 @@ extension View {
     func editableFrame(_ id: String, _ title: String, file: String = #filePath, line: Int = #line) -> some View {
         modifier(EditableFrameModifier(anchor: EditAnchor(id: id, title: title, file: EditAnchor.sourceRelative(file), line: line)))
     }
+
+    /// Edit mode (⌥E) inside a popup: put on the root of the sheet's content. The popup gets its own edit bar and basket,
+    /// «Chọn cả popup», pictures taken from its window, and the composer and «Sửa My Lab» open on top of it.
+    func tweakablePopup(_ id: String, _ title: String, file: String = #filePath, line: Int = #line) -> some View {
+        modifier(TweakablePopupModifier(
+            popup: id,
+            anchor: EditAnchor(id: EditAnchor.wholePopupId(id), title: title, file: EditAnchor.sourceRelative(file), line: line)))
+    }
+}
+
+struct TweakablePopupModifier: ViewModifier {
+    let popup: String
+    let anchor: EditAnchor
+    @EnvironmentObject private var store: LabStore
+    @ObservedObject private var center = TweakCenter.shared
+    @ObservedObject private var mode = EditModeState.shared
+
+    func body(content: Content) -> some View {
+        content
+            .modifier(EditableFrameModifier(anchor: anchor))
+            .overlay(alignment: .bottom) {
+                HStack(alignment: .bottom, spacing: 12) {
+                    EditModeBar(popup: popup)
+                    if !mode.capturing { BasketCapsule(popup: popup) }
+                }
+                .padding(18)
+                .animation(.easeOut(duration: 0.2), value: center.basket.count)
+            }
+            .onAppear { center.popupOpened(popup) }
+            .onDisappear { center.popupClosed(popup) }
+            .sheet(item: Binding(get: { center.topPopup == popup ? center.draft : nil }, set: { center.draft = $0 })) { d in
+                TweakComposerSheet(draft: d)
+                    .environmentObject(store)
+                    .preferredColorScheme(store.preferredScheme)
+            }
+            .sheet(isPresented: Binding(get: { center.topPopup == popup && center.showCenter }, set: { center.showCenter = $0 })) {
+                TweakCenterView()
+                    .environmentObject(store)
+                    .preferredColorScheme(store.preferredScheme)
+            }
+    }
 }
 
 struct EditableFrameModifier: ViewModifier {
@@ -93,24 +134,27 @@ private struct EditableOverlay: View {
 
 /// The strip on top of the window in edit mode, and the basket of changes waiting to go together.
 struct EditModeBar: View {
+    /// The popup this bar sits in (nil: the main window). Only the bar of the window in front shows.
+    var popup: String? = nil
     @ObservedObject private var mode = EditModeState.shared
     @ObservedObject private var center = TweakCenter.shared
 
     var body: some View {
         VStack(spacing: 6) {
             // Hidden at once (no animation) while a region is photographed, so it is never in the «before» picture.
-            if mode.on && !mode.capturing {
+            if mode.on && !mode.capturing && center.topPopup == popup {
+                let whole = popup == nil ? "Chọn cả cửa sổ" : "Chọn cả popup"
                 HStack(spacing: 10) {
                     Image(systemName: "cursorarrow.rays")
-                    Text("Chế độ sửa: bấm vào vùng muốn đổi, hoặc «Chọn cả cửa sổ». Thoát: ⌥E hoặc Esc.")
+                    Text("Chế độ sửa: bấm vào vùng muốn đổi, hoặc «\(whole)». Thoát: ⌥E hoặc Esc.")
                         .font(.system(size: 12.5, weight: .semibold))
                     Button {
                         center.pickWholeWindow()
                     } label: {
-                        Label("Chọn cả cửa sổ", systemImage: "macwindow")
+                        Label(whole, systemImage: popup == nil ? "macwindow" : "rectangle.on.rectangle")
                     }
                     .buttonStyle(LiquidGlassButtonStyle())
-                    .help("Chọn cả cửa sổ đang mở (thanh bên và màn đang xem) làm một vùng.")
+                    .help(popup == nil ? "Chọn cả cửa sổ đang mở (thanh bên và màn đang xem) làm một vùng." : "Chọn cả popup đang mở làm một vùng.")
                     Button("Thoát") { mode.toggle() }
                         .buttonStyle(LiquidGlassButtonStyle())
                 }
@@ -126,11 +170,13 @@ struct EditModeBar: View {
 }
 
 struct BasketCapsule: View {
+    /// The popup this basket sits in (nil: the main window). Only the basket of the window in front shows.
+    var popup: String? = nil
     @Environment(\.colorScheme) private var scheme
     @ObservedObject private var center = TweakCenter.shared
 
     var body: some View {
-        if !center.basket.isEmpty {
+        if !center.basket.isEmpty && center.topPopup == popup {
             HStack(spacing: 10) {
                 Image(systemName: "basket.fill").foregroundColor(LiquidPalette.accentBlue)
                 VStack(alignment: .leading, spacing: 1) {

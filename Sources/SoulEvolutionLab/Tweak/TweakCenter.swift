@@ -82,6 +82,13 @@ final class TweakCenter: ObservableObject {
     @Published var selectedId: Int?
     /// The new build is in `dist/` and waits for a quiet moment to be opened.
     @Published var pendingRestart: TweakRequest?
+    /// Same, after a ticket of the lab itself was merged through the improvement loop (no tweak request to point at).
+    @Published var pendingMergeRestart: Int64?
+    var hasPendingRestart: Bool { pendingRestart != nil || pendingMergeRestart != nil }
+    var pendingLabel: String {
+        if let r = pendingRestart { return "#\(r.id)" }
+        return pendingMergeRestart.map { "ticket #\($0)" } ?? ""
+    }
     /// Last run ended without a normal quit and macOS kept a crash report.
     @Published var crashOffer: BugContext?
     @Published private(set) var liveLog: [Int: String] = [:]
@@ -96,6 +103,18 @@ final class TweakCenter: ObservableObject {
     @Published var commitDrafts: [Int: CommitDraft] = [:]
     @Published private(set) var commitBusy: Set<Int> = []
     @Published var commitNotes: [Int: String] = [:]
+
+    /// Popups (`.tweakablePopup`) open over the main window, innermost last. Edit mode works in the top one: its bar,
+    /// pictures and composer belong to it, because a sheet of the main window cannot show while a popup covers it.
+    @Published private(set) var popups: [String] = []
+    var topPopup: String? { popups.last }
+
+    func popupOpened(_ id: String) {
+        popups.removeAll { $0 == id }
+        popups.append(id)
+    }
+
+    func popupClosed(_ id: String) { popups.removeAll { $0 == id } }
 
     /// Frames of editable regions in window coordinates, one per copy on screen (written during layout, so not published).
     private var frames: [String: [UUID: CGRect]] = [:]
@@ -151,6 +170,12 @@ final class TweakCenter: ObservableObject {
         installKeyMonitor()
         guard !PreviewGuard.isPreview else { return }
         checkLastRun(ts)
+        // Disk: preview builds of finished requests and job logs older than 30 days.
+        let finished = requests, logsDir = store.paths.logsDir
+        Self.saveQueue.async {
+            DiskJanitor.prunePreviews(store: ts, requests: finished)
+            DiskJanitor.pruneLogs(logsDir: logsDir)
+        }
         try? FileManager.default.createDirectory(at: ts.dir, withIntermediateDirectories: true)
         try? ISO8601DateFormatter().string(from: Date()).write(to: ts.runningMarkerURL, atomically: true, encoding: .utf8)
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
@@ -268,9 +293,10 @@ final class TweakCenter: ObservableObject {
             guard let self else { return }
             let shot = self.capture(anchorId: a.id, rank: a.instance, into: self.tweakStore.dir.appendingPathComponent("pending", isDirectory: true))
             // The whole window is only worth asking about with its picture: stay in edit mode and say so, so the owner can try again.
-            if shot == nil, a.isWholeWindow {
+            if shot == nil, a.isWholeWindow || a.isWholePopup {
                 EditModeState.shared.capturing = false
-                self.store?.bannerError = "Không chụp được ảnh cả cửa sổ. Bấm «Chọn cả cửa sổ» để thử lại."
+                let what = a.isWholePopup ? "popup" : "cửa sổ"
+                self.store?.bannerError = "Không chụp được ảnh cả \(what). Bấm «Chọn cả \(what)» để thử lại."
                 return
             }
             // Leave edit mode before the outlines come back, so they never show again after the pick.
@@ -280,10 +306,12 @@ final class TweakCenter: ObservableObject {
         }
     }
 
-    /// «Chọn cả cửa sổ» in edit mode: the whole main window (sidebar and the screen in view) as one region.
+    /// «Chọn cả cửa sổ» in edit mode: the whole main window (sidebar and the screen in view) as one region;
+    /// «Chọn cả popup» when a popup is on top: that popup.
     func pickWholeWindow() {
-        guard let anchor = anchors[EditAnchor.wholeWindowId], let first = ordered(anchor.id).first else {
-            store?.bannerError = "Không thấy khung cả cửa sổ để chụp."
+        let id = topPopup.map(EditAnchor.wholePopupId) ?? EditAnchor.wholeWindowId
+        guard let anchor = anchors[id], let first = ordered(anchor.id).first else {
+            store?.bannerError = topPopup == nil ? "Không thấy khung cả cửa sổ để chụp." : "Không thấy khung cả popup để chụp."
             return
         }
         pick(anchor, instance: first.0)
@@ -420,7 +448,12 @@ final class TweakCenter: ObservableObject {
     private func save() {
         let copy = requests
         let ts = tweakStore
-        Self.saveQueue.async { ts.saveRequests(copy) }
+        let prune = !PreviewGuard.isPreview
+        Self.saveQueue.async {
+            ts.saveRequests(copy)
+            // Applied, dropped or ticketed: its ~30 MB preview build is never opened again.
+            if prune { DiskJanitor.prunePreviews(store: ts, requests: copy) }
+        }
     }
 
     /// One request works at a time (they share the warm workspace); the next queued one starts when it ends.
@@ -893,13 +926,22 @@ final class TweakCenter: ObservableObject {
         update(id) { $0.state = .applying; $0.setStep("apply", "Gộp vào repo lab và build app", .running) }
         let folder = tweakStore.folder(for: id)
         note("Áp dụng yêu cầu sửa #\(id)")
-        Task.detached {
+        Task.detached { [weak self] in
+            // One row per phase, each with its own clock: «Áp dụng» used to be a single line that stayed «đang chạy» for minutes.
+            func mark(_ sid: String, _ title: String, _ st: StepStatus, _ detail: String = "") async {
+                await self?.update(id) { $0.setStep(sid, title, st, detail) }
+            }
+            await mark("apply.version", "Đọc phiên bản", .running)
             // Built on committed code: a merge commit. Built on uncommitted code: a patch on the files (no commit).
             let inHistory = TweakRunner.isInHistory(repo: ws.repo, base: req.baseCommit)
             let baseSubject = "Sửa My Lab #\(id): \(req.title)"
             var version: ProjectVersion?
             if inHistory, bump != .none, let v = ProjectVersion.detect(repo: ws.repo) { version = v.writing(as: mode) }
             let next = version?.next(bump)
+            await mark("apply.version", "Đọc phiên bản", .done,
+                       next.map { "sẽ ghi \($0.text)" } ?? (bump == .none ? "giữ nguyên" : "không đọc được phiên bản, bỏ qua"))
+            let mergeTitle = inHistory ? "Gộp nhánh vào repo lab" : "Áp bản vá vào file của repo lab"
+            await mark("apply.merge", mergeTitle, .running)
             var message = baseSubject
             if let v = version, let next, case .commitSubject = v.source { message = ProjectVersion.subject(baseSubject, with: next.text) }
             let merged = inHistory
@@ -907,7 +949,11 @@ final class TweakCenter: ObservableObject {
                 : TweakRunner.applyPatch(repo: ws.repo, base: req.baseCommit, branch: req.branch, patchFile: folder.appendingPathComponent("applied.patch"))
             guard merged.ok else {
                 await MainActor.run { [weak self] in
-                    self?.update(id) { $0.state = .ready; $0.setStep("apply", "Gộp vào repo lab và build app", .failed, merged.error) }
+                    self?.update(id) {
+                        $0.state = .ready
+                        $0.setStep("apply.merge", mergeTitle, .failed, merged.error)
+                        $0.setStep("apply", "Gộp vào repo lab và build app", .failed, merged.error)
+                    }
                     // The same error again must show again (a banner with an unchanged text does not).
                     self?.store?.bannerError = nil
                     self?.store?.bannerError = merged.error
@@ -915,9 +961,11 @@ final class TweakCenter: ObservableObject {
                 return
             }
             TweakRunner.dropBranch(ws, branch: req.branch)
+            await mark("apply.merge", mergeTitle, .done)
             // The version of a merge goes in right after it; a patch keeps the owner's choice for «Chốt».
             var tag: String?
             var versionNote = ""
+            if version != nil, let next { await mark("apply.tag", "Ghi phiên bản \(next.text)", .running) }
             if let v = version, let next {
                 switch v.source {
                 case .tag:
@@ -930,12 +978,16 @@ final class TweakCenter: ObservableObject {
                     break
                 }
             }
+            if version != nil, let next { await mark("apply.tag", "Ghi phiên bản \(next.text)", versionNote.isEmpty ? .done : .failed, versionNote) }
             let tagged = tag, note = versionNote
             // Kept even when the owner chose «Giữ nguyên»: that is a choice, and «Chốt» must not ask the AI's advice over it.
             let chosenBump: String? = bump.rawValue
             let chosenMode: String? = mode.rawValue
             let versionText = next?.text
-            let build = TweakRunner.buildApp(repo: ws.repo, log: folder.appendingPathComponent("app-build.log"))
+            let buildLog = folder.appendingPathComponent("app-build.log")
+            await mark("apply.build", "Build app (swift build, ký, đóng gói)", .running, "thường khoảng 2 phút; log chạy ở khung bên dưới")
+            await self?.follow(id, buildLog.path)
+            let build = TweakRunner.buildApp(repo: ws.repo, log: buildLog)
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 if !note.isEmpty { self.store?.bannerError = "Phiên bản #\(id): \(note)" }
@@ -946,6 +998,7 @@ final class TweakCenter: ObservableObject {
                         $0.versionTag = tagged
                         $0.versionBump = chosenBump
                         $0.versionMode = chosenMode
+                        $0.setStep("apply.build", "Build app (swift build, ký, đóng gói)", .failed, String(TweakRunner.buildErrors(build).suffix(300)))
                         $0.setStep("apply", "Gộp vào repo lab và build app", .failed, "đã gộp, build app hỏng: " + String(TweakRunner.buildErrors(build).suffix(300)))
                     }
                     self.store?.bannerError = "Đã gộp #\(id) nhưng build app hỏng. Xem log trong yêu cầu sửa."
@@ -959,6 +1012,8 @@ final class TweakCenter: ObservableObject {
                     $0.versionMode = chosenMode
                     var detail = "\(build.durationMs / 1000) giây"
                     if let versionText, inHistory { detail += " · phiên bản \(versionText)" } else if bump != .none, !inHistory { detail += " · phiên bản \(bump.label.lowercased()) ghi khi Chốt" }
+                    $0.setStep("apply.build", "Build app (swift build, ký, đóng gói)", .done)
+                    $0.setStep("apply.open", "Mở lại My Lab", .running, "")
                     $0.setStep("apply", "Gộp vào repo lab và build app", .done, detail)
                 }
                 self.restartWhenQuiet(self.request(id))
@@ -1222,19 +1277,57 @@ final class TweakCenter: ObservableObject {
     private func restartWhenQuiet(_ req: TweakRequest?) {
         guard let store else { return }
         pendingRestart = req
-        if !store.isRunningSomething && running == nil { restartNow() }
+        if !store.isRunningSomething && running == nil { restartNow(); return }
+        if let id = req?.id { update(id) { $0.setStep("apply.open", "Mở lại My Lab", .running, "đã build xong, chờ \(restartBlockReason)") } }
     }
 
     var canRestart: Bool { (store?.isRunningSomething == false) && running == nil }
+
+    /// What the reopen is waiting for, in words (empty when nothing).
+    var restartBlockReason: String {
+        if let r = running { return "yêu cầu sửa #\(r) chạy xong" }
+        guard let s = store else { return "" }
+        if !s.busyMessage.isEmpty { return "“\(s.busyMessage)” xong" }
+        if s.round.running { return "lượt chạy ticket đang chạy xong" }
+        if !s.reportRunning.isEmpty { return "báo cáo đang lập xong" }
+        if !s.worktreeBusy.isEmpty { return "việc trên worktree xong" }
+        if s.usageReviewRunning { return "lượt review sử dụng xong" }
+        if s.isBusy { return "tác vụ đang chạy xong" }
+        return ""
+    }
+
+    /// A ticket of the «My Lab» project was merged through the improvement loop: build `dist/My Lab.app` from the merged code and
+    /// reopen, so the running app is never older than `main`. Any other project: nothing to do.
+    func rebuildAfterOwnMerge(project: Project, itemId: Int64) {
+        guard let store, let repo = TweakContext.labRepoPath(),
+              (project.repoPath as NSString).standardizingPath == (repo as NSString).standardizingPath else { return }
+        let log = store.paths.logsDir.appendingPathComponent("app-build-item-\(itemId).log")
+        store.bannerSuccess = "Đã Merge mục #\(itemId). Đang build lại My Lab từ mã vừa gộp…"
+        Task.detached { [weak self] in
+            let build = TweakRunner.buildApp(repo: repo, log: log)
+            await MainActor.run { [weak self] in
+                guard let self, let store = self.store else { return }
+                if build.exitCode != 0 {
+                    store.bannerError = "Đã gộp #\(itemId) nhưng build app hỏng (app đang chạy vẫn là bản cũ): " + String(TweakRunner.buildErrors(build).suffix(300))
+                    return
+                }
+                self.pendingMergeRestart = itemId
+                self.restartWhenQuiet(nil)
+            }
+        }
+    }
 
     func restartNow() {
         guard let store, canRestart else { return }
         let bundle = Bundle.main.bundlePath
         guard bundle.hasSuffix(".app") else {
             store.bannerSuccess = "Đã build dist/My Lab.app. App đang chạy không phải bản đóng gói nên sếp tự mở lại."
+            if let id = pendingRestart?.id { update(id) { $0.setStep("apply.open", "Mở lại My Lab", .skipped, "app đang chạy không phải bản đóng gói: sếp tự mở lại") } }
             pendingRestart = nil
+            pendingMergeRestart = nil
             return
         }
+        if let id = pendingRestart?.id { update(id) { $0.setStep("apply.open", "Mở lại My Lab", .done, "đang mở lại…") } }
         var info = ["screen": Self.screenName(store.destination), "project": store.selectedProjectId]
         if let id = pendingRestart?.id { info["tweak"] = String(id) }
         if let data = try? JSONEncoder().encode(info) { try? data.write(to: tweakStore.resumeURL, options: .atomic) }
@@ -1279,11 +1372,14 @@ final class TweakCenter: ObservableObject {
 
     // MARK: Pictures
 
-    /// Photograph one region of the main window into `dir`. Nil when the region is not on screen.
+    /// Photograph one region of the window in front (the main window, or the popup on top of it) into `dir`.
+    /// Nil when the region is not on screen.
     func capture(anchorId: String, rank: Int, into dir: URL) -> String? {
-        // A region inside a sheet has the sheet's coordinates: no picture rather than a picture of the wrong place.
-        guard RegionCapture.mainWindow?.attachedSheet == nil,
-              let rect = frame(anchorId, rank: rank), let png = RegionCapture.png(rect: rect) else { return nil }
+        // Regions have the coordinates of their own window: with another sheet over it (one that is not a tweakable
+        // popup, or a sheet inside the popup) there is no picture rather than a picture of the wrong place.
+        let window = topPopup == nil ? RegionCapture.mainWindow : RegionCapture.mainWindow?.attachedSheet
+        guard let window, window.attachedSheet == nil,
+              let rect = frame(anchorId, rank: rank), let png = RegionCapture.png(rect: rect, in: window) else { return nil }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("\(UUID().uuidString).png")
         return (try? png.write(to: url)) != nil ? url.path : nil
@@ -1405,8 +1501,8 @@ enum RegionCapture {
     }
 
     /// `rect` is in SwiftUI global coordinates (top-left of the window's content).
-    static func png(rect: CGRect) -> Data? {
-        guard let view = mainWindow?.contentView else { return nil }
+    static func png(rect: CGRect, in window: NSWindow? = mainWindow) -> Data? {
+        guard let view = window?.contentView else { return nil }
         let r = view.isFlipped ? rect : CGRect(x: rect.minX, y: view.bounds.height - rect.maxY, width: rect.width, height: rect.height)
         let clipped = r.intersection(view.bounds).integral
         guard clipped.width > 4, clipped.height > 4, let rep = view.bitmapImageRepForCachingDisplay(in: clipped) else { return nil }
