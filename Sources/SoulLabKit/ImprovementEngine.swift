@@ -442,7 +442,8 @@ public final class ImprovementEngine: @unchecked Sendable {
     3. Vi phạm bất biến N1–N6 hoặc điều cấm ở trên.
     4. Bản vá có chỉ thêm regex hay từ khóa cứng để qua đúng một ca không (không được nhận; việc hiểu ngôn ngữ thuộc về bước hiểu yêu cầu bằng model).
     5. Test đi kèm có thật sự kiểm hành vi mới không.
-    6. Số đo dưới đây có đủ để nói “tốt hơn” không (N6); nếu thiếu, nêu cần đo thêm gì.
+    6. Số đo dưới đây có đủ để nói “tốt hơn” không (N6). Thiếu số đo thì ghi vào mục CẦN SẾP HOẶC LAB, không thành phát hiện: người code không chạy được model thật. Chênh vài ca có nhãn flaky, hay khi phần mới nằm sau công tắc đang tắt, là dao động của model, không phải hồi quy của bản vá.
+    7. \(overbuiltCheck)
     """
 
     static let genericReviewChecks = """
@@ -451,8 +452,12 @@ public final class ImprovementEngine: @unchecked Sendable {
     3. Vi phạm điều cấm ở trên hoặc quy tắc riêng của dự án (AGENTS.md…).
     4. Có mã cứng chỉ để qua một ca test, test bị tắt hay điều kiện kiểm bị nới không.
     5. Test đi kèm có thật sự kiểm hành vi mới không.
-    6. Lệnh kiểm đã chạy có đủ cho thấy bản vá đúng không; nếu thiếu, nêu cần kiểm thêm gì.
+    6. Lệnh kiểm đã chạy có đủ cho thấy bản vá đúng không. Thiếu thì nêu cần kiểm thêm gì; việc người code không tự làm được (thiết bị thật, mạng, dữ liệu thật) ghi vào mục CẦN SẾP HOẶC LAB.
+    7. \(overbuiltCheck)
     """
+
+    /// Owner 09/12/2026: the review asks for less, not more, when the patch is heavier than its plan needs.
+    static let overbuiltCheck = "Bản vá có nặng hơn mức kế hoạch cần không: tự viết lại thứ thư viện hay công cụ sẵn có đã làm, lớp phòng thủ cho ca gần như không xảy ra, tương thích với dữ liệu chưa từng phát hành. Nêu ở mức nhẹ, đề nghị bỏ bớt. Đừng đề nghị thêm một lớp mới để bịt một ca hiếm."
 
     /// `soul`: SoulCore's review (N1–N6, Q29 regex rule, measured suites). Any other project gets the same review without them.
     static func reviewInstruction(card: ResultCard, patch: String, comparisons: [SuiteComparison], diffFile: String? = nil, diffBytes: Int = 0,
@@ -497,20 +502,26 @@ public final class ImprovementEngine: @unchecked Sendable {
         Phạm vi review là ticket này, không phải cả tính năng xung quanh:
         - TRONG phạm vi: lỗi do chính bản vá gây ra, hoặc phần kế hoạch đã duyệt chưa làm hay làm sai.
         - NGOÀI phạm vi: lỗi đã có trước bản vá, hoặc đòi làm thêm điều kế hoạch không hứa (mở rộng tính năng, ca hiếm của tính năng khác). Vẫn được nêu để sếp tách ticket riêng, nhưng không được dùng để bắt code lại.
+        - Cũng NGOÀI phạm vi: đòi tương thích với dữ liệu, kho, cấu hình mà các vòng TRƯỚC của chính ticket này tạo ra. Ticket chưa merge nên chưa ai dùng chúng; chỉ dữ liệu đã có trên nhánh chính mới phải giữ.
 
         Mức độ (đừng xếp mọi ý là «vừa»):
         - nặng: hỏng luồng chính của kế hoạch, mất hay hỏng dữ liệu, build hoặc test vỡ.
         - vừa: sai ở một ca người dùng gặp thường xuyên.
         - nhẹ: ca hiếm, thẩm mỹ, câu chữ, dọn mã.
+        - Ca chỉ xảy ra khi có từ hai điều bất thường cùng lúc (mất mạng đúng giữa lúc tải, tệp bị xoá tay, lệnh hệ thống lỗi giữa chừng, dữ liệu do vòng trước tạo) là nhẹ, dù hậu quả nghe nặng.
+        - Ý nặng hoặc vừa phải có dòng KỊCH BẢN: người dùng làm gì thì gặp lỗi và thấy gì. Không viết được kịch bản như vậy thì ý đó là nhẹ.
+
+        Việc người code không làm được không phải phát hiện: đo bằng model thật, thử trên điện thoại hay thiết bị thật, cấp ngân sách, một quyết định còn chờ sếp (chốt ngưỡng, chọn quy tắc). Ghi chúng một lần trong mục `\(RoundHistory.ownerHeading):` (gạch đầu dòng, không đánh số) đặt trước dòng phán quyết. Mục này không tính vào phán quyết và không được dùng để bắt code lại.
 
         Trả lời bằng tiếng Việt, viết cho sếp đọc: dùng tên màn và nút người dùng thấy, hạn chế tên biến hay thuật ngữ nội bộ. Mỗi phát hiện là một mục đánh số, đúng khung sau (sếp quyết từ dòng Ý CHÍNH, nên dòng đó phải tự đủ nghĩa):
         1. [nặng|vừa|nhẹ] Ý CHÍNH: <một câu dưới 25 chữ: lỗi gì và nên làm gì; không ghi tên file>
            PHẠM VI: trong | ngoài
            NÊN: sửa | có thể bỏ qua
+           KỊCH BẢN: <chỉ với ý nặng hoặc vừa: các bước người dùng làm và điều sai họ thấy>
            Chi tiết: <`đường/dẫn/file:dòng`, lập luận, cách sửa đề nghị>
         Sau các phát hiện, nêu tối đa 3 dòng về phần bạn không kiểm được; không liệt kê các lệnh đã dùng để đọc mã.
 
-        Phán quyết: revise chỉ khi còn ít nhất một phát hiện TRONG phạm vi ở mức nặng hoặc vừa. Chỉ còn ý nhẹ hoặc ý ngoài phạm vi thì accept (các ý đó vẫn ghi ở trên). reject khi bản vá đi sai hướng so với kế hoạch.
+        Phán quyết: revise chỉ khi còn ít nhất một phát hiện TRONG phạm vi ở mức nặng hoặc vừa, có KỊCH BẢN. Chỉ còn ý nhẹ, ý ngoài phạm vi, hay việc ở mục \(RoundHistory.ownerHeading) thì accept (các ý đó vẫn ghi ở trên). reject khi bản vá đi sai hướng so với kế hoạch.
         Dòng cuối cùng của câu trả lời phải đúng một trong ba dạng:
         PHÁN QUYẾT: accept
         PHÁN QUYẾT: revise

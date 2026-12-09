@@ -35,11 +35,11 @@ public enum WorkerAdapter {
     public static func binaryPath(for provider: WorkerProvider) -> String {
         switch provider {
         case .claude:
-            let candidates = ["/Users/buivannin/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
-            return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/Users/buivannin/.local/bin/claude"
+            let candidates = [NSHomeDirectory() + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
+            return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? candidates[0]
         case .agy:
-            let candidates = ["/Users/buivannin/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
-            return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/Users/buivannin/.local/bin/agy"
+            let candidates = [NSHomeDirectory() + "/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+            return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? candidates[0]
         case .codex:
             return codexCandidates().first { FileManager.default.isExecutableFile(atPath: $0) }
                 ?? "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"
@@ -196,11 +196,16 @@ public enum WorkerAdapter {
 
     /// Full command line for one call. `agy -p` takes the NEXT argument as its prompt, so the prompt must follow
     /// `-p` directly (`agy -p --model …` makes "--model" the prompt, prints an error and still exits 0).
-    /// `claude -p` reads the prompt from stdin.
-    public static func invocation(provider: WorkerProvider, role: WorkerRole, model: String, effort: String?, prompt: String) -> (arguments: [String], stdin: String?) {
-        let flags = buildArguments(provider: provider, role: role, model: model, effort: effort)
+    /// `claude -p` reads the prompt from stdin; the claude implement role reads it as one stream-json user message
+    /// and keeps stdin open for the permission answers (`ClaudePermissionHost`).
+    public static func invocation(provider: WorkerProvider, role: WorkerRole, model: String, effort: String?, prompt: String,
+                                  permission: WorkerPermissionMode = .default) -> (arguments: [String], stdin: String?) {
+        let flags = buildArguments(provider: provider, role: role, model: model, effort: effort, permission: permission)
         switch provider {
         case .claude:
+            if usesPermissionHost(provider: provider, role: role) {
+                return (["-p"] + flags, ClaudePermissionHost.userMessageLine(prompt))
+            }
             return (["-p"] + flags, prompt)
         case .agy:
             return (["-p", prompt] + flags, nil)
@@ -220,19 +225,33 @@ public enum WorkerAdapter {
         }
     }
 
+    /// The claude implement role answers its permission questions through My Lab instead of having them refused.
+    public static func usesPermissionHost(provider: WorkerProvider, role: WorkerRole) -> Bool {
+        provider == .claude && !role.isReadOnly
+    }
+
     /// Flags only, without `-p` and the prompt; use `invocation` to get a runnable command line.
-    public static func buildArguments(provider: WorkerProvider, role: WorkerRole, model: String, effort: String?) -> [String] {
+    /// `permission` only changes the roles that write code: read-only roles keep Read, Grep and Glob.
+    public static func buildArguments(provider: WorkerProvider, role: WorkerRole, model: String, effort: String?,
+                                      permission: WorkerPermissionMode = .default) -> [String] {
         switch provider {
         case .claude:
             // stream-json (needs --verbose) writes every message with its usage as it happens: the round cost updates while the call runs.
-            var args = ["--model", model, "--output-format", "stream-json", "--verbose", "--permission-prompts", "none", "--safe-mode"]
+            var args = ["--model", model, "--output-format", "stream-json", "--verbose"]
+            if role.isReadOnly {
+                args += ["--permission-prompts", "none", "--safe-mode"]
+            } else {
+                // Edits inside the isolated worktree go through on their own (acceptEdits); anything else Claude may not do
+                // alone comes to My Lab as a `can_use_tool` request on stdout: asked of the owner or, in full mode, allowed
+                // and logged. NEVER --dangerously-skip-permissions: the CLI's own checks still decide what needs asking.
+                args += ["--input-format", "stream-json", "--permission-prompt-tool", "stdio", "--safe-mode"]
+            }
             if let effort, !effort.isEmpty {
                 args += ["--effort", effort]
             }
             if role.isReadOnly {
                 args += ["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--no-session-persistence"]
             } else {
-                // Implement inside isolated worktree: acceptEdits, NEVER --dangerously-skip-permissions.
                 args += ["--permission-mode", "acceptEdits"]
             }
             return args
@@ -247,10 +266,15 @@ public enum WorkerAdapter {
         case .codex:
             // --ignore-user-config keeps the user's MCP servers, hooks and plugins out of lab runs (auth still loads).
             // Implement runs in the isolated worktree with workspace-write; NEVER --dangerously-bypass-approvals-and-sandbox.
+            // `codex exec` cannot ask anyone, so «ask» keeps the plain sandbox. Full mode keeps writes inside the worktree
+            // but opens the network (cargo, npm fetch their packages); every command it runs goes to the permission log.
             var args = ["--model", model, "--json", "--color", "never", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
                         "--sandbox", role.isReadOnly ? "read-only" : "workspace-write",
                         // soul-core's AGENTS.md is ~38 KB: above Codex's 32 KB default it is cut and the run starts with an error.
                         "-c", "project_doc_max_bytes=131072"]
+            if !role.isReadOnly, permission == .full {
+                args += ["-c", "sandbox_workspace_write.network_access=true"]
+            }
             if let effort, !effort.isEmpty {
                 args += ["-c", "model_reasoning_effort=\"\(effort)\""]
             }
@@ -298,21 +322,30 @@ public enum WorkerAdapter {
         }
 
         try paths.ensureDirectories()
-        let call = invocation(provider: provider, role: role, model: model, effort: effort, prompt: brief)
+        let permission = WorkerPermissionMode.load(db)
+        let call = invocation(provider: provider, role: role, model: model, effort: effort, prompt: brief, permission: permission)
         let finalArgs = call.arguments
         let stdinText = call.stdin
 
         let logURL = paths.logsDir.appendingPathComponent("job-\(project.id)-item\(itemId)-\(role.rawValue)-\(Int(Date().timeIntervalSince1970)).log")
         onLogPathReady?(logURL.path)
 
+        let host = usesPermissionHost(provider: provider, role: role)
+            ? ClaudePermissionHost(modeProvider: { WorkerPermissionMode.load(db) }, projectId: project.id, itemId: itemId, role: role, paths: paths)
+            : nil
+        defer { if let host { PermissionBroker.shared.cancel(runId: host.runId) } }
         let out = try ProcessRunner.run(
             executable: exe,
             arguments: finalArgs,
             cwd: cwd,
             stdinText: stdinText,
             timeoutSeconds: Double(timeoutSeconds(for: role)),
-            liveLogURL: logURL
+            liveLogURL: logURL,
+            onStdoutLine: host.map { h in { line, channel in h.handle(line: line, channel: channel) } }
         )
+        if provider == .codex, !role.isReadOnly, permission == .full {
+            auditCodexCommands(out.stdout, projectId: project.id, itemId: itemId, role: role, paths: paths)
+        }
 
         let combinedLower = (out.stdout + "\n" + out.stderr).lowercased()
         let limitPatterns = ["rate limit", "quota", "429", "overloaded", "usage limit", "exhausted"]
@@ -398,6 +431,18 @@ public enum WorkerAdapter {
         return CLIOutput(text: answer ?? raw.trimmingCharacters(in: .whitespacesAndNewlines), usage: usage, succeeded: succeeded)
     }
 
+    /// Full mode for codex: every command the run started goes to the permission log (codex asks no one, so this is the record).
+    static func auditCodexCommands(_ raw: String, projectId: String, itemId: Int64, role: WorkerRole, paths: LabPaths) {
+        let runId = UUID()
+        for obj in jsonLines(raw) where obj["type"] as? String == "item.started" {
+            guard let item = obj["item"] as? [String: Any], item["type"] as? String == "command_execution",
+                  let command = item["command"] as? String else { continue }
+            let request = PermissionRequest(runId: runId, projectId: projectId, itemId: itemId, role: role, toolName: "codex",
+                                            summary: command, reason: "", description: "", similarKey: "")
+            PermissionAudit.append(PermissionAudit.line(request: request, mode: .full, decision: "đã chạy (toàn quyền)"), paths: paths)
+        }
+    }
+
     /// Codex wraps the API error as a JSON string: `{"type":"error","status":400,"error":{"message":"The 'gpt-6.2-sol' model is not supported…"}}`.
     static func readableCodexError(_ message: String) -> String {
         guard let data = message.data(using: .utf8),
@@ -459,6 +504,12 @@ public enum WorkerAdapter {
                         out.append("→ \(block["name"] as? String ?? "tool") \(input)")
                     }
                 }
+            case "control_request":
+                guard let req = obj["request"] as? [String: Any], req["subtype"] as? String == "can_use_tool" else { continue }
+                let input = (req["input"] as? [String: Any]).map { i in
+                    ["command", "file_path", "url", "path"].compactMap { i[$0] as? String }.first ?? ""
+                } ?? ""
+                out.append("⏸ Xin quyền: \(req["tool_name"] as? String ?? "tool") \(input)")
             case "result":
                 let cost = (obj["total_cost_usd"] as? Double).map { " · \($0.usdText)" } ?? ""
                 out.append("■ Xong (\((obj["is_error"] as? Bool) == true ? "lỗi" : "ok")\(cost))")

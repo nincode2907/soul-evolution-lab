@@ -351,7 +351,7 @@ extension ImprovementEngine {
                                                  testEvidence: testEvidenceText(project: project, item: item, head: GitInspector.headCommit(repoPath: wt)),
                                                  soul: project.hasEvolutionPlugin)
         let priorEnd = ((try? db.listReviews(itemId: item.id)) ?? []).last { $0.subRound < item.subRound && !$0.commit.isEmpty && $0.commit != "-" }?.commit
-        let recheck = RoundHistory.recheckInstruction(earlier, since: priorEnd)
+        let recheck = RoundHistory.recheckInstruction(earlier, since: priorEnd, all: ledger.findings(itemId: item.id))
         if !recheck.isEmpty { instruction = recheck + "\n\n" + instruction }
         let built = try BriefBuilder.buildAndWritePacket(paths: paths, project: project, item: item, role: .review, evidence: try db.listEvidence(itemId: item.id), previousPlanText: plan?.cardText, extraInstruction: instruction)
         let commit = GitInspector.headCommit(repoPath: wt) ?? "-"
