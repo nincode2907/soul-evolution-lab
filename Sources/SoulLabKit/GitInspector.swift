@@ -86,7 +86,24 @@ public enum GitInspector {
         }
     }
 
-    /// Short HEAD hash of a repo or worktree (one git call; cheap enough for a view refresh).
+    private static let headLock = NSLock()
+    private static var headCache: [String: (value: String?, at: Date)] = [:]
+
+    /// `headCommit` remembered for a few seconds, for views that ask on every redraw. `invalidateHeadCache()` after anything that commits.
+    public static func headCommitCached(repoPath: String, maxAge: TimeInterval = 3) -> String? {
+        headLock.lock()
+        if let hit = headCache[repoPath], Date().timeIntervalSince(hit.at) < maxAge { headLock.unlock(); return hit.value }
+        headLock.unlock()
+        let value = headCommit(repoPath: repoPath)
+        headLock.lock(); headCache[repoPath] = (value, Date()); headLock.unlock()
+        return value
+    }
+
+    public static func invalidateHeadCache() {
+        headLock.lock(); headCache.removeAll(); headLock.unlock()
+    }
+
+    /// Short HEAD hash of a repo or worktree (one git call; not for a SwiftUI body: use `headCommitCached`).
     public static func headCommit(repoPath: String) -> String? {
         guard let git = gitBinary(),
               let out = try? ProcessRunner.run(executable: git, arguments: ["-C", repoPath, "rev-parse", "--short", "HEAD"], timeoutSeconds: 10),

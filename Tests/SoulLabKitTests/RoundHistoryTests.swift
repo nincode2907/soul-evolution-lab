@@ -164,6 +164,61 @@ struct RoundHistoryTests {
         #expect(!RoundHistory.recheckInstruction([finding(10, 1, "A.swift")]).contains("git diff"))
     }
 
+    /// Owner 09/12/2026: #30 and #20 went 4–7 rounds on one point, each fix opening an edge case next to the last one.
+    @Test func aPointRaisedRoundAfterRoundIsCountedWarnedAndBoundedInTheReviewersBrief() {
+        func linked(_ rid: Int64, _ i: Int, _ prev: String) -> ReviewFinding {
+            var f = finding(rid, i, "Research.php:\(rid)")
+            f.continues = prev
+            return f
+        }
+        let chain = [finding(5, 1, "Research.php:5"), linked(18, 1, "5#1"), linked(19, 1, "18#1"), linked(20, 1, "19#1")]
+        let fresh = finding(20, 2, "B.php")
+        let all = chain + [fresh]
+        #expect(chain.map { RoundHistory.chainLength($0, all: all) } == [1, 2, 3, 4])
+        #expect(RoundHistory.chainLength(fresh, all: all) == 1)
+        #expect(RoundHistory.chainWarning(chain[1], all: all) == nil)
+        #expect(RoundHistory.chainWarning(chain[2], all: all)?.contains("3 vòng") == true)
+        // A broken or looping link ends the count instead of hanging.
+        var loopA = linked(30, 1, "31#1"); loopA.gist = "a"
+        let loopB = linked(31, 1, "30#1")
+        #expect(RoundHistory.chainLength(loopA, all: [loopA, loopB]) == 2)
+        #expect(RoundHistory.chainLength(linked(40, 1, "99#9"), all: []) == 1)
+
+        // The reviewer is told how long each chain is and sets its own stopping rule; the lab lowers nothing itself.
+        let recheck = RoundHistory.recheckInstruction([chain[3], fresh], since: "abc", all: all)
+        #expect(recheck.contains("- 20#1 [vừa] Ý chính số 1. (`Research.php:20`) — đã nêu qua 4 vòng review"))
+        #expect(recheck.contains("- 20#2 [vừa] Ý chính số 2. (`B.php`)\n"))
+        #expect(recheck.contains("tối đa 3 ý nặng hoặc vừa MỚI"))
+        #expect(recheck.contains("không hội tụ"))
+        #expect(recheck.contains("CẦN SẾP HOẶC LAB"))
+    }
+
+    @Test func whatIsLeftToTheOwnerOrTheLabIsNotAFinding() {
+        let text = """
+        1. [vừa] Ý CHÍNH: Bỏ từ trên điện thoại vẫn chấm được trên máy tính.
+           PHẠM VI: trong
+           NÊN: sửa
+           KỊCH BẢN: Bấm «Bỏ từ này» trên điện thoại, rồi lật thẻ đó trên máy tính.
+           Chi tiết: `server/src/http/mod.rs:255` không kiểm trạng thái.
+
+        CẦN SẾP HOẶC LAB:
+        - Đo bước 0 trên `main` bằng model thật, ba lần (`docs/plan.md:12`).
+        - Chốt trần dữ liệu của bước.
+
+        PHÁN QUYẾT: revise
+        """
+        let found = ReviewAdapter.parseFindings(text, reviewId: 1)
+        #expect(found.count == 1)
+        #expect(!found[0].text.contains("bước 0"))
+        let card = ResultCard(id: 1, projectId: "p", itemId: 1, diffStat: "1 file", patchPath: "/x", verifySummary: "test: ĐẠT", verdict: "offer", reasons: "", createdAt: "")
+        let brief = ImprovementEngine.reviewInstruction(card: card, patch: "", comparisons: [], soul: false)
+        for rule in ["KỊCH BẢN:", "CẦN SẾP HOẶC LAB", "các vòng TRƯỚC của chính ticket này", "từ hai điều bất thường cùng lúc", "nặng hơn mức kế hoạch cần"] {
+            #expect(brief.contains(rule), "\(rule)")
+        }
+        #expect(ImprovementEngine.reviewInstruction(card: card, patch: "", comparisons: [], soul: true)
+            .contains("công tắc đang tắt"))
+    }
+
     @Test func aRoundsCommitSaysTheTicketThePointsAndThePlannedGoal() {
         let card = "Đã đọc xong code.\n\n# Thẻ kế hoạch — Mục #26: chọn được cả cửa sổ khi đang chọn vùng\n\n## 1. Mục tiêu"
         #expect(RoundHistory.commitSubject(itemId: 26, sub: 2, title: "ko được", planCard: card, fixed: ["8#1", "8#2"])

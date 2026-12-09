@@ -109,6 +109,32 @@ public enum ReviewAdapter {
     }
 }
 
+/// Whether the owner may press «Duyệt xong (Merge)» for the current round's review; the screen and Telegram read it, the
+/// engine's Merge gates still apply after. Owner 08/12/2026: a review that is «chưa ưng» but none of whose points is left
+/// open (the owner skipped them, or they are fixed) no longer forces an empty extra round; a «reject» or an unreadable
+/// verdict still does.
+public enum OwnerMergeReview: Equatable, Sendable {
+    case accepted
+    case ownerDecidedAll
+    case blocked(String)
+
+    public var allowed: Bool { if case .blocked = self { return false }; return true }
+
+    /// `findings`: the points of `review` only.
+    public static func evaluate(review: ReviewRecord?, findings: [ReviewFinding]) -> OwnerMergeReview {
+        guard let review else { return .blocked("Bản hiện tại chưa có review.") }
+        if review.verdict == "accept" { return .accepted }
+        if review.verdict == "reject" { return .blocked("Người review bác bản này: làm vòng sau.") }
+        if review.verdict == "unknown" { return .blocked("Review không có dòng PHÁN QUYẾT hợp lệ: review lại.") }
+        let mine = findings.filter { $0.reviewId == review.id }
+        if mine.isEmpty { return .blocked("Người review chưa ưng mà không nêu ý nào: làm vòng sau hoặc review lại.") }
+        let open = mine.filter { $0.disposition == .open }.count
+        // «Sửa» leaves a point open for the next round: Merge now would drop what the owner asked to fix.
+        if open > 0 { return .blocked("Còn \(open) ý sếp giữ lại để sửa: làm vòng sau, hoặc Bỏ qua các ý đó để Merge.") }
+        return .ownerDecidedAll
+    }
+}
+
 /// Where a review stands for one item; the gate and the screen read it.
 public struct ReviewStatus: Equatable, Sendable {
     public let passes: Int

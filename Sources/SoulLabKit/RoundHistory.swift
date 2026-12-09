@@ -80,11 +80,40 @@ public enum RoundHistory {
 
     static let checkHeading = "CHẤM Ý CŨ"
     static let claimHeading = "BÁO CÁO TỪNG Ý"
+    /// What the coder cannot do (a real-model measurement, a device test, a decision of the owner): listed apart, never a finding.
+    static let ownerHeading = "CẦN SẾP HOẶC LAB"
 
-    /// The heading of the reviewer's judgments: it ends the finding before it, so the judgment lines are not read as part of it.
+    /// The heading of the reviewer's judgments (or of what is left to the owner or the lab): it ends the finding before it,
+    /// so the lines under it are not read as part of it.
     public static func isCheckHeading(_ line: String) -> Bool {
         let plain = line.replacingOccurrences(of: "*", with: "").replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespaces).uppercased()
-        return plain.hasPrefix(checkHeading) || plain.hasPrefix(claimHeading)
+        return plain.hasPrefix(checkHeading) || plain.hasPrefix(claimHeading) || plain.hasPrefix(ownerHeading)
+    }
+
+    // MARK: Chains of «NỐI TIẾP»
+
+    /// From this many reviews in a row on the same point, the screen warns the owner and the reviewer's own stopping rule
+    /// applies (owner 09/12/2026: #30 and #20 went 4–7 rounds on edge cases of edge cases).
+    public static let chainWarnAt = 3
+
+    /// How many reviews in a row have raised this point: 1 = a new point, 2 = raised once more («NỐI TIẾP»), …
+    public static func chainLength(_ f: ReviewFinding, all: [ReviewFinding]) -> Int {
+        let byId = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var n = 1
+        var cur = f
+        var seen: Set<String> = [f.id]
+        while !cur.continues.isEmpty, let prev = byId[cur.continues], seen.insert(prev.id).inserted {
+            n += 1
+            cur = prev
+        }
+        return n
+    }
+
+    /// The owner-facing warning for a long chain, nil while it is short.
+    public static func chainWarning(_ f: ReviewFinding, all: [ReviewFinding]) -> String? {
+        let n = chainLength(f, all: all)
+        guard n >= chainWarnAt else { return nil }
+        return "Ý này đã nêu qua \(n) vòng review liền: phần còn lại thường là ca hiếm. Cân nhắc Bỏ qua, hoặc đổi cách làm."
     }
 
     /// Lines of the form `- 7#1: đã sửa — <căn cứ>`, from the reviewer («CHẤM Ý CŨ») or the coder («BÁO CÁO TỪNG Ý»).
@@ -135,10 +164,13 @@ public enum RoundHistory {
 
     /// For the reviewer of round N+1: the points of round N's review the coder was asked to fix, to be judged one by one.
     /// `since`: the commit the previous round ended at; this round's own code is `since..HEAD`, and only that code may raise new points.
-    public static func recheckInstruction(_ previous: [ReviewFinding], since: String? = nil) -> String {
+    /// `all`: every finding of the ticket, to say how many reviews in a row each point has already been raised.
+    public static func recheckInstruction(_ previous: [ReviewFinding], since: String? = nil, all: [ReviewFinding] = []) -> String {
         guard !previous.isEmpty else { return "" }
         let list = previous.map { f -> String in
-            "- \(f.id) [\(f.severity.rawValue)] \(f.headline)\(f.location.isEmpty ? "" : " (`\(f.location)`)")"
+            let n = chainLength(f, all: all)
+            let rounds = n >= 2 ? " — đã nêu qua \(n) vòng review" : ""
+            return "- \(f.id) [\(f.severity.rawValue)] \(f.headline)\(f.location.isEmpty ? "" : " (`\(f.location)`)")\(rounds)"
         }.joined(separator: "\n")
         let roundCode = since.map { "Mã của vòng này là phần chênh `git diff \($0) HEAD`; tệp diff bên dưới là cả ticket, chỉ để tham khảo.\n" } ?? ""
         return """
@@ -151,6 +183,11 @@ public enum RoundHistory {
 
         Ý cũ chưa sửa xong thì nêu lại thành một phát hiện, thêm dòng `NỐI TIẾP: <mã ý cũ>` trong phát hiện đó. Phát hiện mới hẳn thì không có dòng này.
         \(roundCode)Từ vòng này, phát hiện MỚI chỉ được nêu khi do mã của vòng này gây ra. Đừng đòi mở rộng tiếp những gì vòng trước đã làm đủ (ví dụ: đã khôi phục cuộn thì không đòi thêm tab, bước, ô đang chọn…): những ý như vậy là NGOÀI phạm vi.
+
+        Giới hạn để vòng lặp có điểm dừng (bạn tự áp, lab không hạ mức hộ):
+        - Vòng này nêu tối đa 3 ý nặng hoặc vừa MỚI. Nhiều hơn thì giữ 3 ý chặn merge rõ nhất, các ý còn lại ghi nhẹ.
+        - Ý cũ đã nêu qua 2 vòng review trở lên (xem ghi chú bên cạnh mã ý) mà vẫn chưa xong: phần còn lại thường là ca biên của ca biên. Chỉ nêu lại ở mức nặng hoặc vừa khi dòng KỊCH BẢN chỉ ra được người dùng bình thường gặp nó mà không cần sự cố nào khác xảy ra cùng lúc. Không chỉ ra được thì ghi nhẹ, NÊN: có thể bỏ qua.
+        - Ý đã nêu qua \(chainWarnAt) vòng review trở lên: đừng nêu thêm biến thể của ca cũ. Nếu mỗi vòng sửa lại đẻ ra một ca mới ngay sát ca trước, nói thẳng một lần rằng hướng sửa đang không hội tụ và đề nghị cách làm đơn giản hơn (hoặc để sếp chọn, ghi ở mục \(ownerHeading)), thay vì mở thêm một vòng vá.
         """
     }
 

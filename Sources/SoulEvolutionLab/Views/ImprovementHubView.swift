@@ -1056,6 +1056,12 @@ struct ImprovementHubView: View {
         }
         let rounds = Array(Set(reports.map(\.subRound) + reviews.map(\.subRound) + (item.worktreePath != nil ? [item.subRound] : []))).sorted(by: >)
         let trail = RoundTrailCache.shared.trail(item: item, project: store.selectedProject, db: store.db)
+        if trail.loading {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("Đang đọc diff từng vòng từ git…").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme))
+            }
+        }
         ForEach(rounds, id: \.self) { sub in
             let open = sub == rounds.first || openRounds.contains(sub)
             let roundReviews = reviews.filter { $0.subRound == sub }
@@ -1477,6 +1483,8 @@ struct ImprovementHubView: View {
         let current = reviews.last.flatMap { $0.subRound == item.subRound ? $0 : nil }
         let ledger = RoundLedger(db: store.db)
         let openFindings = current.map { r in ledger.findings(itemId: item.id).filter { $0.reviewId == r.id && $0.disposition == .open } } ?? []
+        let mergeReview = OwnerMergeReview.evaluate(review: current, findings: current.map { ledger.findings(itemId: item.id, reviewId: $0.id) } ?? [])
+        let accepted = mergeReview.allowed
         let reviewing = store.isBusy && store.activeItemId == item.id
         let nextLabel = "\(item.subRound + 2)"
         VStack(alignment: .leading, spacing: 10) {
@@ -1537,6 +1545,9 @@ struct ImprovementHubView: View {
             if let r = current, r.verdict == "accept" {
                 Text("Người review (\(r.provider)/\(r.model)) đã ưng bản hiện tại\(openFindings.isEmpty ? "." : ", còn \(openFindings.count) ý nhỏ: “Duyệt xong” sẽ ghi là sếp không sửa thêm.")")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentEmerald)
+            } else if let r = current, mergeReview == .ownerDecidedAll {
+                Text("Người review (\(r.provider)/\(r.model)) chưa ưng, nhưng sếp đã bỏ qua mọi ý: “Duyệt xong” merge được bản này, hoặc duyệt vòng \(nextLabel) nếu muốn sửa thêm.")
+                    .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentEmerald)
             } else if let r = current {
                 Text("Người review (\(r.provider)/\(r.model)) \(r.verdict == "reject" ? "bác bản này" : "chưa ưng")\(openFindings.isEmpty ? "" : ": \(openFindings.count) phát hiện chưa xử lý"). Sếp duyệt thì vòng \(nextLabel) sửa theo các ý đó rồi review lại.")
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentAmber)
@@ -1545,10 +1556,11 @@ struct ImprovementHubView: View {
                     .font(.system(size: 12.5)).foregroundColor(LiquidPalette.accentAmber)
             }
 
-            let shown = current.map { r in ledger.findings(itemId: item.id).filter { $0.reviewId == r.id && $0.disposition != .fixed } } ?? []
+            let allFindings = ledger.findings(itemId: item.id)
+            let shown = current.map { r in allFindings.filter { $0.reviewId == r.id && $0.disposition != .fixed } } ?? []
             if !shown.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    ForEach(shown) { f in findingDecisionRow(item: item, f, reviews: reviews) }
+                    ForEach(shown) { f in findingDecisionRow(item: item, f, reviews: reviews, all: allFindings) }
                     Button("Chi tiết từng ý (file, lập luận, cách sửa) →") {
                         if TweakFlags.on("t11") {
                             ticketTabs[item.id] = .codeReview
@@ -1575,7 +1587,6 @@ struct ImprovementHubView: View {
                 Spacer()
             }
             HStack(spacing: 10) {
-                let accepted = current?.verdict == "accept"
                 Button {
                     store.approveNextRound(item: item, notes: nextRoundNotes, provider: codeProvider, model: codeModel, effort: codeEffort)
                     nextRoundNotes = ""
@@ -1593,7 +1604,7 @@ struct ImprovementHubView: View {
                 }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: accepted, tint: LiquidPalette.accentEmerald))
                 .disabled(store.isBusy || card.verdict != "offer" || !accepted)
-                .help(accepted ? "Merge vào main; các cửa Merge vẫn áp dụng" : "Chờ người review ưng bản hiện tại")
+                .help({ if case .blocked(let why) = mergeReview { return why }; return "Merge vào main; các cửa Merge vẫn áp dụng" }())
 
                 Button {
                     store.discardItem(item: item, card: card)
@@ -1604,7 +1615,7 @@ struct ImprovementHubView: View {
                 Spacer()
             }
             let others = mergeBlockers.filter { !$0.lowercased().contains("review") }
-            if current?.verdict == "accept", !others.isEmpty {
+            if accepted, !others.isEmpty {
                 Text("Merge còn chờ \(others.count) cửa: \(others.prefix(3).joined(separator: "; "))\(others.count > 3 ? "…" : "") (xem “Cửa Merge”).")
                     .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
             }
@@ -1612,7 +1623,8 @@ struct ImprovementHubView: View {
     }
 
     /// One review point in «Sếp cần quyết»: its gist in full, the reviewer's advice, and the owner's choice (fix it / leave it).
-    private func findingDecisionRow(item: ImprovementItem, _ f: ReviewFinding, reviews: [ReviewRecord]) -> some View {
+    /// `all`: the ticket's findings, to warn when this point has been raised round after round (owner 09/12/2026).
+    private func findingDecisionRow(item: ImprovementItem, _ f: ReviewFinding, reviews: [ReviewRecord], all: [ReviewFinding]) -> some View {
         let skipped = f.disposition == .rejected
         return HStack(alignment: .top, spacing: 8) {
             Text(f.severity.rawValue.uppercased()).font(.system(size: 9.5, weight: .heavy))
@@ -1628,6 +1640,11 @@ struct ImprovementHubView: View {
                 } else if RoundHistory.judgments(db: store.db, itemId: item.id).values.contains(where: { $0.reviewId == f.reviewId }) {
                     // Only a review that was asked to judge the earlier points says which ones are new.
                     Text("ý mới").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+                }
+                if !skipped, let warn = RoundHistory.chainWarning(f, all: all) {
+                    Label(warn, systemImage: "exclamationmark.arrow.circlepath")
+                        .font(.system(size: 11, weight: .semibold)).foregroundColor(LiquidPalette.accentCoral)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if f.outOfScope && !skipped {
                     Text("Ngoài phạm vi ticket: sếp đã giữ lại để sửa").font(.system(size: 11)).foregroundColor(LiquidPalette.accentAmber)
@@ -1745,7 +1762,7 @@ struct ImprovementHubView: View {
     @ViewBuilder
     private func roundTestSummary(item: ImprovementItem) -> some View {
         let commit = WorkerReports.all(db: store.db, itemId: item.id).last { $0.subRound == item.subRound }?.commit
-            ?? item.worktreePath.flatMap { GitInspector.headCommit(repoPath: $0) }
+            ?? item.worktreePath.flatMap { GitInspector.headCommitCached(repoPath: $0) }
         let lines = store.roundTestLines(item: item, commit: commit)
         let hasPlan = store.testPlan(itemId: item.id) != nil
         // Other projects have no real-model test to ask for: the row shows only when there is a result to report.

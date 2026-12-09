@@ -61,31 +61,94 @@ struct RoundTrailRound: Identifiable {
 
 struct RoundTrail {
     var rounds: [RoundTrailRound] = []
+    /// True while git is still being read in the background (the screen shows what it knew before, or nothing).
+    var loading = false
     func round(_ sub: Int) -> RoundTrailRound? { rounds.first { $0.sub == sub } }
 }
 
 /// Builds the trail of a ticket from what the lab recorded plus git. A round's patch never changes once the round is over, so
-/// patches are cached by their commits; the trail is rebuilt when the head, the reviews or the decisions change.
+/// patches are cached by their commits. Git is read **off the main thread** (owner 07/12/2026: opening a ticket with a worktree froze the
+/// window, and twice the app aborted inside the view update): `trail` answers at once with the last trail it has, and tells the
+/// store to redraw when a newer one is ready.
 @MainActor
 final class RoundTrailCache {
     static let shared = RoundTrailCache()
-    private var trails: [String: RoundTrail] = [:]
-    private var patches: [String: String] = [:]
+    /// Called on the main thread when a background build produced a different trail.
+    var onChange: (() -> Void)?
+
+    private struct Latest { var trail: RoundTrail; var softKey: String; var fullKey: String; var checkedAt: Date }
+    private var latest: [Int64: Latest] = [:]
+    private var pending: Set<Int64> = []
+    private let store = Store()
+    /// How long a trail is trusted before git is asked again whether the head moved.
+    private let recheckAfter: TimeInterval = 3
+
+    /// Memory shared with the background builds.
+    private final class Store: @unchecked Sendable {
+        private let lock = NSLock()
+        private var trails: [String: RoundTrail] = [:]
+        private var patches: [String: String] = [:]
+        func trail(_ k: String) -> RoundTrail? { lock.lock(); defer { lock.unlock() }; return trails[k] }
+        func put(trail: RoundTrail, _ k: String) { lock.lock(); trails[k] = trail; if trails.count > 40 { trails.removeAll() }; lock.unlock() }
+        func patch(_ k: String) -> String? { lock.lock(); defer { lock.unlock() }; return patches[k] }
+        func put(patch: String, _ k: String) { lock.lock(); patches[k] = patch; if patches.count > 200 { patches.removeAll() }; lock.unlock() }
+    }
+
+    private struct Inputs {
+        var item: ImprovementItem
+        var defaultBranch: String
+        var repoPath: String
+        var reports: [WorkerReport]
+        var reviews: [ReviewRecord]
+        var findings: [ReviewFinding]
+        var judgments: [String: RoundHistory.Judgment]
+    }
 
     func trail(item: ImprovementItem, project: Project?, db: LabDatabase) -> RoundTrail {
         guard let project, item.worktreePath != nil || item.baseCommit != nil else { return RoundTrail() }
+        // Database reads only (small, local); every git call is in `build`.
         let reports = WorkerReports.all(db: db, itemId: item.id)
         let reviews = (try? db.listReviews(itemId: item.id)) ?? []
         let findings = RoundLedger(db: db).findings(itemId: item.id)
         let judgments = RoundHistory.judgments(db: db, itemId: item.id)
+        let softKey = [String(item.id), String(item.subRound), String(reports.count), String(reviews.count), String(judgments.count),
+                       findings.map { "\($0.id)\($0.disposition.rawValue)" }.joined()].joined(separator: "|")
+        if let l = latest[item.id], l.softKey == softKey, Date().timeIntervalSince(l.checkedAt) < recheckAfter { return l.trail }
+        if !pending.contains(item.id) {
+            pending.insert(item.id)
+            let inputs = Inputs(item: item, defaultBranch: project.defaultBranch, repoPath: project.repoPath, reports: reports, reviews: reviews,
+                                findings: findings, judgments: judgments)
+            let store = self.store
+            Task.detached(priority: .userInitiated) {
+                let (trail, fullKey) = RoundTrailCache.build(inputs, store: store)
+                await MainActor.run {
+                    let cache = RoundTrailCache.shared
+                    cache.pending.remove(inputs.item.id)
+                    let old = cache.latest[inputs.item.id]
+                    cache.latest[inputs.item.id] = Latest(trail: trail, softKey: softKey, fullKey: fullKey, checkedAt: Date())
+                    if old == nil || old?.fullKey != fullKey || old?.softKey != softKey { cache.onChange?() }
+                }
+            }
+        }
+        if let l = latest[item.id] { return l.trail }
+        var t = RoundTrail(); t.loading = true
+        return t
+    }
+
+    /// After a commit or a merge: the next ask reads git again, but the screen keeps the last trail until the new one is ready.
+    func invalidate() { for k in latest.keys { latest[k]?.checkedAt = .distantPast } }
+
+    nonisolated private static func build(_ i: Inputs, store: Store) -> (RoundTrail, String) {
+        let item = i.item
         let wt = item.worktreePath.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
-        let gitDir = wt ?? project.repoPath
-        let head = wt.flatMap { GitInspector.headCommit(repoPath: $0) }
-        let base = item.baseCommit ?? project.defaultBranch
+        let gitDir = wt ?? i.repoPath
+        let head = wt.flatMap { GitInspector.headCommitCached(repoPath: $0, maxAge: 1) }
+        let base = item.baseCommit ?? i.defaultBranch
+        let reports = i.reports, reviews = i.reviews, findings = i.findings, judgments = i.judgments
 
         let key = [String(item.id), head ?? "-", base, String(item.subRound), String(reports.count), String(reviews.count), String(judgments.count),
                    findings.map { "\($0.id)\($0.disposition.rawValue)" }.joined()].joined(separator: "|")
-        if let t = trails[key] { return t }
+        if let t = store.trail(key) { return (t, key) }
 
         let needLog = (0..<max(0, item.subRound)).contains { sub in
             !reports.contains { $0.subRound == sub && !$0.commit.isEmpty } && !reviews.contains { $0.subRound == sub && $0.commit != "-" }
@@ -99,7 +162,7 @@ final class RoundTrailCache {
         var rounds: [RoundTrailRound] = []
         var earlier: Set<String> = []
         for span in spans {
-            let files = patch(gitDir: gitDir, span: span, files: ticketFiles).map { PatchFile.split($0) }
+            let files = patch(gitDir: gitDir, span: span, files: ticketFiles, store: store).map { PatchFile.split($0) }
             let touched = files?.map(\.path)
             let asked = RoundHistory.pointsFor(round: span.subRound, reviews: reviews, findings: findings)
             let coderText = reports.last { $0.subRound == span.subRound }?.text
@@ -112,18 +175,16 @@ final class RoundTrailCache {
             earlier.formUnion(touched ?? [])
         }
         let trail = RoundTrail(rounds: rounds)
-        trails[key] = trail
-        if trails.count > 40 { trails.removeAll() }
-        return trail
+        store.put(trail: trail, key)
+        return (trail, key)
     }
 
-    private func patch(gitDir: String, span: RoundHistory.Span, files: [String]) -> String? {
+    nonisolated private static func patch(gitDir: String, span: RoundHistory.Span, files: [String], store: Store) -> String? {
         guard let to = span.to else { return nil }
         let key = "\(gitDir)|\(span.from)|\(to)|\(span.firstRound)|\(files.joined(separator: ","))"
-        if let p = patches[key] { return p }
+        if let p = store.patch(key) { return p }
         guard let p = RoundHistory.patch(gitDir: gitDir, span: span, files: files) else { return nil }
-        patches[key] = p
-        if patches.count > 200 { patches.removeAll() }
+        store.put(patch: p, key)
         return p
     }
 }
