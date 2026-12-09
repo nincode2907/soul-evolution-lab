@@ -193,6 +193,36 @@ struct TweakTests {
         let c = TweakContext.quickBrief(cleanup, .init(repoPath: repo.path, rules: [], history: []))
         #expect(c.contains("Dọn cờ"))
         #expect(!c.contains("TweakFlags.pick(\"t12\""))
+
+        var bulk = req
+        bulk.cleanupOfMany = [2, 7, 11]
+        #expect(bulk.cleanupTargets == [2, 7, 11])
+        let b = TweakContext.quickBrief(bulk, .init(repoPath: repo.path, rules: [], history: []))
+        #expect(b.contains("các thay đổi #2, #7, #11"))
+        #expect(b.contains("`t2`, `t7`, `t11`"))
+        #expect(b.contains("còn sót"))
+        #expect(!b.contains("TweakFlags.pick(\"t12\""))
+        #expect(req.cleanupTargets.isEmpty)
+    }
+
+    @Test func flagUsagesSkipCommentsAndGiveLines() throws {
+        let repo = Self.tempDir()
+        let dir = repo.appendingPathComponent("Sources/SoulEvolutionLab/Views")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let code = """
+        /// Reads `TweakFlags.pick("t12", new, old)` in a comment.
+        struct A {
+            var pad: Double { TweakFlags.pick("t7", 14, 10) }
+            func f() { if TweakFlags.on("t2") { } else { } ; _ = TweakFlags.on("t7") }
+            // if TweakFlags.on("t9") { }
+        }
+        """
+        try code.write(to: dir.appendingPathComponent("A.swift"), atomically: true, encoding: .utf8)
+        try "TweakFlags.on(\"t3\")".write(to: repo.appendingPathComponent("Sources/notes.md"), atomically: true, encoding: .utf8)
+        let found = TweakFlags.usages(inRepo: repo.path)
+        #expect(Set(found.keys) == ["t2", "t7"])
+        #expect(found["t7"] == ["Sources/SoulEvolutionLab/Views/A.swift:3", "Sources/SoulEvolutionLab/Views/A.swift:4"])
+        #expect(found["t2"] == ["Sources/SoulEvolutionLab/Views/A.swift:4"])
     }
 
     @Test func bugBriefAsksForAReproTestFirst() {

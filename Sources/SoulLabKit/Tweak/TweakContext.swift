@@ -327,11 +327,15 @@ public enum TweakContext {
             """
         }
         s += "Không đụng (phần chạy ticket, dữ liệu, cơ chế sửa này): " + protectedPaths.joined(separator: ", ") + "\n\n"
-        if let old = request.cleanupOf {
+        let targets = request.cleanupTargets
+        if !targets.isEmpty {
+            let ids = targets.map { "`t\($0)`" }.joined(separator: ", ")
+            let what = targets.count == 1 ? "thay đổi #\(targets[0])" : "các thay đổi " + targets.map { "#\($0)" }.joined(separator: ", ")
             s += """
             ## Dọn cờ
-            Sếp giữ hẳn thay đổi #\(old): ở mọi chỗ `TweakFlags.on("t\(old)")` / `TweakFlags.pick("t\(old)", mới, cũ)`, giữ phần mới,
-            xoá phần cũ và lệnh gọi cờ. Không đổi gì khác.
+            Sếp giữ hẳn \(what). Với mỗi cờ \(ids): ở mọi chỗ `TweakFlags.on("tN")` / `TweakFlags.pick("tN", mới, cũ)`, giữ phần mới,
+            xoá phần cũ và lệnh gọi cờ. Phần cũ thành thừa (hàm, biến, import chỉ nhánh cũ dùng) thì xoá luôn. Không đổi gì khác.
+            Lab sẽ build, chạy test và tìm lại lệnh gọi các cờ này: còn sót là phải sửa tiếp.
 
             """
         } else if request.kind == .change {

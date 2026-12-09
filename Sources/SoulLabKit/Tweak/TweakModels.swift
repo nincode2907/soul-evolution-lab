@@ -257,6 +257,8 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
     public var effort: String = ""
     /// «Giữ hẳn»: this request removes the flag of an applied one.
     public var cleanupOf: Int?
+    /// «Dọn hết cờ»: this request removes the flags of several applied ones at once.
+    public var cleanupOfMany: [Int]?
     /// Files a request may touch besides its regions' (the files of the change a cleanup tidies up).
     public var extraAllowed: [String] = []
 
@@ -267,6 +269,8 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
     }
 
     public var flagId: String { "t\(id)" }
+    /// The requests whose flags this one removes (empty: not a cleanup).
+    public var cleanupTargets: [Int] { cleanupOfMany ?? cleanupOf.map { [$0] } ?? [] }
     public var title: String {
         if kind == .bug, let bug { return "Sửa lỗi: " + String(bug.error.prefix(80)) }
         let first = items.first?.text ?? ""

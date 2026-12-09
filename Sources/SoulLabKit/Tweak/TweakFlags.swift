@@ -55,6 +55,23 @@ public enum TweakFlags {
         }
         return out
     }
+
+    /// Where the code under `<repo>/Sources` still reads a flag: id → «path:line», comments left out.
+    public static func usages(inRepo repo: String) -> [String: [String]] {
+        let root = URL(fileURLWithPath: repo).appendingPathComponent("Sources").resolvingSymlinksInPath()
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil) else { return [:] }
+        var out: [String: [String]] = [:]
+        for case let url as URL in walker where url.pathExtension == "swift" {
+            guard let text = try? String(contentsOf: url, encoding: .utf8), text.contains("TweakFlags.") else { continue }
+            let relative = "Sources/" + String(url.resolvingSymlinksInPath().path.dropFirst(root.path.count + 1))
+            for (n, line) in text.components(separatedBy: "\n").enumerated() {
+                let code = line.trimmingCharacters(in: .whitespaces)
+                if code.hasPrefix("//") || code.hasPrefix("*") { continue }
+                for id in ids(in: line) { out[id, default: []].append("\(relative):\(n + 1)") }
+            }
+        }
+        return out
+    }
 }
 
 /// The preview copy of the app (`SOUL_LAB_PREVIEW=1`) runs on a copy of the lab data but sees the real repos:
