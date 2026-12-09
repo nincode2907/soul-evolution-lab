@@ -17,6 +17,8 @@ final class TelegramBridge: ObservableObject {
     private var watchTask: Task<Void, Never>?
     private var offset: Int64 = 0
     private var snapshot: [Int64: ItemState]?
+    /// Code rounds done whose message waits for their review: the event and when it was seen.
+    private var waitingReview: [Int64: (event: ItemWatch.Event, since: Date)] = [:]
     /// Telegram message → ticket, so a reply to a ticket's message becomes the owner's words for that ticket.
     private var ticketOfMessage: [Int64: Int64] = [:]
     /// Permission question → its message (to close it once answered) and its text.
@@ -543,9 +545,29 @@ final class TelegramBridge: ObservableObject {
             if let store {
                 let items = (try? store.db.listItems()) ?? []
                 if let previous = snapshot {
-                    for e in ItemWatch.changes(previous: previous, items: items) { await notify(e, store: store) }
+                    for e in ItemWatch.changes(previous: previous, items: items) {
+                        // A finished code round waits for its own review (see `ItemWatch.roundDone`).
+                        if e.item.state == .resultReady {
+                            waitingReview[e.item.id] = (e, Date())
+                            await notifyCodeDone(e.item, store: store)
+                        } else {
+                            await notify(e, store: store)
+                        }
+                    }
                 }
                 snapshot = ItemWatch.snapshot(items)
+                for (id, pending) in waitingReview {
+                    guard let fresh = items.first(where: { $0.id == id }) else { waitingReview[id] = nil; continue }
+                    let reviews = (try? store.db.listReviews(itemId: id)) ?? []
+                    let busy = store.pipelineStep[id] != nil || store.round.runningItemId == id || (store.isBusy && store.activeItemId == id)
+                    switch ItemWatch.roundDone(item: fresh, reviews: reviews, pipelineBusy: busy, waited: Date().timeIntervalSince(pending.since)) {
+                    case .wait: continue
+                    case .drop: waitingReview[id] = nil
+                    case .withReview, .withoutReview:
+                        waitingReview[id] = nil
+                        await notify(ItemWatch.Event(item: fresh, from: pending.event.from), store: store)
+                    }
+                }
             }
             try? await Task.sleep(nanoseconds: 8_000_000_000)
         }
@@ -577,6 +599,32 @@ final class TelegramBridge: ObservableObject {
         ((try? store.db.listJobs(projectId: it.projectId, limit: 5000)) ?? []).filter { $0.itemId == it.id }.reduce(0) { $0 + $1.costUSD }
     }
 
+    /// «Claude Opus 5.5 code xong vòng 2 … Đang chạy test rồi review bằng gpt-6.2-sol»: the round ended, the lab goes on by itself.
+    /// The message with the review and the buttons comes when the review is in (a new message, so the phone rings again).
+    private func notifyCodeDone(_ it: ImprovementItem, store: LabStore) async {
+        let title = "#\(it.id) · \(TelegramText.html(projectName(store, it.projectId)))\n<b>\(TelegramText.html(TelegramText.head(it.title, max: 70)))</b>"
+        let jobs = ((try? store.db.listJobs(projectId: it.projectId, limit: 5000)) ?? []).filter { $0.itemId == it.id }
+        let code = jobs.filter { $0.kind == "implement" }.max { $0.id < $1.id }
+        let card = try? store.db.latestResultCard(itemId: it.id)
+        let reviewer = store.ticketReviewer
+        var next: String
+        if card?.diffStat == "(không có thay đổi)" {
+            next = "Không có thay đổi nên không review. Xem trên máy."
+        } else if let code, code.provider == reviewer.provider.rawValue, code.model == reviewer.model {
+            next = "Chưa review: người review (\(reviewer.model)) trùng model vừa code. Chọn model review khác trên máy."
+        } else {
+            let project = store.projects.first { $0.id == it.projectId }
+            let command = project.map { store.engine.roundConfig(for: $0).testCommand } ?? ""
+            let tests = project.map { RoundConfig.testLabel(project: $0, command: command) } ?? "test"
+            next = (command.isEmpty ? "Đang review" : "Đang chạy \(tests) rồi review") + " bằng \(reviewer.model). Xong sẽ báo kèm nút duyệt."
+        }
+        let coder = code.map { job in WorkerProvider(rawValue: job.provider).map { "\($0.displayName) · \(job.model)" } ?? job.model } ?? "AI"
+        let html = TelegramText.codeDone(title: title, round: it.codeRoundLabel, coder: coder,
+                                         minutes: code.map { $0.durationMs / 60_000 }, diffStat: card?.diffStat,
+                                         cost: code?.costUSD, next: next)
+        if let mid = await send(html, buttons: []) { ticketOfMessage[mid] = it.id }
+    }
+
     /// Short on purpose (owner 08/12/2026: the phone is for watching and quick decisions): what happened, what it needs,
     /// buttons. Plan, review and log open on a button.
     private func notify(_ e: ItemWatch.Event, store: LabStore) async {
@@ -595,9 +643,14 @@ final class TelegramBridge: ObservableObject {
             buttons = ticketActions(store, it)
             if details, plan != nil { buttons.append([("📋 Xem kế hoạch", .planText(it.id)), ("📂 Mở", .ticket(it.id))]) }
         case .resultReady:
-            let review = (try? store.db.listReviews(itemId: it.id))?.last
+            // Only this round's review: an older one would read as the verdict on the new code.
+            let review = (try? store.db.listReviews(itemId: it.id))?.last { $0.subRound == it.subRound }
             html = "\(review?.verdict == "accept" ? "✅" : "🟡") \(title) · \(it.codeRoundLabel) xong"
-            if review != nil { html += "\n\n" + reviewDigest(store, itemId: it.id, maxPoints: 4) }
+            if review != nil {
+                html += "\n\n" + reviewDigest(store, itemId: it.id, maxPoints: 4)
+            } else {
+                html += "\nChưa có review \(it.codeRoundLabel.lowercased()): xem trên máy (review bị bỏ qua, chờ sếp cho phép, hoặc chạy quá lâu)."
+            }
             html += "\n" + costText
             buttons = ticketActions(store, it)
             var more: [(String, TelegramAction)] = []

@@ -59,6 +59,37 @@ struct TelegramTests {
         #expect(ItemWatch.changes(previous: [:], items: now).isEmpty)
     }
 
+    /// #31: «Vòng 2 xong» went out when the code ended, carrying round 1's review; round 2's review then said nothing.
+    @Test func roundDoneWaitsForTheReviewOfThatRound() {
+        var it = Self.item(31, .resultReady)
+        it.subRound = 1
+        let r1 = ReviewRecord(id: 26, projectId: "p", itemId: 31, subRound: 0, provider: "codex", model: "m", commit: "a", verdict: "revise", text: "", createdAt: "")
+        let r2 = ReviewRecord(id: 27, projectId: "p", itemId: 31, subRound: 1, provider: "codex", model: "m", commit: "b", verdict: "revise", text: "", createdAt: "")
+        // Only round 1's review: wait while the tests / review run, and during the grace before they look busy.
+        #expect(ItemWatch.roundDone(item: it, reviews: [r1], pipelineBusy: true, waited: 120) == .wait)
+        #expect(ItemWatch.roundDone(item: it, reviews: [r1], pipelineBusy: false, waited: 5) == .wait)
+        // Round 2's review is in: send it.
+        #expect(ItemWatch.roundDone(item: it, reviews: [r1, r2], pipelineBusy: true, waited: 5) == .withReview)
+        // Nothing runs any more and no review came (skipped, waiting for approval): say so instead of waiting forever.
+        #expect(ItemWatch.roundDone(item: it, reviews: [r1], pipelineBusy: false, waited: 60) == .withoutReview)
+        #expect(ItemWatch.roundDone(item: it, reviews: [r1], pipelineBusy: true, waited: ItemWatch.reviewMaxWait) == .withoutReview)
+        // The ticket moved on (another round started, merged…): its own message covers it.
+        it.state = .working
+        #expect(ItemWatch.roundDone(item: it, reviews: [r1], pipelineBusy: false, waited: 60) == .drop)
+    }
+
+    @Test func codeDoneIsOneShortNoteWithWhatRunsNext() {
+        let stat = " web/src/screens/Quick.svelte | 129 ++++++\n 53 files changed, 8975 insertions(+), 245 deletions(-)"
+        #expect(TelegramText.diffShort(stat) == "53 file +8975/−245")
+        #expect(TelegramText.diffShort(" 1 file changed, 3 insertions(+)") == "1 file +3/−0")
+        #expect(TelegramText.diffShort("(không có thay đổi)") == nil)
+        let html = TelegramText.codeDone(title: "#31 · Lingora", round: "Vòng 2", coder: "Claude · claude-opus-5-5", minutes: 35,
+                                         diffStat: stat, cost: 4.16, next: "Đang chạy test rồi review bằng gpt-6.2-sol. Xong sẽ báo kèm nút duyệt.")
+        #expect(html.hasPrefix("⚙️ #31 · Lingora\nClaude · claude-opus-5-5 code xong vòng 2 (35 phút · nhánh: 53 file +8975/−245 · $4.16)"))
+        #expect(html.hasSuffix("review bằng gpt-6.2-sol. Xong sẽ báo kèm nút duyệt."))
+        #expect(TelegramText.codeDone(title: "t", round: "Vòng 1", coder: "AI", minutes: nil, diffStat: nil, cost: nil, next: "x") == "⚙️ t\nAI code xong vòng 1\nx")
+    }
+
     @Test func projectMenuPutsOwnerWorkFirstAndHidesFinishedTickets() {
         let items = [Self.item(1, .draft), Self.item(2, .merged), Self.item(3, .working), Self.item(4, .resultReady),
                      Self.item(5, .failed), Self.item(6, .planReady), Self.item(7, .discarded)]

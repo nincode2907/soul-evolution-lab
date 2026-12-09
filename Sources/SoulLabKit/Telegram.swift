@@ -242,6 +242,31 @@ public enum ItemWatch {
     public struct Event: Equatable, Sendable {
         public let item: ImprovementItem
         public let from: ItemState
+        public init(item: ImprovementItem, from: ItemState) { self.item = item; self.from = from }
+    }
+
+    /// A code round is done (`resultReady`) before its tests and review have run: the message waits for the review of
+    /// this round, else it would carry the previous round's (owner 09/12/2026, #31: «Vòng 2 xong» with round 1's points).
+    public enum RoundDone: Equatable, Sendable {
+        case wait
+        /// The review of this round is in: send it.
+        case withReview
+        /// Nothing more is coming (review skipped, refused or waiting for the owner on the Mac), or it took too long.
+        case withoutReview
+        /// The ticket moved on: its own message will say so.
+        case drop
+    }
+
+    /// Between the end of the code and the start of the tests nothing looks busy yet: wait this long at least.
+    public static let reviewGrace: TimeInterval = 30
+    public static let reviewMaxWait: TimeInterval = 45 * 60
+
+    public static func roundDone(item: ImprovementItem, reviews: [ReviewRecord], pipelineBusy: Bool, waited: TimeInterval) -> RoundDone {
+        guard item.state == .resultReady else { return .drop }
+        if reviews.contains(where: { $0.subRound == item.subRound }) { return .withReview }
+        if waited >= reviewMaxWait { return .withoutReview }
+        if pipelineBusy || waited < reviewGrace { return .wait }
+        return .withoutReview
     }
 
     public static let notified: Set<ItemState> = [.planReady, .resultReady, .failed, .pausedLimit, .merged]
@@ -260,6 +285,29 @@ public enum ItemWatch {
 }
 
 public enum TelegramText {
+    /// «53 files changed, 8975 insertions(+), 245 deletions(-)» → «53 file +8975/−245» (nil when git said nothing usable).
+    public static func diffShort(_ diffStat: String) -> String? {
+        guard let line = diffStat.components(separatedBy: "\n").last(where: { $0.contains("changed") }) else { return nil }
+        func number(before word: String) -> Int {
+            guard let r = line.range(of: word) else { return 0 }
+            return Int(line[..<r.lowerBound].split(whereSeparator: { !$0.isNumber }).last ?? "") ?? 0
+        }
+        let files = number(before: " file")
+        guard files > 0 else { return nil }
+        return "\(files) file +\(number(before: " insertion"))/−\(number(before: " deletion"))"
+    }
+
+    /// The short note when a code round ends, before its tests and review: no buttons, the review message follows.
+    /// `next`: what runs now («test rồi review bằng gpt-6.2-sol»), or why nothing will («chưa review: …»).
+    public static func codeDone(title: String, round: String, coder: String, minutes: Int?, diffStat: String?, cost: Double?, next: String) -> String {
+        var facts: [String] = []
+        if let minutes { facts.append(minutes < 1 ? "dưới 1 phút" : "\(minutes) phút") }
+        if let d = diffStat.flatMap(diffShort) { facts.append("nhánh: " + d) }
+        if let cost, cost > 0 { facts.append(cost.usdText) }
+        var out = "⚙️ \(title)\n\(html(coder)) code xong \(round.lowercased())"
+        if !facts.isEmpty { out += " (" + facts.joined(separator: " · ") + ")" }
+        return out + "\n" + html(next)
+    }
     /// For `parse_mode: HTML`.
     public static func html(_ s: String) -> String {
         s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
