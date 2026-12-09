@@ -772,7 +772,9 @@ final class LabStore: ObservableObject {
         guard let project = selectedProject else { return }
         do {
             let commit = try engine.mergeItem(project: project, item: item, card: card)
+            let tick = engine.tickPlanAfterMerge(project: project, item: item)
             bannerSuccess = "Đã Merge mục #\(item.id) vào \(project.defaultBranch) (\(commit))."
+                + (tick.map { " Đã tick \($0.ticked) việc trong \($0.file); việc «sếp dùng thử» để sếp tick." } ?? "")
             refreshAll()
             // A ticket of the lab itself: the app in use must be the merged code, as after «Áp dụng» of «Sửa My Lab».
             TweakCenter.shared.rebuildAfterOwnMerge(project: project, itemId: item.id)

@@ -39,6 +39,10 @@ public enum BriefBuilder {
         kind == .eval ? alwaysForbiddenPaths : alwaysForbiddenPaths + evalPaths
     }
 
+    /// Owner 09/12/2026: barred from adding `sha2`, the coder of #30 wrote SHA-256 by hand (264 lines). A missing package is the
+    /// owner's call, not a reason to rewrite one.
+    static let newPackageRule = "Cần gói mới thì đừng tự viết lại thứ một gói phổ biến đã làm (băm, mã hoá, đọc định dạng tệp, ngày giờ…): bỏ phần đó, ghi «cần gói X để …» trong báo cáo cho sếp duyệt"
+
     /// Rules for a project without the `evolution` plugin (memoryOS, noteOS, Chess…): what holds for any repo the lab works in.
     /// SoulCore's N1–N6, Q-decisions, eval suites and hot files are its own and never reach another project (owner 03/12/2026).
     public static let genericInvariantBlocks = """
@@ -51,7 +55,7 @@ public enum BriefBuilder {
     - Không đọc hay sửa `.env` và file bí mật; không đưa giá trị bí mật vào mã, log hay báo cáo. `.env.example` được sửa (giá trị bí mật để trống).
     - Mọi thay đổi nằm trong worktree của mục; không `git push`, không commit lên nhánh chính, không đổi nhánh chính.
     - Không chạy `docker compose up|down|restart|build`, không xoá volume hay DB, không ghi vào dữ liệu thật; không đụng project khác hay dịch vụ dùng chung (`codex-server`).
-    - Không cài thêm gói hay đổi phiên bản phụ thuộc khi kế hoạch chưa ghi việc đó.
+    - Không cài thêm gói hay đổi phiên bản phụ thuộc khi kế hoạch chưa ghi việc đó. \(newPackageRule).
     - Quy tắc riêng của dự án (AGENTS.md, CLAUDE.md… ở dưới) có hiệu lực ngang các điều này.
 
     ## 3. Yêu cầu báo cáo
@@ -93,7 +97,7 @@ public enum BriefBuilder {
     - Không đọc `.env`, `storage/app/private`, nhãn bài thi hay `~/.soul-lab`.
     - Không sửa `scripts/eval`, `eval/`, `.claude/agents/soul-evaluator.md`, quyền hay cơ chế duyệt (trừ mục loại “Đánh giá”, xem ngoại lệ nếu có).
     - Không chạy `git push`, không `git commit` lên `main`, không đổi nhánh chính.
-    - Không chạy `docker compose up|down|restart|build`; không cài thêm gói khi chưa được duyệt; không khởi động lại container.
+    - Không chạy `docker compose up|down|restart|build`; không cài thêm gói khi chưa được duyệt (\(newPackageRule)); không khởi động lại container.
     - Không ghi vào DB thật của dự án; chỉ commit trong worktree của mục, không merge, không push.
     - Không commit HTML sinh ra từ docs (`docs/**/*.html`); chỉ sửa `.md`.
 

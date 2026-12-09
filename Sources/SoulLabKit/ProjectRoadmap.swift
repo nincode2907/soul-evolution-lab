@@ -169,3 +169,40 @@ extension GitInspector {
         }
     }
 }
+
+// MARK: - Ticking a merged milestone
+
+public extension ProjectRoadmap {
+    /// A task only a person can tick (IdeaRoom.planMarkdown writes «_(sếp dùng thử)_»): the lab never ticks it.
+    static func isOwnerTask(_ line: String) -> Bool { line.lowercased().contains("sếp dùng thử") }
+
+    /// Ticks the open `- [ ]` tasks under the heading whose text is `milestone` (the ticket's title, «Mốc 1 · …»), down to the
+    /// next heading of the same or a higher level. Owner tasks stay open. `ticked` = 0 when there is no such heading or nothing
+    /// left to tick; the text is then unchanged.
+    static func tickMilestone(_ text: String, milestone: String) -> (text: String, ticked: Int) {
+        func norm(_ s: String) -> String {
+            s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
+        }
+        let want = norm(milestone)
+        guard !want.isEmpty else { return (text, 0) }
+        var lines = text.components(separatedBy: "\n")
+        var inside: Int? = nil       // level of the milestone's heading while inside it
+        var ticked = 0
+        for i in lines.indices {
+            let trimmed = lines[i].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("#") {
+                let level = trimmed.prefix { $0 == "#" }.count
+                let title = trimmed.dropFirst(level).trimmingCharacters(in: .whitespaces)
+                if let l = inside, level <= l { inside = nil }
+                if inside == nil, norm(title) == want { inside = level }
+                continue
+            }
+            guard inside != nil, !isOwnerTask(lines[i]),
+                  let r = lines[i].range(of: #"^\s*[-*+]\s+\[ \]"#, options: .regularExpression) else { continue }
+            let box = lines[i][r]
+            lines[i].replaceSubrange(r, with: box.dropLast(2) + "x]")
+            ticked += 1
+        }
+        return (ticked == 0 ? text : lines.joined(separator: "\n"), ticked)
+    }
+}

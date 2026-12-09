@@ -348,6 +348,47 @@ public final class ImprovementEngine: @unchecked Sendable {
         return mergeCommit
     }
 
+    /// After a merge (owner 09/12/2026: Mốc 1 of Lingora merged and «Lộ trình» still said 0/5): the milestone the ticket was
+    /// born from is ticked in the repo's plan and committed on the default branch, that file only. Owner tasks («sếp dùng thử»)
+    /// stay open. Nothing is done when no plan has a heading with the ticket's title, or when the owner has uncommitted edits
+    /// in that file. Returns the plan's path and how many tasks were ticked.
+    public func tickPlanAfterMerge(project: Project, item: ImprovementItem) -> (file: String, ticked: Int)? {
+        guard let git = GitInspector.gitBinary() else { return nil }
+        for candidate in ProjectRoadmap.candidates {
+            guard let rel = Self.existingPath(repoPath: project.repoPath, relative: candidate) else { continue }
+            let path = (project.repoPath as NSString).appendingPathComponent(rel)
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+            let result = ProjectRoadmap.tickMilestone(text, milestone: item.title)
+            guard result.ticked > 0 else { return nil }
+            let st = try? ProcessRunner.run(executable: git, arguments: ["-C", project.repoPath, "status", "--porcelain", "--", rel], timeoutSeconds: 10)
+            guard let st, st.exitCode == 0, st.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            guard (try? result.text.write(toFile: path, atomically: true, encoding: .utf8)) != nil else { return nil }
+            let commit = try? ProcessRunner.run(executable: git, arguments: ["-C", project.repoPath, "commit", "-m",
+                                                                            "Tick \(item.title) trong \(rel) (#\(item.id) đã gộp)", "--", rel],
+                                                extraEnv: GitInspector.ownerGitConfigEnv(), timeoutSeconds: 60)
+            guard commit?.exitCode == 0 else {
+                // Leave the file as it was rather than an uncommitted edit on the default branch.
+                try? text.write(toFile: path, atomically: true, encoding: .utf8)
+                return nil
+            }
+            return (rel, result.ticked)
+        }
+        return nil
+    }
+
+    /// `relative` as the file system spells it (`docs/PLAN.md` finds `docs/plan.md` on macOS; git needs the real name).
+    static func existingPath(repoPath: String, relative: String) -> String? {
+        var dir = repoPath
+        var parts: [String] = []
+        for comp in relative.split(separator: "/").map(String.init) {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir),
+                  let real = names.first(where: { $0.lowercased() == comp.lowercased() }) else { return nil }
+            parts.append(real)
+            dir = (dir as NSString).appendingPathComponent(real)
+        }
+        return parts.joined(separator: "/")
+    }
+
     /// Step 5b: Owner discards result card and cleans up worktree.
     public func discardItem(project: Project, item: ImprovementItem, card: ResultCard?) throws {
         // A worktree the lab did not create is left alone: deleting one goes through «Xoá worktree», with the owner deciding.
@@ -359,6 +400,16 @@ public final class ImprovementEngine: @unchecked Sendable {
         }
         try db.transitionItem(id: item.id, to: .discarded, actor: "owner", note: "Chủ sở hữu bấm Discard")
     }
+
+    /// How a coder answers review points (owner 09/12/2026): fix what the reviewer's scenario shows, no more; a point that
+    /// would need a new mechanism for a rare case, a new package or an owner's decision is answered «không sửa» with the reason,
+    /// so the owner can skip it instead of paying for another round of patches.
+    static let reworkRules = """
+    Sửa vừa đủ:
+    - Mỗi ý sửa bằng thay đổi nhỏ nhất làm hết lỗi trong tình huống người review nêu. Ưu tiên bỏ bớt hoặc làm đơn giản lại hơn là thêm một lớp mới.
+    - Không dựng cơ chế mới (lớp kiểm, định dạng tệp, bước nâng cấp) để bịt một ca hiếm, và không làm tương thích với dữ liệu do các vòng trước của chính ticket này tạo ra (chưa merge nên chưa ai dùng).
+    - Ý nào chỉ sửa được bằng cách như vậy, hoặc cần gói mới, hoặc cần sếp quyết, thì KHÔNG sửa: ghi ở mục BÁO CÁO TỪNG Ý «không sửa — <lý do>; <cách đơn giản hơn nếu có>» để sếp chọn Bỏ qua. Từ chối có lý do là câu trả lời đúng, không phải thiếu sót.
+    """
 
     /// Step 5c: Owner requests rework with review feedback (Review -> Code lại as a sub-round inside the same cycle).
     public func reworkAndMeasure(
@@ -390,7 +441,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             role: .implement,
             evidence: evidence,
             previousPlanText: plan.cardText,
-            extraInstruction: "Đây là vòng code thứ \(nextSub + 1) của ticket (CODE LẠI sau review, sếp đã duyệt).\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay)."
+            extraInstruction: "Đây là vòng code thứ \(nextSub + 1) của ticket (CODE LẠI sau review, sếp đã duyệt).\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\n\(Self.reworkRules)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay)."
         )
 
         let runRes = try WorkerAdapter.run(
