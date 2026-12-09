@@ -1337,19 +1337,33 @@ struct ImprovementHubView: View {
 
     /// «Tổng (so với main)» | «Vòng 1» | «Vòng 2 · so với vòng 1»…, each with its +/− counts.
     private func roundPicker(item: ImprovementItem, trail: RoundTrail, totalFiles: [PatchFile], picked: Int?) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                roundChip("Tổng (so với \(store.selectedProject?.defaultBranch ?? "main"))",
-                          added: totalFiles.reduce(0) { $0 + $1.added }, removed: totalFiles.reduce(0) { $0 + $1.removed }, on: picked == nil) {
-                    diffRound[item.id] = nil
-                }
-                ForEach(trail.rounds) { r in
-                    roundChip(r.sub == 0 ? "Vòng 1" : "Vòng \(r.sub + 1) · so với vòng \(r.sub)", added: r.added, removed: r.removed, on: picked == r.sub,
-                              missing: r.files == nil) {
-                        diffRound[item.id] = r.sub
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: TweakFlags.on("t22")) {
+                HStack(spacing: 6) {
+                    roundChip("Tổng (so với \(store.selectedProject?.defaultBranch ?? "main"))",
+                              added: totalFiles.reduce(0) { $0 + $1.added }, removed: totalFiles.reduce(0) { $0 + $1.removed }, on: picked == nil) {
+                        diffRound[item.id] = nil
+                        centerRoundChip(proxy, -1)
+                    }
+                    .id(-1)
+                    ForEach(trail.rounds) { r in
+                        roundChip(r.sub == 0 ? "Vòng 1" : "Vòng \(r.sub + 1) · so với vòng \(r.sub)", added: r.added, removed: r.removed, on: picked == r.sub,
+                                  missing: r.files == nil) {
+                            diffRound[item.id] = r.sub
+                            centerRoundChip(proxy, r.sub)
+                        }
+                        .id(r.sub)
                     }
                 }
             }
+        }
+    }
+
+    /// Scrolls the round strip so the clicked chip sits in the middle (the first chips stay put: the strip can't scroll past its start).
+    private func centerRoundChip(_ proxy: ScrollViewProxy, _ id: Int) {
+        guard TweakFlags.on("t22") else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            withAnimation(.easeInOut(duration: 0.25)) { proxy.scrollTo(id, anchor: .center) }
         }
     }
 
