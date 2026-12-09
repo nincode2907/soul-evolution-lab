@@ -99,6 +99,10 @@ public enum TelegramCommand: Equatable, Sendable {
     case ticket(Int64)
     /// `/bac 31 3 5 lý do`: the owner sets points of the current review aside (the next round leaves them); `/giu 31 3`: keeps them.
     case points(itemId: Int64, PointDecision)
+    /// `/tiep`: the next page of the last long text (plan, review) the owner was reading.
+    case more
+    /// `/tao` (pick a project, then write), `/tao <nội dung>` (pick a project for it): a new ticket.
+    case newTicket(String)
     case unknown(String)
 
     /// nil for text that is not a command (a reply with words for the AI, for instance).
@@ -108,6 +112,7 @@ public enum TelegramCommand: Equatable, Sendable {
         case "📂 Dự án": return .projects
         case "🟡 Chờ sếp": return .waiting
         case "📊 Trạng thái": return .status
+        case "xem tiếp", "Xem tiếp", "tiếp", "Tiếp": return .more
         default: break
         }
         guard t.hasPrefix("/") else { return nil }
@@ -124,6 +129,10 @@ public enum TelegramCommand: Equatable, Sendable {
         case "t", "ticket":
             guard parts.count > 1, let n = Int64(parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "#"))) else { return .waiting }
             return .ticket(n)
+        case "tiep", "tiếp", "more", "next": return .more
+        case "tao", "tạo", "new", "moi", "mới":
+            // The rest as typed, newlines kept (the first line is the title).
+            return .newTicket(String(t.dropFirst(parts[0].count)).trimmingCharacters(in: .whitespacesAndNewlines))
         case "bac", "bác", "giu", "giữ":
             guard parts.count > 2, let n = Int64(parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "#"))),
                   let d = PointDecision.parse((name.hasPrefix("b") ? "bác " : "giữ ") + parts.dropFirst(2).joined(separator: " ")) else { return .unknown(name) }
@@ -139,9 +148,11 @@ public enum TelegramCommand: Equatable, Sendable {
     /// The «/» menu of the bot (`setMyCommands`).
     public static let menu: [(command: String, description: String)] = [
         ("menu", "📂 Dự án và ticket"),
+        ("tao", "➕ Tạo ticket: /tao (chọn dự án) hoặc /tao nội dung"),
         ("tickets", "🟡 Ticket đang chờ sếp"),
         ("status", "📊 Việc đang chạy, chi phí"),
         ("log", "📜 Log lượt đang chạy (/log 30: ticket #30)"),
+        ("tiep", "➡️ Xem tiếp trang sau (kế hoạch, review dài)"),
         ("bac", "✋ Bác ý review: /bac 31 3 5 lý do"),
         ("giu", "↩️ Giữ lại ý đã bác: /giu 31 3"),
         ("stop", "⛔️ DỪNG KHẨN mọi tiến trình"),
@@ -157,11 +168,14 @@ public enum TelegramCommand: Equatable, Sendable {
 
     📂 Dự án → ticket → nút duyệt, làm vòng sau, merge
     🟡 Chờ sếp: ticket cần sếp quyết
+    ➕ Tạo ticket: nhắn thẳng nội dung rồi chọn dự án, hoặc /tao, hoặc «➕ Ticket mới» trong dự án.
+       Dòng đầu là tiêu đề, các dòng sau là mô tả.
     📊 Trạng thái: việc đang chạy, chi phí
     /log 30: log ticket #30 · /t 30: thẻ ticket #30
     /stop: DỪNG KHẨN · /resume: gỡ DỪNG
 
     💬 Trả lời (reply) tin báo của một ticket bằng chữ: lời đó thành ý của sếp cho bước sau.
+    ➡️ Kế hoạch, review dài: chia trang, bấm «Xem tiếp» hoặc gõ /tiep.
     ✋ Ý review: bấm «📋 Các ý», bấm ✋ để bác. Reply tin danh sách «3 5 lý do» để bác kèm lý do, «giữ 3» để giữ lại.
        Hoặc lệnh /bac 31 3 lý do · /giu 31 3.
     """
@@ -209,6 +223,13 @@ public struct PointDecision: Equatable, Sendable {
     }
 }
 
+/// The long texts a ticket sends in pages. Read again from the lab's records at each page, so «Xem tiếp» works after a restart.
+public enum TelegramDoc: String, Sendable {
+    case plan = "kh"
+    case review = "rv"
+    case packet = "gp"
+}
+
 /// What a button carries (`callback_data`, at most 64 bytes).
 public enum TelegramAction: Equatable, Sendable {
     case permission(UUID, Kind)
@@ -234,8 +255,22 @@ public enum TelegramAction: Equatable, Sendable {
     case reviewFull(Int64)
     /// The points of the current review, one button each to set aside or keep.
     case points(Int64)
+    /// Page `page` (from 1) of a long text of ticket `itemId`: «➡️ Xem tiếp».
+    case page(TelegramDoc, Int64, Int)
+    /// «🤖 Đổi model»: the models the code buttons may use, from ticket `itemId`'s card.
+    case coder(Int64)
+    /// The model the code buttons use from now on (the same choice as the Mac's code picker).
+    case setCoder(Int64, provider: String, model: String)
+    case setEffort(Int64, String)
     /// Set point `index` of review `reviewId` of ticket `itemId` aside (`reject`) or keep it.
     case point(itemId: Int64, reviewId: Int64, index: Int, reject: Bool)
+    /// «➕ Ticket mới» of a project: the bot asks for the text (a reply to its question).
+    case newTicket(String)
+    /// The text the owner just sent becomes a draft in this project.
+    case draftIn(String)
+    /// A draft waiting for «✅ Tạo»: its kind, then create (and plan right away).
+    case draftKind(Int, ItemKind)
+    case draftCreate(Int, plan: Bool)
 
     public enum Kind: String, Sendable { case allow = "a", similar = "s", deny = "d", full = "f" }
 
@@ -260,7 +295,15 @@ public enum TelegramAction: Equatable, Sendable {
         case .codeContinue(let i): return "code:\(i)"
         case .reviewFull(let i): return "revfull:\(i)"
         case .points(let i): return "pts:\(i)"
+        case .page(let d, let i, let n): return "pg:\(d.rawValue):\(i):\(n)"
+        case .coder(let i): return "mdl:\(i)"
+        case .setCoder(let i, let p, let m): return "mds:\(i):\(p):\(m)"
+        case .setEffort(let i, let e): return "mde:\(i):\(e)"
         case .point(let i, let r, let n, let reject): return "\(reject ? "ptx" : "pto"):\(i):\(r):\(n)"
+        case .newTicket(let p): return "nt:\(p)"
+        case .draftIn(let p): return "ntp:\(p)"
+        case .draftKind(let n, let k): return "dk:\(n):\(k.rawValue)"
+        case .draftCreate(let n, let plan): return "\(plan ? "dcp" : "dc"):\(n)"
         }
     }
 
@@ -269,12 +312,32 @@ public enum TelegramAction: Equatable, Sendable {
             let id = String(data.dropFirst(3))
             return id.isEmpty ? nil : .project(id)
         }
+        if data.hasPrefix("nt:") {
+            let id = String(data.dropFirst(3))
+            return id.isEmpty ? nil : .newTicket(id)
+        }
+        if data.hasPrefix("ntp:") {
+            let id = String(data.dropFirst(4))
+            return id.isEmpty ? nil : .draftIn(id)
+        }
+        // A model id may hold «:» (or anything): it is the rest of the data.
+        if data.hasPrefix("mds:") {
+            let p = data.split(separator: ":", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+            guard p.count == 4, let i = Int64(p[1]), !p[2].isEmpty, !p[3].isEmpty else { return nil }
+            return .setCoder(i, provider: p[2], model: p[3])
+        }
         let parts = data.split(separator: ":").map(String.init)
         guard let head = parts.first else { return nil }
+        if head == "mde", parts.count == 3, let i = Int64(parts[1]) { return .setEffort(i, parts[2]) }
+        if head == "dk", parts.count == 3, let n = Int(parts[1]), let k = ItemKind(rawValue: parts[2]) { return .draftKind(n, k) }
+        if head == "dc" || head == "dcp", parts.count == 2, let n = Int(parts[1]) { return .draftCreate(n, plan: head == "dcp") }
         if head == "cancel" { return .cancel }
         if head == "home" { return .projects }
         if head == "wait" { return .waiting }
         if head == "p", parts.count == 3, let id = UUID(uuidString: parts[1]), let k = Kind(rawValue: parts[2]) { return .permission(id, k) }
+        if head == "pg", parts.count == 4, let d = TelegramDoc(rawValue: parts[1]), let i = Int64(parts[2]), let n = Int(parts[3]), n >= 1 {
+            return .page(d, i, n)
+        }
         if head == "ptx" || head == "pto", parts.count == 4, let i = Int64(parts[1]), let r = Int64(parts[2]), let n = Int(parts[3]) {
             return .point(itemId: i, reviewId: r, index: n, reject: head == "ptx")
         }
@@ -294,6 +357,7 @@ public enum TelegramAction: Equatable, Sendable {
         case "code": return .codeContinue(n)
         case "revfull": return .reviewFull(n)
         case "pts": return .points(n)
+        case "mdl": return .coder(n)
         default: return nil
         }
     }
@@ -392,25 +456,138 @@ public enum TelegramText {
     /// AI text (plan, review) for a phone: `code` and file:line become <code> (Telegram would make `mod.rs` a link),
     /// **bold** stays bold, «- » items become «• », items marked fixed / partly fixed / not fixed get ✅ 🟡 🔴,
     /// and an all-caps heading line is bold.
+    /// Markdown the models write, as Telegram HTML a phone reads easily: headings bold with a bar, lists with bullets, numbered
+    /// steps with a bold number, tables as «a · b» rows, code blocks as <pre>, «chưa sửa / sửa một phần / đã sửa» as 🔴🟡✅.
+    /// Cut at `max` characters; a long text goes through `pages` instead, one message a page.
     public static func readable(_ text: String, max: Int = 3600) -> String {
-        let lines = head(text, max: max).components(separatedBy: "\n").map { raw -> String in
-            var line = raw
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") { line = "• " + trimmed.dropFirst(2) }
-            let low = line.lowercased()
-            if line.hasPrefix("• ") {
-                if low.contains("chưa sửa") { line = "🔴 " + line.dropFirst(2) }
-                else if low.contains("sửa một phần") { line = "🟡 " + line.dropFirst(2) }
-                else if low.contains("đã sửa") { line = "✅ " + line.dropFirst(2) }
-            }
-            var h = html(line)
-            h = h.replacingOccurrences(of: #"`([^`\n]+)`"#, with: "<code>$1</code>", options: .regularExpression)
-            h = h.replacingOccurrences(of: #"\*\*([^*\n]+)\*\*"#, with: "<b>$1</b>", options: .regularExpression)
-            let letters = trimmed.filter(\.isLetter)
-            if !letters.isEmpty, letters == letters.uppercased(), trimmed.count < 60, !trimmed.hasPrefix("- ") { h = "<b>\(h)</b>" }
-            return h
+        var out: [String] = []
+        var fence: [String]?
+        func push(_ line: String, heading: Bool = false) {
+            // A heading gets air above it; never two blank lines in a row.
+            if heading, let last = out.last, !last.isEmpty { out.append("") }
+            if line.isEmpty, out.last?.isEmpty ?? true { return }
+            out.append(line)
         }
-        return lines.joined(separator: "\n")
+        for raw in head(text, max: max).components(separatedBy: "\n") {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                if let f = fence {
+                    if !f.isEmpty { push("<pre>" + html(f.joined(separator: "\n")) + "</pre>") }
+                    fence = nil
+                } else {
+                    fence = []
+                }
+                continue
+            }
+            if fence != nil { fence!.append(raw); continue }
+            if trimmed.isEmpty { push(""); continue }
+            // # Heading
+            if let m = trimmed.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
+                let level = trimmed[m].filter { $0 == "#" }.count
+                push((level <= 2 ? "▍<b>" : "▸ <b>") + inline(String(trimmed[m.upperBound...]).replacingOccurrences(of: "**", with: "")) + "</b>", heading: true)
+                continue
+            }
+            // --- rule
+            if trimmed.range(of: #"^([-*_])\1{2,}$"#, options: .regularExpression) != nil { push("──────────"); continue }
+            // | table | row |
+            if trimmed.hasPrefix("|") {
+                if trimmed.range(of: #"^\|?[\s:|-]+\|?$"#, options: .regularExpression) != nil { continue }
+                let cells = trimmed.split(separator: "|").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                push("▫️ " + cells.map(inline).joined(separator: " · "))
+                continue
+            }
+            // > quote
+            if trimmed.hasPrefix(">") {
+                push("▎<i>" + inline(trimmed.dropFirst().trimmingCharacters(in: .whitespaces)) + "</i>")
+                continue
+            }
+            // - bullet (indented: a sub-point)
+            if let m = trimmed.range(of: #"^[-*+]\s+"#, options: .regularExpression) {
+                let body = String(trimmed[m.upperBound...])
+                let low = body.lowercased()
+                let indent = raw.prefix { $0 == " " || $0 == "\t" }.count
+                var mark = indent >= 2 ? "    ◦ " : "• "
+                if indent < 2 {
+                    if low.contains("chưa sửa") { mark = "🔴 " }
+                    else if low.contains("sửa một phần") { mark = "🟡 " }
+                    else if low.contains("đã sửa") { mark = "✅ " }
+                }
+                push(mark + inline(body))
+                continue
+            }
+            // 1. numbered step
+            if let m = trimmed.range(of: #"^\d{1,3}[.)]\s+"#, options: .regularExpression) {
+                let indent = raw.prefix { $0 == " " || $0 == "\t" }.count
+                push((indent >= 2 ? "    " : "") + "<b>" + html(trimmed[m].trimmingCharacters(in: .whitespaces)) + "</b> " + inline(String(trimmed[m.upperBound...])))
+                continue
+            }
+            var h = inline(raw)
+            // «CHẤM Ý CŨ:», «KẾT LUẬN»: a heading written in capitals.
+            let letters = trimmed.filter(\.isLetter)
+            if !letters.isEmpty, letters == letters.uppercased(), trimmed.count < 60 { h = "<b>\(h)</b>" }
+            push(h)
+        }
+        if let f = fence, !f.isEmpty { push("<pre>" + html(f.joined(separator: "\n")) + "</pre>") }
+        while out.last?.isEmpty == true { out.removeLast() }
+        return out.joined(separator: "\n")
+    }
+
+    /// One line's inline marks: `code` (kept apart, so nothing inside it turns bold), **bold**, *italic*, [text](link).
+    static func inline(_ text: String) -> String {
+        var codes: [String] = []
+        var t = text.replacingOccurrences(of: "\u{1}", with: "")
+        while let r = t.range(of: #"`[^`\n]+`"#, options: .regularExpression) {
+            codes.append(String(t[r].dropFirst().dropLast()))
+            t.replaceSubrange(r, with: "\u{1}\(codes.count - 1)\u{1}")
+        }
+        var h = html(t)
+        h = h.replacingOccurrences(of: #"\*\*([^*\n]+)\*\*"#, with: "<b>$1</b>", options: .regularExpression)
+        h = h.replacingOccurrences(of: #"(?<![\w*])\*([^*\n]+)\*(?![\w*])"#, with: "<i>$1</i>", options: .regularExpression)
+        h = h.replacingOccurrences(of: #"\[([^\]\n]+)\]\((https?://[^)\s]+)\)"#, with: "<a href=\"$2\">$1</a>", options: .regularExpression)
+        for (n, code) in codes.enumerated() {
+            h = h.replacingOccurrences(of: "\u{1}\(n)\u{1}", with: "<code>" + html(code) + "</code>")
+        }
+        return h
+    }
+
+    /// A long text in pages of about `size` characters, cut between paragraphs (else between lines), never inside a code block:
+    /// a block cut in two is closed at the end of the page and opened again on the next.
+    public static func pages(_ text: String, size: Int = 3000) -> [String] {
+        let lines = text.components(separatedBy: "\n")
+        var pages: [String] = []
+        var current: [String] = []
+        var count = 0
+        var inFence = false
+        var lastBreak: Int?   // index in `current` after a blank line: the best place to cut
+        func cut(at index: Int) {
+            var page = Array(current[..<index])
+            var rest = Array(current[index...])
+            // A code block open at the cut: close it here, open it again there.
+            let open = page.filter { $0.trimmingCharacters(in: .whitespaces).hasPrefix("```") }.count % 2 == 1
+            if open { page.append("```"); rest.insert("```", at: 0) }
+            pages.append(page.joined(separator: "\n").trimmingCharacters(in: .newlines))
+            current = rest
+            count = rest.reduce(0) { $0 + $1.count + 1 }
+            lastBreak = nil
+        }
+        for var line in lines {
+            // One line longer than a page: in pieces.
+            while line.count > size {
+                if !current.isEmpty { cut(at: current.count) }
+                pages.append(String(line.prefix(size)))
+                line = String(line.dropFirst(size))
+            }
+            if count + line.count + 1 > size, !current.isEmpty {
+                cut(at: lastBreak.map { $0 > current.count / 3 ? $0 : current.count } ?? current.count)
+            }
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { inFence.toggle() }
+            current.append(line)
+            count += line.count + 1
+            if !inFence, line.trimmingCharacters(in: .whitespaces).isEmpty { lastBreak = current.count }
+        }
+        let last = current.joined(separator: "\n").trimmingCharacters(in: .newlines)
+        if !last.isEmpty || pages.isEmpty { pages.append(last) }
+        return pages.filter { !$0.isEmpty }.isEmpty ? [""] : pages.filter { !$0.isEmpty }
     }
 
     /// A review's verdict in words.
@@ -606,7 +783,7 @@ public enum TelegramMenu {
 
     /// Callback data is at most 64 bytes: a project id that does not fit cannot be a button.
     public static func fitsButton(projectId: String) -> Bool {
-        TelegramAction.project(projectId).data.utf8.count <= 64 && !projectId.contains(":")
+        TelegramAction.draftIn(projectId).data.utf8.count <= 64 && !projectId.contains(":")
     }
 }
 
@@ -707,5 +884,45 @@ public enum ReviewDigest {
             lines.append("\n<i>Duyệt thì vòng \(current.subRound + 2) sửa theo các ý này rồi review lại.</i>")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// A ticket written on the phone, before «✅ Tạo»: the first line is the title, the rest the description.
+public struct TicketDraft: Equatable, Sendable {
+    public var projectId: String
+    public var title: String
+    public var summary: String
+    public var kind: ItemKind
+
+    public init(projectId: String, title: String, summary: String, kind: ItemKind) {
+        self.projectId = projectId; self.title = title; self.summary = summary; self.kind = kind
+    }
+
+    public static let maxTitle = 120
+
+    /// nil for text with nothing in it. A first line too long for a title is cut at a word, and the whole text is the description.
+    public static func parse(_ text: String, projectId: String) -> TicketDraft? {
+        let lines = text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n")
+        guard let first = lines.first?.trimmingCharacters(in: .whitespaces), !first.isEmpty else { return nil }
+        var title = first.trimmingCharacters(in: CharacterSet(charactersIn: "#*-• ").union(.whitespaces))
+        if title.isEmpty { title = first }
+        let rest = lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        var summary = rest
+        if title.count > maxTitle {
+            let cut = title.prefix(maxTitle)
+            title = (cut.lastIndex(of: " ").map { String(cut[..<$0]) } ?? String(cut)) + "…"
+            summary = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if summary.isEmpty { summary = first }
+        return TicketDraft(projectId: projectId, title: title, summary: summary, kind: guessKind(text))
+    }
+
+    /// «lỗi», «bug», «crash», «hỏng» → Sửa lỗi; «tài liệu», «docs», «README» → Tài liệu; else Năng lực. The owner can change it.
+    public static func guessKind(_ text: String) -> ItemKind {
+        let t = text.lowercased().folding(options: [.diacriticInsensitive], locale: Locale(identifier: "vi")).replacingOccurrences(of: "đ", with: "d")
+        let words = Set(t.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+        if !words.isDisjoint(with: ["loi", "bug", "crash", "hong", "fix", "error", "exception"]) { return .fix }
+        if t.contains("tai lieu") || !words.isDisjoint(with: ["doc", "docs", "readme"]) { return .doc }
+        return .capability
     }
 }

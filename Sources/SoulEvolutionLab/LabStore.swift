@@ -1867,14 +1867,22 @@ final class LabStore: ObservableObject {
     /// «Làm tiếp» on a worktree that belongs to a ticket: the next code round of that ticket.
     /// «Code tiếp» from the phone: code round 1 of an approved plan, or carry on after a failed run, with the default
     /// worker model and the owner's note.
-    /// The model that codes a ticket's next round: the one that coded its last round (the owner chose it when he approved the plan
-    /// or the round), else the settings default.
-    func ticketCoder(_ item: ImprovementItem) -> (provider: WorkerProvider, model: String, effort: WorkerEffort) {
-        let jobs = ((try? db.listJobs(projectId: item.projectId, limit: 5000)) ?? []).filter { $0.itemId == item.id && $0.kind == "implement" }
-        if let last = jobs.max(by: { $0.id < $1.id }), let p = WorkerProvider(rawValue: last.provider), !last.model.isEmpty {
-            return (p, last.model, last.effort.flatMap(WorkerEffort.init(rawValue:)) ?? defaultWorkerEffort)
+    /// Where the code picker of a ticket keeps the owner's last choice (`ModelPickerRow(remember:)`).
+    static let ticketCoderKey = "ticket.code"
+
+    /// The model that codes from the phone: what the ticket's code picker on the Mac shows (its last choice), else the settings
+    /// default. Not the model of the ticket's last round: rounds coded with an old default kept the phone on sonnet after the owner
+    /// set opus (09/12/2026).
+    func ticketCoder(_ item: ImprovementItem? = nil) -> (provider: WorkerProvider, model: String, effort: WorkerEffort) {
+        if let c = rememberedChoice(Self.ticketCoderKey), enabledProviders.contains(c.provider) {
+            return (c.provider, c.model, c.effort ?? defaultWorkerEffort)
         }
         return (defaultWorkerProvider, defaultWorkerModel, defaultWorkerEffort)
+    }
+
+    /// «🤖 Đổi model» on the phone: the same choice as the code picker on the Mac.
+    func setTicketCoder(provider: WorkerProvider, model: String, effort: WorkerEffort) {
+        rememberChoice(Self.ticketCoderKey, provider: provider, model: model, effort: effort)
     }
 
     func continueTicketRemotely(_ item: ImprovementItem, coder: (provider: WorkerProvider, model: String, effort: WorkerEffort)? = nil) {

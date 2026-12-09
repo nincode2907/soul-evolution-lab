@@ -130,6 +130,20 @@ final class TelegramBridge: ObservableObject {
             if let cmd = TelegramCommand.parse(text) {
                 audit("Lệnh \(text)")
                 await run(cmd, replyTo: messageId)
+            } else if let r = replyTo, let projectId = askTicketOfMessage[r] {
+                // The answer to «➕ Ticket mới»: the draft, with its kind and «✅ Tạo».
+                audit("Ticket mới cho \(projectId): \(text)")
+                guard let d = TicketDraft.parse(text, projectId: projectId) else { return }
+                await sendDraft(d, replyTo: messageId)
+            } else if let r = replyTo, let n = draftOfMessage[r], var d = drafts[n] {
+                // A reply to a draft writes it again (the kind chosen stays).
+                audit("Viết lại ticket nháp: \(text)")
+                guard let again = TicketDraft.parse(text, projectId: d.projectId) else { return }
+                d.title = again.title
+                d.summary = again.summary
+                drafts[n] = d
+                await show(draftScreen(n), in: r)
+                _ = await send("✏️ Đã viết lại bản nháp ở tin trên.", replyTo: messageId)
             } else if let r = replyTo, let itemId = pointsOfMessage[r], let decision = PointDecision.parse(text) {
                 audit("Quyết ý review #\(itemId): \(text)")
                 let reply = decide(itemId, decision)
@@ -145,6 +159,14 @@ final class TelegramBridge: ObservableObject {
                 buttons.append([("📂 Mở ticket", .ticket(itemId))])
                 let html = "📝 Đã ghi ý của sếp cho #\(itemId)." + (buttons.count > 1 ? " Bấm bước sau để dùng ý này:" : "")
                 if let mid = await send(html, buttons: buttons, replyTo: messageId) { ticketOfMessage[mid] = itemId }
+            } else if replyTo != nil {
+                // A reply to a message the bot no longer knows (it forgets them when My Lab reopens): not a new ticket by mistake.
+                _ = await send("Lab không còn nhớ tin này thuộc ticket nào (My Lab đã mở lại). Mở ticket bằng /t &lt;số&gt; rồi reply tin mới. "
+                               + "Muốn tạo ticket thì gửi tin thường, không reply.", replyTo: messageId)
+            } else if text.trimmingCharacters(in: .whitespacesAndNewlines).count >= 8, let store {
+                // Words not for a ticket already: offer to make them one (the owner picks the project, or says no).
+                pendingTicketText = text
+                await askProject(store, for: text, replyTo: messageId)
             } else {
                 try? await api.sendKeys(chatId: config.ownerId, html: TelegramText.html(TelegramCommand.helpText))
             }
@@ -184,6 +206,21 @@ final class TelegramBridge: ObservableObject {
         case .ticket(let id):
             let s = ticketScreen(store, id: id)
             if let mid = await send(s.html, buttons: s.buttons) { ticketOfMessage[mid] = id }
+        case .more:
+            guard let last = lastPage else {
+                _ = await send("Chưa có văn bản dài nào đang đọc. Bấm 📋 Kế hoạch hoặc 📄 Review đầy đủ trước.", replyTo: replyTo)
+                return
+            }
+            let reply = await sendPage(last.doc, last.id, last.page + 1, replyTo: replyTo)
+            if !reply.isEmpty { _ = await send(TelegramText.html(reply), replyTo: replyTo) }
+        case .newTicket(let text):
+            if text.isEmpty {
+                let s = newTicketScreen(store)
+                _ = await send(s.html, buttons: s.buttons, replyTo: replyTo)
+            } else {
+                pendingTicketText = text
+                await askProject(store, for: text, replyTo: replyTo)
+            }
         case .points(let id, let decision):
             let reply = decide(id, decision)
             _ = await send(TelegramText.html(reply), replyTo: replyTo)
@@ -255,8 +292,30 @@ final class TelegramBridge: ObservableObject {
         guard let store else { return "" }
         switch action {
         case .cancel:
+            if let n = draftOfMessage.removeValue(forKey: messageId) { drafts[n] = nil }
             try? await api.edit(chatId: config.ownerId, messageId: messageId, html: "Đã huỷ.")
             return "Đã huỷ"
+        case .newTicket(let projectId):
+            guard let p = store.projects.first(where: { $0.id == projectId }) else { return "Không có dự án này." }
+            let html = "✍️ <b>Ticket mới · \(TelegramText.html(p.name))</b>\n💬 <b>Reply tin này</b> bằng nội dung: dòng đầu là tiêu đề, các dòng sau là mô tả."
+            if let mid = await send(html, buttons: [[("Huỷ", .cancel)]], replyTo: messageId) { askTicketOfMessage[mid] = projectId }
+            return "Reply tin vừa gửi bằng nội dung ticket"
+        case .draftIn(let projectId):
+            guard let text = pendingTicketText, let d = TicketDraft.parse(text, projectId: projectId) else {
+                return "Tin đã cũ: gửi lại nội dung."
+            }
+            pendingTicketText = nil
+            let n = addDraft(d)
+            draftOfMessage[messageId] = n
+            await show(draftScreen(n), in: messageId)
+            return ""
+        case .draftKind(let n, let kind):
+            guard drafts[n] != nil else { return "Bản nháp đã cũ." }
+            drafts[n]?.kind = kind
+            await show(draftScreen(n), in: messageId)
+            return kind.label
+        case .draftCreate(let n, let plan):
+            return await createDraft(store, n, plan: plan, messageId: messageId)
 
         case .projects:
             await show(projectsScreen(store), in: messageId)
@@ -275,18 +334,15 @@ final class TelegramBridge: ObservableObject {
             _ = await send(logText(store, itemId: id, lines: 30), replyTo: messageId)
             return ""
         case .planText(let id):
-            guard let it = item(id), config.mayShowDetails(of: store.projects.first(where: { $0.id == it.projectId })),
-                  let plan = try? store.db.latestPlan(itemId: id) else { return "Không có kế hoạch, hoặc dự án không cho gửi chi tiết." }
-            _ = await send("📋 <b>Kế hoạch v\(plan.version) · #\(id)</b>\n\n\(TelegramText.readable(plan.cardText))", replyTo: messageId)
-            return ""
+            return await sendPage(.plan, id, 1, replyTo: messageId)
         case .planPrepare(let id):
             return await preparePlan(store, id: id, messageId: messageId)
         case .planRun(let id):
             return await runPlan(store, id: id, messageId: messageId)
         case .packetText(let id):
-            guard let p = preparedPlans[id] else { return "Gói đã cũ, bấm 🧠 Lập kế hoạch lại." }
-            _ = await send("📄 <b>Gói gửi AI · #\(id)</b>\n<pre>\(TelegramText.html(TelegramText.head(p.content, max: 3500)))</pre>", replyTo: messageId)
-            return ""
+            return await sendPage(.packet, id, 1, replyTo: messageId)
+        case .page(let doc, let id, let page):
+            return await sendPage(doc, id, page, replyTo: messageId)
         case .codeContinue(let id):
             guard let it = item(id), it.state == .planApproved || it.state == .failed else { return "Ticket #\(id) không ở bước code tiếp." }
             guard !store.isBusy, !store.isStopped else { return "Lab đang bận hoặc đang DỪNG, thử lại sau." }
@@ -319,10 +375,30 @@ final class TelegramBridge: ObservableObject {
             pointsOfMessage[messageId] = id
             return reply
         case .reviewFull(let id):
-            guard let it = item(id), config.mayShowDetails(of: store.projects.first(where: { $0.id == it.projectId })),
-                  let review = (try? store.db.listReviews(itemId: id))?.last else { return "Chưa có review, hoặc dự án không cho gửi chi tiết." }
-            _ = await send("📄 <b>Review #\(id) · bản đầy đủ</b> · \(TelegramText.html(review.model)) · \(TelegramText.verdict(review.verdict))\n\n\(TelegramText.readable(review.text))", replyTo: messageId)
+            return await sendPage(.review, id, 1, replyTo: messageId)
+        case .coder(let id):
+            let s = coderScreen(store, id: id)
+            if coderMessages.contains(messageId) {
+                await show(s, in: messageId)
+            } else if let mid = await send(s.html, buttons: s.buttons, replyTo: messageId) {
+                coderMessages.insert(mid)
+                ticketOfMessage[mid] = id
+            }
             return ""
+        case .setCoder(let id, let p, let m):
+            guard let provider = WorkerProvider(rawValue: p), store.enabledProviders.contains(provider),
+                  store.models(for: provider).contains(where: { $0.id == m }) else { return "Model này không còn trong danh sách." }
+            store.setTicketCoder(provider: provider, model: m, effort: store.ticketCoder().effort)
+            audit("Đổi model code: \(p) · \(m)")
+            await show(coderScreen(store, id: id), in: messageId)
+            return "Code bằng \(m)"
+        case .setEffort(let id, let e):
+            guard let effort = WorkerEffort(rawValue: e) else { return "" }
+            let c = store.ticketCoder()
+            store.setTicketCoder(provider: c.provider, model: c.model, effort: effort)
+            audit("Đổi effort code: \(e)")
+            await show(coderScreen(store, id: id), in: messageId)
+            return "Effort \(e)"
 
         case .permission(let id, let kind):
             switch kind {
@@ -447,6 +523,7 @@ final class TelegramBridge: ObservableObject {
         if open.isEmpty { html += "\n\nKhông có ticket nào đang mở." }
         var buttons: [[(String, TelegramAction)]] = open.prefix(15).map { [(TelegramMenu.ticketTitle($0), .ticket($0.id))] }
         if open.count > 15 { html += "\n(hiện 15 ticket đầu; /t &lt;số&gt; để mở ticket khác)" }
+        buttons.append([("➕ Ticket mới", .newTicket(id))])
         buttons.append([("⬅️ Dự án", .projects), ("🔄 Làm mới", .project(id))])
         return (html, buttons)
     }
@@ -477,8 +554,179 @@ final class TelegramBridge: ObservableObject {
         let details = config.mayShowDetails(of: store.projects.first { $0.id == it.projectId })
         let points = it.state == .resultReady && details
             ? currentReview(it.id).map { r in RoundLedger(db: store.db).findings(itemId: it.id, reviewId: r.id).count } ?? 0 : 0
-        return TelegramMenu.actions(for: it.id, state: it.state, reviewAccepted: mergeReview(store, it).allowed, resultOffered: card?.verdict == "offer",
-                                    coder: store.ticketCoder(it).model, points: points)
+        var rows = TelegramMenu.actions(for: it.id, state: it.state, reviewAccepted: mergeReview(store, it).allowed, resultOffered: card?.verdict == "offer",
+                                        coder: store.ticketCoder(it).model, points: points)
+        // The code buttons say their model; this one changes it.
+        if [.planReady, .planApproved, .resultReady, .failed].contains(it.state) { rows.append([("🤖 Đổi model", .coder(it.id))]) }
+        return rows
+    }
+
+    // MARK: - New tickets from the phone
+
+    /// «➕ Ticket mới» questions → their project (the reply is the ticket's text).
+    private var askTicketOfMessage: [Int64: String] = [:]
+    /// Text sent without a ticket to go to, waiting for the owner to pick its project.
+    private var pendingTicketText: String?
+    private var drafts: [Int: TicketDraft] = [:]
+    private var draftOfMessage: [Int64: Int] = [:]
+    private var draftCounter = 0
+
+    private func addDraft(_ d: TicketDraft) -> Int {
+        draftCounter += 1
+        drafts[draftCounter] = d
+        return draftCounter
+    }
+
+    /// The projects a ticket can go to: those of the lab whose id fits in a button.
+    private func ticketProjects(_ store: LabStore) -> [Project] {
+        store.projects.filter { TelegramMenu.fitsButton(projectId: $0.id) }
+    }
+
+    private func projectButtons(_ store: LabStore, _ action: (String) -> TelegramAction) -> [[(String, TelegramAction)]] {
+        var rows: [[(String, TelegramAction)]] = []
+        var row: [(String, TelegramAction)] = []
+        for p in ticketProjects(store) {
+            row.append((p.name, action(p.id)))
+            if row.count == 2 { rows.append(row); row = [] }
+        }
+        if !row.isEmpty { rows.append(row) }
+        return rows
+    }
+
+    /// `/tao` alone: which project, then the bot asks for the text.
+    private func newTicketScreen(_ store: LabStore) -> Screen {
+        ("➕ <b>Ticket mới</b> cho dự án nào?", projectButtons(store) { .newTicket($0) } + [[("Huỷ", .cancel)]])
+    }
+
+    /// Text first: the draft goes straight to the one project there is, else the owner picks.
+    private func askProject(_ store: LabStore, for text: String, replyTo: Int64) async {
+        let projects = ticketProjects(store)
+        if projects.count == 1, let d = TicketDraft.parse(text, projectId: projects[0].id) {
+            pendingTicketText = nil
+            await sendDraft(d, replyTo: replyTo)
+            return
+        }
+        guard !projects.isEmpty else {
+            _ = await send("Lab chưa có dự án nào để tạo ticket.", replyTo: replyTo)
+            return
+        }
+        let html = "➕ Tạo ticket từ tin này? Chọn dự án:\n<i>\(TelegramText.html(TelegramText.head(text, max: 120)))</i>"
+        _ = await send(html, buttons: projectButtons(store) { .draftIn($0) } + [[("Không", .cancel)]], replyTo: replyTo)
+    }
+
+    private func sendDraft(_ d: TicketDraft, replyTo: Int64) async {
+        let n = addDraft(d)
+        let s = draftScreen(n)
+        if let mid = await send(s.html, buttons: s.buttons, replyTo: replyTo) { draftOfMessage[mid] = n }
+    }
+
+    private func draftScreen(_ n: Int) -> Screen {
+        guard let d = drafts[n], let store else { return ("Bản nháp đã cũ.", []) }
+        var html = "📝 <b>Ticket mới · \(TelegramText.html(projectName(store, d.projectId)))</b>"
+        html += "\n<b>\(TelegramText.html(d.title))</b>"
+        if d.summary != d.title { html += "\n<i>\(TelegramText.html(TelegramText.head(d.summary, max: 400)))</i>" }
+        html += "\nLoại: <b>\(d.kind.label)</b>"
+        html += "\n\n<i>💬 Reply tin này để viết lại</i>"
+        let kinds = ItemKind.allCases.map { k in ((k == d.kind ? "✓ " : "") + k.label, TelegramAction.draftKind(n, k)) }
+        return (html, [Array(kinds.prefix(3)), Array(kinds.dropFirst(3)),
+                       [("✅ Tạo", .draftCreate(n, plan: false)), ("✅ Tạo & 🧠 Lập kế hoạch", .draftCreate(n, plan: true))],
+                       [("Huỷ", .cancel)]])
+    }
+
+    /// «✅ Tạo»: the same ticket as «Tạo mục» on the Mac, in the draft's project; then its card, or straight to planning.
+    private func createDraft(_ store: LabStore, _ n: Int, plan: Bool, messageId: Int64) async -> String {
+        guard let d = drafts[n] else { return "Bản nháp đã cũ." }
+        guard let project = store.projects.first(where: { $0.id == d.projectId }) else { return "Không thấy dự án." }
+        let head = project.repoPath.isEmpty ? "" : TweakRunner.headCommit(repo: project.repoPath)
+        let item: ImprovementItem
+        do {
+            item = try store.db.createItem(projectId: project.id, title: d.title, summary: d.summary, kind: d.kind,
+                                           baseCommit: head.count == 40 ? head : nil)
+        } catch {
+            return "Không tạo được: \(error.localizedDescription)"
+        }
+        drafts[n] = nil
+        draftOfMessage[messageId] = nil
+        store.allItems = (try? store.db.listItems()) ?? store.allItems
+        audit("Tạo ticket #\(item.id) cho \(project.id) từ điện thoại")
+        try? await api.edit(chatId: config.ownerId, messageId: messageId,
+                            html: "✅ Đã tạo <b>#\(item.id)</b> · \(TelegramText.html(project.name))\n\(TelegramText.html(item.title))")
+        let s = ticketScreen(store, id: item.id)
+        if let mid = await send(s.html, buttons: s.buttons) { ticketOfMessage[mid] = item.id }
+        if plan { return await preparePlan(store, id: item.id, messageId: messageId) }
+        return "Đã tạo #\(item.id)"
+    }
+
+    // MARK: - Choosing the model from the phone
+
+    /// Messages showing the model choice: pressing a model edits them in place.
+    private var coderMessages: Set<Int64> = []
+
+    private func coderScreen(_ store: LabStore, id: Int64) -> Screen {
+        let c = store.ticketCoder()
+        var html = "🤖 <b>Model code · #\(id)</b>\nĐang dùng: <b>\(TelegramText.html(c.provider.displayName)) · \(TelegramText.html(c.model))</b> · \(c.effort.rawValue)"
+        html += "\n<i>Chung với ô chọn model code trên máy: chọn ở đây là đổi cả trên máy.</i>"
+        var buttons: [[(String, TelegramAction)]] = []
+        var row: [(String, TelegramAction)] = []
+        for p in WorkerProvider.allCases where store.enabledProviders.contains(p) {
+            for o in store.models(for: p) {
+                let action = TelegramAction.setCoder(id, provider: p.rawValue, model: o.id)
+                guard action.data.utf8.count <= 64 else { continue }
+                let on = p == c.provider && o.id == c.model
+                row.append(((on ? "✓ " : "") + TelegramText.shortModel(o.id), action))
+                if row.count == 2 { buttons.append(row); row = [] }
+            }
+        }
+        if !row.isEmpty { buttons.append(row) }
+        buttons.append([WorkerEffort.low, .medium, .high, .xhigh].map { e in ((e == c.effort ? "✓ " : "") + e.rawValue, .setEffort(id, e.rawValue)) })
+        if let it = item(id) { buttons += ticketActions(store, it).filter { !$0.contains { if case .coder = $0.1 { return true } else { return false } } } }
+        buttons.append([("📂 Mở ticket", .ticket(id))])
+        return (html, buttons)
+    }
+
+    // MARK: - Long texts, a page at a time
+
+    /// The last page sent of a long text: `/tiep` sends the one after it.
+    private var lastPage: (doc: TelegramDoc, id: Int64, page: Int)?
+
+    /// The title and the whole text of a long text, read again from the lab's records (nil: none, or the project keeps its details home).
+    private func docText(_ doc: TelegramDoc, _ id: Int64) -> (title: String, text: String)? {
+        guard let store, let it = item(id), config.mayShowDetails(of: store.projects.first(where: { $0.id == it.projectId })) else { return nil }
+        switch doc {
+        case .plan:
+            guard let plan = try? store.db.latestPlan(itemId: id) else { return nil }
+            return ("📋 <b>Kế hoạch v\(plan.version) · #\(id)</b>" + (plan.approvedAt != nil ? " · đã duyệt" : ""), plan.cardText)
+        case .review:
+            guard let review = (try? store.db.listReviews(itemId: id))?.last else { return nil }
+            return ("📄 <b>Review #\(id) · vòng \(review.subRound + 1)</b> · \(TelegramText.html(review.model)) · \(TelegramText.verdict(review.verdict))", review.text)
+        case .packet:
+            guard let p = preparedPlans[id] else { return nil }
+            return ("📦 <b>Gói gửi AI · #\(id)</b>", p.content)
+        }
+    }
+
+    /// Page `page` of a long text, as a new message: «trang 2/4», the text, «➡️ Xem tiếp (3/4)». Returns what the button answers.
+    @discardableResult
+    private func sendPage(_ doc: TelegramDoc, _ id: Int64, _ page: Int, replyTo: Int64?) async -> String {
+        guard let d = docText(doc, id) else {
+            return doc == .packet ? "Gói đã cũ, bấm 🧠 Lập kế hoạch lại." : "Không có nội dung, hoặc dự án không cho gửi chi tiết."
+        }
+        let pages = TelegramText.pages(d.text)
+        guard page <= pages.count else {
+            lastPage = nil
+            return "Đã hết: \(pages.count) trang."
+        }
+        var html = d.title + (pages.count > 1 ? " · trang \(page)/\(pages.count)" : "") + "\n\n" + TelegramText.readable(pages[page - 1], max: .max)
+        var buttons: [[(String, TelegramAction)]] = []
+        if page < pages.count {
+            buttons.append([("➡️ Xem tiếp (\(page + 1)/\(pages.count))", .page(doc, id, page + 1))])
+            html += "\n\n<i>Còn \(pages.count - page) trang · /tiep</i>"
+        }
+        lastPage = page < pages.count ? (doc, id, page) : nil
+        // The moves the text leads to («✅ Duyệt & code» after the plan), under its last page.
+        if page == pages.count, let store, let it = item(id) { buttons += ticketActions(store, it) }
+        if let mid = await send(html, buttons: buttons, replyTo: replyTo) { ticketOfMessage[mid] = id }
+        return ""
     }
 
     // MARK: - Points of the review

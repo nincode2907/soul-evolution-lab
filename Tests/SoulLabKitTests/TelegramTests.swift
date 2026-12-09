@@ -153,6 +153,65 @@ struct TelegramTests {
         }
     }
 
+    @Test func longTextsGoInPagesCutBetweenParagraphsNeverInsideCode() {
+        let para = (1...12).map { "Đoạn \($0): " + String(repeating: "chữ ", count: 60) }.joined(separator: "\n\n")
+        let pages = TelegramText.pages(para, size: 1000)
+        #expect(pages.count > 2)
+        #expect(pages.allSatisfy { $0.count <= 1000 })
+        #expect(pages.joined(separator: "\n\n").replacingOccurrences(of: "\n", with: "") == para.replacingOccurrences(of: "\n", with: ""))
+        #expect(pages.allSatisfy { $0.hasPrefix("Đoạn") })            // each page starts with a paragraph, not mid-way
+        // A code block cut in two is closed and opened again.
+        let code = "Mở đầu\n```\n" + (1...80).map { "let x\($0) = \($0)" }.joined(separator: "\n") + "\n```\nHết"
+        let cut = TelegramText.pages(code, size: 600)
+        #expect(cut.count > 1)
+        for page in cut { #expect(page.components(separatedBy: "\n").filter { $0.hasPrefix("```") }.count % 2 == 0) }
+        #expect(TelegramText.readable(cut[1], max: .max).hasPrefix("<pre>"))
+        #expect(TelegramText.pages("ngắn") == ["ngắn"])
+        for a in [TelegramAction.page(.plan, 31, 2), .page(.review, 31, 14), .page(.packet, 9, 1)] { #expect(TelegramAction.parse(a.data) == a) }
+        #expect(TelegramCommand.parse("/tiep") == .more)
+        #expect(TelegramCommand.parse("xem tiếp") == .more)
+    }
+
+    @Test func markdownReadsWellOnAPhone() {
+        let md = """
+        # Kế hoạch
+        Mục tiêu *rõ ràng*, xem [tài liệu](https://example.com/a?b=1&c=2).
+        ## Bước làm
+        1. Sửa `src/a.rs` cho **đúng**
+          - kiểm `x_y_z`
+        | File | Việc |
+        |---|---|
+        | a.rs | sửa |
+        ---
+        > Lưu ý: chạy test
+        ```swift
+        let a = b < c
+        ```
+        """
+        let r = TelegramText.readable(md)
+        #expect(r.hasPrefix("▍<b>Kế hoạch</b>"))
+        #expect(r.contains("Mục tiêu <i>rõ ràng</i>"))
+        #expect(r.contains("<a href=\"https://example.com/a?b=1&amp;c=2\">tài liệu</a>"))
+        #expect(r.contains("\n\n▍<b>Bước làm</b>"))
+        #expect(r.contains("<b>1.</b> Sửa <code>src/a.rs</code> cho <b>đúng</b>"))
+        #expect(r.contains("    ◦ kiểm <code>x_y_z</code>"))
+        #expect(r.contains("▫️ File · Việc\n▫️ a.rs · sửa"))
+        #expect(!r.contains("|---|"))
+        #expect(r.contains("──────────"))
+        #expect(r.contains("▎<i>Lưu ý: chạy test</i>"))
+        #expect(r.contains("<pre>let a = b &lt; c</pre>"))
+        #expect(!r.contains("```"))
+    }
+
+    @Test func theModelCanBeChosenFromThePhone() {
+        for a in [TelegramAction.coder(31), .setCoder(31, provider: "claude", model: "claude-opus-5-5"),
+                  .setCoder(7, provider: "agy", model: "gemini-3:pro"), .setEffort(31, "high")] {
+            #expect(TelegramAction.parse(a.data) == a)
+            #expect(a.data.utf8.count <= 64)
+        }
+        #expect(TelegramAction.parse("mds:31:claude:") == nil)
+    }
+
     @Test func pointDecisionsReadTheWayTheOwnerTypes() {
         #expect(PointDecision.parse("3") == PointDecision(indexes: [3], reject: true))
         #expect(PointDecision.parse("3 5 đã có test riêng") == PointDecision(indexes: [3, 5], reject: true, reason: "đã có test riêng"))
@@ -302,6 +361,50 @@ struct TelegramTests {
         #expect(host.decide(WorkerPermissionTests.canUseTool("rm -rf target")).allow)
         let log = try String(contentsOf: PermissionAudit.logURL(paths), encoding: .utf8)
         #expect(log.contains("sếp chuyển sang toàn quyền"))
+    }
+
+    // MARK: New tickets from the phone
+
+    @Test func newTicketCommandKeepsTheTextWithItsLines() {
+        #expect(TelegramCommand.parse("/tao") == .newTicket(""))
+        #expect(TelegramCommand.parse("/new@MyLabBot") == .newTicket(""))
+        #expect(TelegramCommand.parse("/tao Nút lưu bị mờ\nBấm không ăn") == .newTicket("Nút lưu bị mờ\nBấm không ăn"))
+        #expect(TelegramCommand.parse("/tạo  Thêm xuất CSV ") == .newTicket("Thêm xuất CSV"))
+    }
+
+    @Test func newTicketButtonsRoundTrip() {
+        let actions: [TelegramAction] = [.newTicket("soul-core"), .draftIn("soul-core"), .draftKind(3, .fix), .draftCreate(3, plan: false),
+                                         .draftCreate(12, plan: true)]
+        for a in actions {
+            #expect(a.data.utf8.count <= 64)
+            #expect(TelegramAction.parse(a.data) == a)
+        }
+        #expect(TelegramAction.parse("dk:3:khong-co") == nil)
+        // A project id that fits «ntp:» fits every project button.
+        #expect(TelegramMenu.fitsButton(projectId: String(repeating: "a", count: 60)))
+        #expect(!TelegramMenu.fitsButton(projectId: String(repeating: "a", count: 61)))
+    }
+
+    @Test func draftTakesTitleFromTheFirstLineAndGuessesTheKind() throws {
+        let d = try #require(TicketDraft.parse("  Lỗi: bấm Merge thì app treo\nXảy ra khi đang chạy test.\nLog ở máy.", projectId: "p"))
+        #expect(d.title == "Lỗi: bấm Merge thì app treo")
+        #expect(d.summary == "Xảy ra khi đang chạy test.\nLog ở máy.")
+        #expect(d.kind == .fix)
+
+        let one = try #require(TicketDraft.parse("Thêm nút xuất CSV cho bảng chi phí", projectId: "p"))
+        #expect(one.summary == one.title)
+        #expect(one.kind == .capability)
+        #expect(TicketDraft.parse("Viết tài liệu cài đặt", projectId: "p")?.kind == .doc)
+        #expect(TicketDraft.parse("Cập nhật README", projectId: "p")?.kind == .doc)
+        // A guess only (marks folded, «lời» reads as «lỗi»): the draft shows the kind as buttons to change before «✅ Tạo».
+        #expect(TicketDraft.guessKind("app crash khi mở") == .fix)
+        #expect(TicketDraft.parse("   \n  ", projectId: "p") == nil)
+
+        let long = String(repeating: "chữ ", count: 60)
+        let cut = try #require(TicketDraft.parse(long, projectId: "p"))
+        #expect(cut.title.count <= TicketDraft.maxTitle + 1)
+        #expect(cut.title.hasSuffix("…"))
+        #expect(cut.summary == long.trimmingCharacters(in: .whitespaces))
     }
 }
 
