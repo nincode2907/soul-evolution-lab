@@ -389,6 +389,7 @@ struct ContentView: View {
                         projectCard(project)
                     }
                 }
+                .padding(TweakFlags.pick("t21", 6, 0))
             }
             .editable("sidebar.projects", "Danh sách dự án")
 
@@ -663,6 +664,7 @@ struct ContentView: View {
         let dragging = draggingProjectId == project.id
         let openCount = store.allItems.filter { $0.projectId == project.id && !$0.state.isTerminal }.count
         let pitch = projectRowHeight + 8
+        let phase = TweakFlags.on("t21") ? projectPhase(for: project) : nil
         return HStack(alignment: .top, spacing: 9) {
             ProjectIconView(project: project, size: 30)
             VStack(alignment: .leading, spacing: 3) {
@@ -670,18 +672,23 @@ struct ContentView: View {
                     .font(.system(size: 13, weight: selected ? .bold : .semibold))
                     .foregroundColor(selected ? LiquidPalette.accentBlue : LiquidPalette.textPrimary(scheme))
                     .lineLimit(1)
-                Text("\(openCount) mở · ưu tiên \(project.priority)")
+                Text(phase.map { "\($0.label) · ưu tiên \(project.priority)" } ?? "\(openCount) mở · ưu tiên \(project.priority)")
                     .font(.system(size: 11))
                     .lineLimit(1)
                     .foregroundColor(selected ? LiquidPalette.textSecondary(scheme) : LiquidPalette.textMuted(scheme))
             }
             Spacer()
-            lightDot(store.projectLight(for: project))
+            lightDot(store.projectLight(for: project), phase: phase)
                 .padding(.top, 4)
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 13, highlighted: selected || dragging)
+        .overlay {
+            if let phase {
+                ProjectPhaseBreath(phase: phase, cornerRadius: 13)
+            }
+        }
         .overlay {
             // The project the screens on the right belong to: tinted card and strong border.
             RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -689,6 +696,11 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous)
                     .stroke(LiquidPalette.accentBlue.opacity(selected ? 0.95 : 0), lineWidth: 1.6))
                 .allowsHitTesting(false)
+        }
+        .overlay {
+            if let phase {
+                ProjectPhaseBorder(phase: phase, cornerRadius: 13)
+            }
         }
         .shadow(color: LiquidPalette.accentBlue.opacity(selected ? 0.38 : 0), radius: 9, y: 2)
         .animation(.easeOut(duration: 0.2), value: selected)
@@ -736,16 +748,100 @@ struct ContentView: View {
         )
     }
 
-    private func lightDot(_ light: ProjectLight) -> some View {
-        let color: Color = {
-            switch light {
-            case .waitingOwner: return LiquidPalette.accentCoral
-            case .failed: return LiquidPalette.accentCoral
-            case .running: return LiquidPalette.accentBlue
-            case .idle: return LiquidPalette.accentEmerald
+    /// What the project is doing now, from its tickets: coding first, then measuring/review, then planning; nil when idle.
+    private func projectPhase(for project: Project) -> ProjectPhase? {
+        let states = store.allItems.filter { $0.projectId == project.id }.map(\.state)
+        if states.contains(.working) { return .coding }
+        if states.contains(.measuring) { return .measuring }
+        if states.contains(.planning) { return .planning }
+        return nil
+    }
+
+    @ViewBuilder
+    private func lightDot(_ light: ProjectLight, phase: ProjectPhase? = nil) -> some View {
+        if let phase {
+            PulsingDot(color: phase.color, size: 7, active: true)
+                .id(phase)
+        } else {
+            let color: Color = {
+                switch light {
+                case .waitingOwner: return LiquidPalette.accentCoral
+                case .failed: return LiquidPalette.accentCoral
+                case .running: return LiquidPalette.accentBlue
+                case .idle: return LiquidPalette.accentEmerald
+                }
+            }()
+            PulsingDot(color: color, size: 7, active: light == .running)
+        }
+    }
+}
+
+/// The step a project's tickets are at (t21), which sets the colour of its card in the sidebar.
+enum ProjectPhase: Hashable {
+    case planning, coding, measuring
+
+    var label: String {
+        switch self {
+        case .planning: return "Đang lập KH"
+        case .coding: return "Đang code"
+        case .measuring: return "Đang đo/review"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .planning: return LiquidPalette.accentEmerald
+        case .coding: return LiquidPalette.accentBlue
+        case .measuring: return LiquidPalette.accentAmber
+        }
+    }
+}
+
+/// A bright arc that keeps running round the card's edge. Still when Reduce Motion is on; never takes clicks or drags.
+struct ProjectPhaseBorder: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let phase: ProjectPhase
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        if !reduceMotion {
+            TimelineView(.animation) { context in
+                let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3) / 3
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(
+                        AngularGradient(
+                            stops: [
+                                .init(color: phase.color.opacity(0), location: 0),
+                                .init(color: phase.color, location: 0.3),
+                                .init(color: phase.color.opacity(0), location: 0.5),
+                                .init(color: phase.color.opacity(0), location: 1)
+                            ],
+                            center: .center,
+                            angle: .degrees(turn * 360)
+                        ),
+                        lineWidth: 1.6
+                    )
+                    .allowsHitTesting(false)
             }
-        }()
-        return PulsingDot(color: color, size: 7, active: light == .running)
+        }
+    }
+}
+
+/// The card's background of a working project, breathing between 5% and 12% of the phase colour.
+struct ProjectPhaseBreath: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let phase: ProjectPhase
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        if !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 20)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(phase.color.opacity(0.085 + 0.035 * sin(t * 2 * .pi / 2.8)))
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 
