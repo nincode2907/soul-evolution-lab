@@ -776,28 +776,19 @@ struct GitCommitPanel: View {
                         .progressViewStyle(.linear).tint(LiquidPalette.accentEmerald).frame(width: 110)
                 }
             }
-            if TweakFlags.on("t6") {
-                pushCheckResult
-                Spacer(minLength: 8)
-                Button {
-                    model.checkPush(store: store, repo: project.repoPath)
-                } label: {
-                    HStack(spacing: 6) {
-                        if model.checkingPush { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
-                        Text(model.checkingPush ? "Đang kiểm tra…" : "Kiểm tra push")
-                    }
+            pushCheckResult
+            Spacer(minLength: 8)
+            Button {
+                model.checkPush(store: store, repo: project.repoPath)
+            } label: {
+                HStack(spacing: 6) {
+                    if model.checkingPush { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }
+                    Text(model.checkingPush ? "Đang kiểm tra…" : "Kiểm tra push")
                 }
-                .buttonStyle(LiquidGlassButtonStyle())
-                .disabled(model.checkingPush)
-                .help("Hỏi lại git: các commit đã commit và đã push chưa. Không đổi gì.")
-            } else {
-                Spacer()
-                Button {
-                    model.recheck(store: store, repo: project.repoPath)
-                } label: { Label("Kiểm tra push", systemImage: "arrow.clockwise") }
-                    .buttonStyle(LiquidGlassButtonStyle())
-                    .help("Hỏi lại git: các commit đã commit và đã push chưa. Không đổi gì.")
             }
+            .buttonStyle(LiquidGlassButtonStyle())
+            .disabled(model.checkingPush)
+            .help("Hỏi lại git: các commit đã commit và đã push chưa. Không đổi gì.")
             if (model.ahead ?? 0) > 0 || !model.unpushedTags.isEmpty {
                 let ahead = model.ahead ?? 0
                 Button { confirmPush = true } label: {

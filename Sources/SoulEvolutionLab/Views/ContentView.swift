@@ -59,15 +59,14 @@ struct ContentView: View {
                 }
                 .liquidGlassPanel(cornerRadius: 18, opacity: 0.50)
             }
-            // t14 (owner 09/12/2026): the panels start just under the window's three buttons (measured, plus a small gap),
+            // The panels start just under the window's three buttons (measured, plus a small gap),
             // not 8pt from the edge where the buttons sat on the sidebar.
-            .padding(.top, TweakFlags.on("t14") ? (trafficLightBottom ?? 22) + 6 : 28)
+            .padding(.top, (trafficLightBottom ?? 22) + 6)
             .padding([.horizontal, .bottom], 8)
             // The whole window as one region («Chọn cả cửa sổ» in the edit-mode bar): its frame only, no outline.
             .editableFrame(EditAnchor.wholeWindowId, "Cả cửa sổ")
-            // t14 (owner 09/12/2026, «giảm khoảng trên nữa»): the hidden title bar still keeps ~28pt of safe area on top;
-            // let the panels rise into it.
-            .ignoresSafeArea(.container, edges: TweakFlags.on("t14") ? .top : [])
+            // The hidden title bar still keeps ~28pt of safe area on top; let the panels rise into it.
+            .ignoresSafeArea(.container, edges: .top)
 
             // Edit mode and the basket float at the bottom: the top bar stays usable.
             VStack {
@@ -88,7 +87,7 @@ struct ContentView: View {
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)
         }
-        .sheet(isPresented: Binding(get: { tweaks.topPopup == nil && tweaks.showCenter }, set: { tweaks.showCenter = $0 })) {
+        .sheet(isPresented: Binding(get: { tweaks.centerHost == nil && tweaks.showCenter }, set: { tweaks.showCenter = $0 })) {
             TweakCenterView()
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)
@@ -233,7 +232,7 @@ struct ContentView: View {
                   : "Dừng khẩn cấp: giết ngay mọi lệnh AI và lượt đo đang chạy, rồi KHOÁ lab (tạo ~/.soul-lab/STOP) cho tới khi bấm “Gỡ STOP”. Chỉ muốn dừng vòng đang chạy thì dùng “Tạm dừng vòng”.")
         }
         .padding(.horizontal, 14)
-        .padding(.top, TweakFlags.pick("t14", CGFloat(6), CGFloat(10)))
+        .padding(.top, 6)
         .padding(.bottom, 6)
         .editable("topbar", "Thanh trên cùng")
     }
@@ -410,7 +409,7 @@ struct ContentView: View {
                         .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
                         .lineLimit(1)
                 }
-                if TweakFlags.on("t14"), let start = runClock.since {
+                if let start = runClock.since {
                     // How long the current run has gone on; kept by `RunClock`, so it survives switching screens.
                     TimelineView(.periodic(from: .now, by: 1)) { ctx in
                         Label(AutoScrollLog.elapsed(ctx.date.timeIntervalSince(start)), systemImage: "timer")
@@ -425,16 +424,14 @@ struct ContentView: View {
                 if let t = store.runningTicket {
                     LiquidPill(text: "#\(t.id) · \(store.ticketCost(itemId: t.id).usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber, filled: true)
                         .help("Chi phí của ticket “\(t.title)” (cập nhật liên tục). Mỗi ticket tính riêng.")
-                    if TweakFlags.on("t14") {
-                        // «Xem»: jump to the running ticket in «Lab cải tiến».
-                        Button {
-                            store.openItem(t.id)
-                        } label: {
-                            Label("Xem", systemImage: "eye")
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle())
-                        .help("Mở ticket #\(t.id) đang chạy trong Lab cải tiến.")
+                    // «Xem»: jump to the running ticket in «Lab cải tiến».
+                    Button {
+                        store.openItem(t.id)
+                    } label: {
+                        Label("Xem", systemImage: "eye")
                     }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                    .help("Mở ticket #\(t.id) đang chạy trong Lab cải tiến.")
                 }
                 Button {
                     store.pauseRound()

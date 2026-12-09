@@ -199,7 +199,7 @@ struct ImprovementHubView: View {
             codeEffort = store.defaultWorkerEffort
         }
         .sheet(isPresented: $showCreateSheet) {
-            createItemSheet.preferredColorScheme(store.preferredScheme)
+            createItemSheet.tweakablePopup("create-item", "Cả hộp tạo ticket").preferredColorScheme(store.preferredScheme)
         }
         .sheet(isPresented: $showPlanRoom) {
             if let item = selectedItem {
@@ -211,6 +211,7 @@ struct ImprovementHubView: View {
         .sheet(isPresented: $showReworkSheet) {
             if let item = selectedItem {
                 reworkFeedbackSheet(item: item)
+                    .tweakablePopup("rework", "Cả hộp góp ý sửa")
                     .preferredColorScheme(store.preferredScheme)
             }
         }
@@ -733,55 +734,35 @@ struct ImprovementHubView: View {
                 // scrolls inside the box, otherwise the page's minimum height exceeds the window and AppKit pushes the
                 // whole window content up. A short one keeps its own height. (No GeometryReader here: it loops with
                 // the window's layout and crashes.)
-                // t9: while the analysis is running (.planning) the «SẾP CẦN QUYẾT» box is hidden; the old behaviour stays when the flag is off.
-                if !(TweakFlags.on("t9") && item.state == .planning) {
-                    ViewThatFits(in: .vertical) {
-                        decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
-                        // Smaller boxes on smaller windows.
-                        decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 380)
-                        decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 240)
-                        decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 150)
-                    }
+                ViewThatFits(in: .vertical) {
+                    decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+                    // Smaller boxes on smaller windows.
+                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 380)
+                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 240)
+                    decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 150)
                 }
                 TicketTabBar(selection: tab, badges: tabBadges(item: item, card: card, reviews: reviews, mergeBlockers: mergeBlockers))
-                if TweakFlags.on("t11") {
-                    ScrollViewReader { proxy in
-                        ScrollView(showsIndicators: false) {
-                            VStack(alignment: .leading, spacing: 14) {
-                                switch tab.wrappedValue {
-                                case .overview: overviewTab(item: item, plan: plan)
-                                case .codeReview: codeReviewTab(item: item, plan: plan, card: card, reviews: reviews)
-                                case .diff: diffTab(item: item, card: card)
-                                case .measure: measureTab(item: item, card: card, measurements: measurements)
-                                case .history:
-                                    ItemHistoryView(events: (try? store.db.listItemEvents(itemId: item.id)) ?? [], jobs: store.jobsByItem[item.id] ?? [],
-                                                    measurements: measurements, gateTest: false)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .onChange(of: t11ScrollTick) { _ in
-                            // One beat later so the tab (and a just-opened round) is built before scrolling.
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("t11-findings", anchor: .top) }
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 14) {
+                            switch tab.wrappedValue {
+                            case .overview: overviewTab(item: item, plan: plan)
+                            case .codeReview: codeReviewTab(item: item, plan: plan, card: card, reviews: reviews)
+                            case .diff: diffTab(item: item, card: card)
+                            case .measure: measureTab(item: item, card: card, measurements: measurements)
+                            case .history:
+                                ItemHistoryView(events: (try? store.db.listItemEvents(itemId: item.id)) ?? [], jobs: store.jobsByItem[item.id] ?? [],
+                                                measurements: measurements, gateTest: false)
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                } else {
-                ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 14) {
-                        switch tab.wrappedValue {
-                        case .overview: overviewTab(item: item, plan: plan)
-                        case .codeReview: codeReviewTab(item: item, plan: plan, card: card, reviews: reviews)
-                        case .diff: diffTab(item: item, card: card)
-                        case .measure: measureTab(item: item, card: card, measurements: measurements)
-                        case .history:
-                            ItemHistoryView(events: (try? store.db.listItemEvents(itemId: item.id)) ?? [], jobs: store.jobsByItem[item.id] ?? [],
-                                            measurements: measurements, gateTest: false)
+                    .onChange(of: t11ScrollTick) { _ in
+                        // One beat later so the tab (and a just-opened round) is built before scrolling.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo("t11-findings", anchor: .top) }
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
                 }
             }
         }
@@ -890,30 +871,16 @@ struct ImprovementHubView: View {
                     placeholder: "Không bắt buộc. Vd: làm phần A trước, chưa đụng B; giữ nguyên tên hàm cũ; chạy thêm test C. Worker làm đúng kế hoạch và theo lời sếp (không vượt đường dẫn cấm).",
                     text: ownerNoteBinding(item.id), height: 78
                 )
-                if TweakFlags.on("t2") {
-                    // The button keeps its label on one line; when the row is too narrow it drops under the pickers.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) {
-                            inlineCodeModelPickers
-                            runCodeRound1Button(item: item, plan: plan)
-                            Spacer(minLength: 0)
-                        }
-                        VStack(alignment: .leading, spacing: 8) {
-                            inlineCodeModelPickers
-                            runCodeRound1Button(item: item, plan: plan)
-                        }
-                    }
-                } else {
+                // The button keeps its label on one line; when the row is too narrow it drops under the pickers.
+                ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         inlineCodeModelPickers
-                        Button {
-                            store.executeItemAsync(item: item, plan: plan, provider: codeProvider, model: codeModel, effort: codeEffort)
-                        } label: {
-                            Label(store.ownerNote(item.id).isEmpty ? "Ra lệnh code vòng 1" : "Ra lệnh code vòng 1 kèm lời sếp", systemImage: "play.fill")
-                        }
-                        .buttonStyle(LiquidGlassButtonStyle(prominent: true))
-                        .disabled(store.isBusy || store.isStopped)
-                        Spacer()
+                        runCodeRound1Button(item: item, plan: plan)
+                        Spacer(minLength: 0)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        inlineCodeModelPickers
+                        runCodeRound1Button(item: item, plan: plan)
                     }
                 }
             }
@@ -1120,19 +1087,15 @@ struct ImprovementHubView: View {
                             Text("Review vòng \(sub + 1): \(summary)").font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.textSecondary(scheme))
                         }
                         if r.id == reviews.last?.id {
-                            if TweakFlags.on("t11") {
-                                FindingsPanel(round: store.round, item: item, latestReviewId: r.id, reviews: reviews)
-                                    .id("t11-findings")
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .stroke(LiquidPalette.accentBlue, lineWidth: 2)
-                                            .opacity(t11FindingsFlash ? 1 : 0)
-                                            .animation(.easeInOut(duration: 0.25), value: t11FindingsFlash)
-                                            .allowsHitTesting(false)
-                                    )
-                            } else {
-                                FindingsPanel(round: store.round, item: item, latestReviewId: r.id, reviews: reviews)
-                            }
+                            FindingsPanel(round: store.round, item: item, latestReviewId: r.id, reviews: reviews)
+                                .id("t11-findings")
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(LiquidPalette.accentBlue, lineWidth: 2)
+                                        .opacity(t11FindingsFlash ? 1 : 0)
+                                        .animation(.easeInOut(duration: 0.25), value: t11FindingsFlash)
+                                        .allowsHitTesting(false)
+                                )
                         } else if r.id == tr?.review?.id, let tr {
                             olderFindings(item: item, tr, next: trail.round(sub + 1), reviews: reviews)
                         }
@@ -1562,16 +1525,12 @@ struct ImprovementHubView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(shown) { f in findingDecisionRow(item: item, f, reviews: reviews, all: allFindings) }
                     Button("Chi tiết từng ý (file, lập luận, cách sửa) →") {
-                        if TweakFlags.on("t11") {
-                            ticketTabs[item.id] = .codeReview
-                            // The round holding the newest review may be collapsed: open it so the findings box is built.
-                            if let sub = reviews.last?.subRound { openRounds.insert(sub) }
-                            t11ScrollTick += 1
-                            t11FindingsFlash = true
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { t11FindingsFlash = false }
-                        } else {
-                            ticketTabs[item.id] = .codeReview
-                        }
+                        ticketTabs[item.id] = .codeReview
+                        // The round holding the newest review may be collapsed: open it so the findings box is built.
+                        if let sub = reviews.last?.subRound { openRounds.insert(sub) }
+                        t11ScrollTick += 1
+                        t11FindingsFlash = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { t11FindingsFlash = false }
                     }
                         .buttonStyle(.plain).font(.system(size: 11.5, weight: .semibold)).foregroundColor(LiquidPalette.accentBlue).pointerCursor()
                 }

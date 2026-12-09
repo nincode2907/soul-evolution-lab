@@ -378,7 +378,7 @@ struct ProjectOverviewView: View {
                             }
                         }
                     }
-                    if TweakFlags.on("t5"), let project = store.selectedProject {
+                    if let project = store.selectedProject {
                         Divider().overlay(Color.white.opacity(0.08))
                         GitCommitPanel(project: project)
                             .id(project.id)
@@ -423,13 +423,9 @@ struct ProjectJourneyView: View {
                     .editable("journey.tabs", "Thanh tab hành trình")
 
                     if subTab == 0 {
-                        if TweakFlags.on("t14") {
-                            // Ask the AI to draw the journey (summary, work per day, highlights, proposed plans).
-                            JourneyAIBox(ai: JourneyAIModel.of(project.id))
-                            timeline.editable("journey.timeline", "Dòng thời gian")
-                        } else {
-                            timeline.editable("journey.timeline", "Dòng thời gian")
-                        }
+                        // Ask the AI to draw the journey (summary, work per day, highlights, proposed plans).
+                        JourneyAIBox(ai: JourneyAIModel.of(project.id))
+                        timeline.editable("journey.timeline", "Dòng thời gian")
                     } else { costSection.editable("journey.cost", "Chi phí & lượt AI") }
                 }
                 .padding(.horizontal, 24)
@@ -495,7 +491,7 @@ struct ProjectJourneyView: View {
             HStack(alignment: .firstTextBaseline, spacing: 9) {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 11))
-                    .foregroundColor(TweakFlags.pick("t7", LiquidPalette.accentEmerald, LiquidPalette.textMuted(scheme)))
+                    .foregroundColor(LiquidPalette.accentEmerald)
                     .frame(width: 16)
                 Text(ProjectDates.time.string(from: c.date))
                     .font(.system(size: 11, design: .monospaced))
@@ -505,17 +501,10 @@ struct ProjectJourneyView: View {
                     .foregroundColor(LiquidPalette.textPrimary(scheme))
                     .lineLimit(2)
                 Spacer()
-                if TweakFlags.on("t7") {
-                    (Text("+\(c.insertions)").foregroundColor(LiquidPalette.accentEmerald)
-                        + Text(" −\(c.deletions)").foregroundColor(LiquidPalette.accentBlue))
-                        .font(.system(size: 11, design: .monospaced))
-                        .help("\(c.filesChanged) file · \(c.author)")
-                } else {
-                    Text("+\(c.insertions) −\(c.deletions)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(LiquidPalette.textSecondary(scheme))
-                        .help("\(c.filesChanged) file · \(c.author)")
-                }
+                (Text("+\(c.insertions)").foregroundColor(LiquidPalette.accentEmerald)
+                    + Text(" −\(c.deletions)").foregroundColor(LiquidPalette.accentBlue))
+                    .font(.system(size: 11, design: .monospaced))
+                    .help("\(c.filesChanged) file · \(c.author)")
                 Text(c.hash)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(LiquidPalette.accentBlue)
