@@ -85,6 +85,10 @@ final class TweakCenter: ObservableObject {
     /// Same, after a ticket of the lab itself was merged through the improvement loop (no tweak request to point at).
     @Published var pendingMergeRestart: Int64?
     var hasPendingRestart: Bool { pendingRestart != nil || pendingMergeRestart != nil }
+    /// The reopen helper is waiting for this process to end (one is enough, however often «Mở lại app ngay» is pressed).
+    private var reopenScheduled = false
+    /// Flags the lab's own code still reads (id → «path:line»), scanned from the repo.
+    @Published private(set) var flagsInCode: [String: [String]] = [:]
     var pendingLabel: String {
         if let r = pendingRestart { return "#\(r.id)" }
         return pendingMergeRestart.map { "ticket #\($0)" } ?? ""
@@ -108,6 +112,12 @@ final class TweakCenter: ObservableObject {
     /// pictures and composer belong to it, because a sheet of the main window cannot show while a popup covers it.
     @Published private(set) var popups: [String] = []
     var topPopup: String? { popups.last }
+    /// «Sửa My Lab» is a popup too (regions inside it can be picked), but it is never the host of itself: it opens on the
+    /// top popup under it, or on the main window.
+    static let centerPopupId = "tweak-center"
+    var centerHost: String? { popups.last { $0 != Self.centerPopupId } }
+    /// For popups shown by views that do not pass the store along.
+    var labStore: LabStore? { store }
 
     func popupOpened(_ id: String) {
         popups.removeAll { $0 == id }
@@ -167,6 +177,7 @@ final class TweakCenter: ObservableObject {
             changed = true
         }
         if changed { save() }
+        refreshFlagsInCode()
         installKeyMonitor()
         guard !PreviewGuard.isPreview else { return }
         checkLastRun(ts)
@@ -199,8 +210,9 @@ final class TweakCenter: ObservableObject {
                 Task { @MainActor in TweakCenter.shared.showCenter = true }
                 return nil
             }
+            // Esc leaves edit mode first, wherever it is on (in a popup it would otherwise close the popup).
             if event.keyCode == 53, mods.isEmpty, MainActor.assumeIsolated({ EditModeState.shared.on }),
-               MainActor.assumeIsolated({ TweakCenter.shared.draft == nil && !TweakCenter.shared.showCenter }) {
+               MainActor.assumeIsolated({ TweakCenter.shared.draft == nil }) {
                 Task { @MainActor in EditModeState.shared.toggle() }
                 return nil
             }
@@ -224,6 +236,7 @@ final class TweakCenter: ObservableObject {
         if let p = info["project"], store?.projects.contains(where: { $0.id == p }) == true { store?.selectedProjectId = p }
         if let s = info["screen"] { store?.destination = Self.destination(s) }
         if let raw = info["tweak"], let id = Int(raw) {
+            update(id) { $0.setStep("apply.open", "Mở lại My Lab", .done, "đã mở lại trên bản mới") }
             selectedId = id
             showCenter = true
             store?.bannerSuccess = "My Lab đã mở lại trên bản mới (#\(id))."
@@ -513,7 +526,7 @@ final class TweakCenter: ObservableObject {
         let windowSize = windowSizeText
         // A checklist first when the owner asked for one, before the first round only (a rework goes on from the code), and never for
         // the mechanical flag cleanup.
-        let needsPlan = (req.askChecklist ?? askChecklist) && req.plan == nil && req.feedback.isEmpty && req.cleanupOf == nil
+        let needsPlan = (req.askChecklist ?? askChecklist) && req.plan == nil && req.feedback.isEmpty && req.cleanupTargets.isEmpty
         update(id) {
             $0.state = .working
             $0.startedAt = Date()
@@ -530,6 +543,7 @@ final class TweakCenter: ObservableObject {
             Task { @MainActor in self?.follow(id, path) }
         }
         let setState: @Sendable (TweakState) -> Void = { [weak self] s in Task { @MainActor in self?.update(id) { $0.state = s } } }
+        let cleanupIds = Set(req.cleanupTargets.map { "t\($0)" })
 
         Task.detached {
             var r = req
@@ -621,6 +635,15 @@ final class TweakCenter: ObservableObject {
                         report("test", "Chạy test lõi", .done, "\(t.durationMs / 1000) giây")
                     } else {
                         report("test", "Chạy test lõi", .skipped, "chỉ đổi giao diện: lõi không đổi")
+                    }
+                    if !cleanupIds.isEmpty {
+                        let left = TweakFlags.usages(inRepo: ws.path).filter { cleanupIds.contains($0.key) }
+                        if !left.isEmpty {
+                            let lines = left.keys.sorted().map { "\($0): " + left[$0]!.joined(separator: ", ") }
+                            report("flags", "Tìm cờ còn sót", .failed, "còn \(left.values.map(\.count).reduce(0, +)) chỗ")
+                            return (false, "Dọn cờ", "Còn lệnh gọi cờ phải dọn (giữ phần mới, xoá phần cũ):\n" + lines.joined(separator: "\n"))
+                        }
+                        report("flags", "Tìm cờ còn sót", .done, "không còn lệnh gọi " + cleanupIds.sorted().joined(separator: ", "))
                     }
                     return (true, "", "")
                 }
@@ -990,6 +1013,7 @@ final class TweakCenter: ObservableObject {
             let build = TweakRunner.buildApp(repo: ws.repo, log: buildLog)
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                self.settleFlags(after: req, applied: true)
                 if !note.isEmpty { self.store?.bannerError = "Phiên bản #\(id): \(note)" }
                 if build.exitCode != 0 {
                     self.update(id) {
@@ -1048,6 +1072,7 @@ final class TweakCenter: ObservableObject {
                     $0.state = .rolledBack
                     $0.setStep("rollback", "Hoàn tác và build lại app", ok ? .done : .failed, ok ? "" : "đã hoàn tác, build app hỏng")
                 }
+                self.settleFlags(after: req, applied: false)
                 if ok { self.restartWhenQuiet(self.request(id)) }
             }
         }
@@ -1067,8 +1092,59 @@ final class TweakCenter: ObservableObject {
         let items = req.items.map { TweakItem(anchor: $0.anchor, text: "Giữ hẳn thay đổi #\(id): bỏ cờ \(req.flagId), xoá nhánh mã cũ và mọi lệnh gọi TweakFlags của \(req.flagId).") }
         create(kind: .change, lane: .quick, reason: "Dọn cờ \(req.flagId) sau khi sếp giữ hẳn thay đổi.", items: items, bug: nil) {
             $0.cleanupOf = id
-            $0.extraAllowed = req.changedFiles
+            $0.extraAllowed = self.cleanupFiles([req])
         }
+    }
+
+    /// Applied changes whose flag the code still reads and that no cleanup is already working on.
+    var flagCleanupCandidates: [TweakRequest] {
+        let settled: Set<TweakState> = [.applied, .rejected, .rolledBack, .ticketed]
+        let busy = Set(requests.filter { !settled.contains($0.state) }.flatMap(\.cleanupTargets))
+        return requests.filter { $0.state == .applied && $0.cleanupTargets.isEmpty && flagsInCode[$0.flagId] != nil && !busy.contains($0.id) }
+    }
+
+    /// «Dọn hết cờ»: one quick request keeps every change whose flag is on. The AI removes the flags and the old code, the lab builds,
+    /// tests and looks for a flag left behind, then it waits for the owner's «Áp dụng» like any request. A flag the owner turned off is
+    /// left alone: keeping its new code would undo his choice.
+    func cleanupAllFlags() {
+        let targets = flagCleanupCandidates.filter { TweakFlags.on($0.flagId) }
+        guard !targets.isEmpty else { return }
+        let items = targets.map { TweakItem(anchor: nil, text: "Giữ hẳn #\($0.id) «\($0.title)»: bỏ cờ \($0.flagId), xoá nhánh mã cũ.") }
+        create(kind: .change, lane: .quick, reason: "Dọn \(targets.count) cờ sau khi sếp giữ hẳn các thay đổi.", items: items, bug: nil) {
+            $0.cleanupOfMany = targets.map(\.id)
+            $0.extraAllowed = self.cleanupFiles(targets)
+        }
+    }
+
+    /// The files a cleanup may touch: what the changes edited, and where their flags are read today.
+    private func cleanupFiles(_ targets: [TweakRequest]) -> [String] {
+        let reads = targets.flatMap { flagsInCode[$0.flagId] ?? [] }.compactMap { $0.split(separator: ":").first.map(String.init) }
+        return Array(Set(targets.flatMap(\.changedFiles) + reads)).sorted()
+    }
+
+    /// Scan the lab's code for the flags it still reads; an applied change whose flag is gone is no longer «flagged».
+    func refreshFlagsInCode() {
+        guard let repo = workspace?.repo ?? TweakContext.labRepoPath() else { return }
+        Task.detached { [weak self] in
+            let found = TweakFlags.usages(inRepo: repo)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.flagsInCode = found
+                var stale = false
+                for i in self.requests.indices where self.requests[i].flagged && self.requests[i].state == .applied && found[self.requests[i].flagId] == nil {
+                    self.requests[i].flagged = false
+                    stale = true
+                }
+                if stale { self.save() }
+            }
+        }
+    }
+
+    /// A cleanup was applied (its targets lose their flag) or rolled back (they get it back).
+    private func settleFlags(after req: TweakRequest, applied: Bool) {
+        guard !req.cleanupTargets.isEmpty else { return }
+        for t in req.cleanupTargets where request(t)?.state == .applied { update(t) { $0.flagged = !applied } }
+        refreshFlagsInCode()
     }
 
     // MARK: The checklist before coding
@@ -1327,16 +1403,36 @@ final class TweakCenter: ObservableObject {
             pendingMergeRestart = nil
             return
         }
-        if let id = pendingRestart?.id { update(id) { $0.setStep("apply.open", "Mở lại My Lab", .done, "đang mở lại…") } }
+        let id = pendingRestart?.id
+        if let id { update(id) { $0.setStep("apply.open", "Mở lại My Lab", .running, "đang đóng app…") } }
         var info = ["screen": Self.screenName(store.destination), "project": store.selectedProjectId]
-        if let id = pendingRestart?.id { info["tweak"] = String(id) }
+        if let id { info["tweak"] = String(id) }
         if let data = try? JSONEncoder().encode(info) { try? data.write(to: tweakStore.resumeURL, options: .atomic) }
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \(ProjectOps.shellQuote(bundle))"]
-        guard (try? p.run()) != nil else { return }
+        if !reopenScheduled {
+            let pid = ProcessInfo.processInfo.processIdentifier
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", "while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \(ProjectOps.shellQuote(bundle))"]
+            guard (try? p.run()) != nil else { return }
+            reopenScheduled = true
+        }
+        // AppKit refuses to quit while a window has a sheet («Sửa My Lab» is one): close them first.
+        Self.closeSheets()
         NSApp.terminate(nil)
+        // Still here: something refused the quit. The helper is waiting, so a manual quit reopens the new build.
+        let why = "app chưa đóng được: sếp bấm ⌘Q, app sẽ tự mở lại bản mới"
+        if let id { update(id) { $0.setStep("apply.open", "Mở lại My Lab", .running, why) } }
+        store.bannerError = "My Lab chưa đóng được để mở lại. Sếp bấm ⌘Q, app sẽ tự mở lại bản mới."
+    }
+
+    /// End every sheet, innermost first.
+    private static func closeSheets() {
+        func close(_ window: NSWindow) {
+            guard let sheet = window.attachedSheet else { return }
+            close(sheet)
+            window.endSheet(sheet)
+        }
+        for window in NSApp.windows where window.sheetParent == nil { close(window) }
     }
 
     // MARK: Live log of a running request
@@ -1377,7 +1473,9 @@ final class TweakCenter: ObservableObject {
     func capture(anchorId: String, rank: Int, into dir: URL) -> String? {
         // Regions have the coordinates of their own window: with another sheet over it (one that is not a tweakable
         // popup, or a sheet inside the popup) there is no picture rather than a picture of the wrong place.
-        let window = topPopup == nil ? RegionCapture.mainWindow : RegionCapture.mainWindow?.attachedSheet
+        // A popup can open over another (the «Sửa My Lab» over a room): the innermost sheet is the one in front.
+        var window = RegionCapture.mainWindow
+        if topPopup != nil { while let sheet = window?.attachedSheet { window = sheet } }
         guard let window, window.attachedSheet == nil,
               let rect = frame(anchorId, rank: rank), let png = RegionCapture.png(rect: rect, in: window) else { return nil }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -1460,6 +1558,14 @@ final class TweakCenter: ObservableObject {
                 pick(anchor, instance: ordered(id).first?.0)
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
+            // Regions of «Sửa My Lab» are photographed with it open, from its own window.
+            let inCenter = ids.contains { $0.hasPrefix("tweak.") || $0.hasPrefix(EditAnchor.wholePopupId(Self.centerPopupId)) }
+            if inCenter {
+                showCenter = true
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+            var window = RegionCapture.mainWindow
+            if inCenter { while let sheet = window?.attachedSheet { window = sheet } }
             let dir = URL(fileURLWithPath: out, isDirectory: true)
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             for key in ids where key == "@windows" {
@@ -1475,8 +1581,8 @@ final class TweakCenter: ObservableObject {
                 let rank = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
                 // The owner's picture was taken where he had scrolled to; this copy opens at the top of the page.
                 // The whole window is never scrolled to: it is taller than any page view and would make the window grow.
-                if parts[0] != EditAnchor.wholeWindowId { await bringIntoView(parts[0], rank: rank) }
-                if let rect = frame(parts[0], rank: rank), let png = RegionCapture.png(rect: rect) {
+                if parts[0] != EditAnchor.wholeWindowId, !inCenter { await bringIntoView(parts[0], rank: rank) }
+                if let rect = frame(parts[0], rank: rank), let png = RegionCapture.png(rect: rect, in: window) {
                     try? png.write(to: dir.appendingPathComponent(TweakRunner.captureFileName(key)))
                 }
             }

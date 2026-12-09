@@ -16,7 +16,10 @@ struct RegisterProjectSheet: View {
     @State private var verifyCmd = ""
     @State private var detectedRules: [String] = []
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup("register-project", "Cả hộp thêm project") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         ZStack {
             LiquidCanvasBackground()
             VStack(alignment: .leading, spacing: 14) {

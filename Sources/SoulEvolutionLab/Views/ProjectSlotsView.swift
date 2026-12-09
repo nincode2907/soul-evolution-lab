@@ -175,7 +175,10 @@ struct SlotEditorSheet: View {
     @State var slots: [ProjectSlot]
     @State private var problems: [String] = []
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup("slot-editor", "Cả hộp sửa ô riêng") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Ô riêng của \(project.name)").font(.system(size: 16, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
             ScrollView {

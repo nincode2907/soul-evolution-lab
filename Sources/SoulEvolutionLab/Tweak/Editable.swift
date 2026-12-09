@@ -26,7 +26,6 @@ extension View {
 struct TweakablePopupModifier: ViewModifier {
     let popup: String
     let anchor: EditAnchor
-    @EnvironmentObject private var store: LabStore
     @ObservedObject private var center = TweakCenter.shared
     @ObservedObject private var mode = EditModeState.shared
 
@@ -44,14 +43,19 @@ struct TweakablePopupModifier: ViewModifier {
             .onAppear { center.popupOpened(popup) }
             .onDisappear { center.popupClosed(popup) }
             .sheet(item: Binding(get: { center.topPopup == popup ? center.draft : nil }, set: { center.draft = $0 })) { d in
-                TweakComposerSheet(draft: d)
-                    .environmentObject(store)
-                    .preferredColorScheme(store.preferredScheme)
+                if let store = center.labStore {
+                    TweakComposerSheet(draft: d)
+                        .environmentObject(store)
+                        .preferredColorScheme(store.preferredScheme)
+                }
             }
-            .sheet(isPresented: Binding(get: { center.topPopup == popup && center.showCenter }, set: { center.showCenter = $0 })) {
-                TweakCenterView()
-                    .environmentObject(store)
-                    .preferredColorScheme(store.preferredScheme)
+            .sheet(isPresented: Binding(get: { popup != TweakCenter.centerPopupId && center.centerHost == popup && center.showCenter },
+                                        set: { center.showCenter = $0 })) {
+                if let store = center.labStore {
+                    TweakCenterView()
+                        .environmentObject(store)
+                        .preferredColorScheme(store.preferredScheme)
+                }
             }
     }
 }
@@ -146,8 +150,9 @@ struct EditModeBar: View {
                 let whole = popup == nil ? "Chọn cả cửa sổ" : "Chọn cả popup"
                 HStack(spacing: 10) {
                     Image(systemName: "cursorarrow.rays")
-                    Text("Chế độ sửa: bấm vào vùng muốn đổi, hoặc «\(whole)». Thoát: ⌥E hoặc Esc.")
+                    Text(popup == nil ? "Chế độ sửa: bấm vào vùng muốn đổi, hoặc «\(whole)». Thoát: ⌥E hoặc Esc." : "Chế độ sửa: bấm vùng muốn đổi. Thoát: Esc.")
                         .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Button {
                         center.pickWholeWindow()
                     } label: {
@@ -155,6 +160,11 @@ struct EditModeBar: View {
                     }
                     .buttonStyle(LiquidGlassButtonStyle())
                     .help(popup == nil ? "Chọn cả cửa sổ đang mở (thanh bên và màn đang xem) làm một vùng." : "Chọn cả popup đang mở làm một vùng.")
+                    if popup == TweakCenter.centerPopupId {
+                        Button("Ra cửa sổ chính") { center.showCenter = false }
+                            .buttonStyle(LiquidGlassButtonStyle())
+                            .help("Đóng «Sửa My Lab», giữ chế độ sửa để chọn vùng ở cửa sổ chính.")
+                    }
                     Button("Thoát") { mode.toggle() }
                         .buttonStyle(LiquidGlassButtonStyle())
                 }

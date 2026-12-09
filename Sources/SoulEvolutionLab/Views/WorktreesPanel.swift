@@ -158,7 +158,10 @@ struct WorktreeDeleteSheet: View {
     @State private var discardChanges = false
     @State private var deleteBranch = false
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup("worktree-delete", "Cả hộp xoá worktree") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Xoá worktree \(state.branch)?").font(.system(size: 19, weight: .bold)).foregroundColor(LiquidPalette.textPrimary(scheme))
             Text(state.advice).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))

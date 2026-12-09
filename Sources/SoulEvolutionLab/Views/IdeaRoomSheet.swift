@@ -910,6 +910,7 @@ struct IdeaFinalizeStage: View {
                     HStack { Spacer(); Button("Đóng") { preview = nil }.keyboardShortcut(.cancelAction) }
                 }
                 .padding(18).frame(width: 720, height: 560)
+                .tweakablePopup("idea-preview", "Cả hộp xem bản thảo")
             }
         }
     }

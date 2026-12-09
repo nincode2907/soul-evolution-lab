@@ -41,7 +41,7 @@ struct OperateView: View {
         }
         .onAppear(perform: load)
         .onChange(of: store.selectedProjectId) { _ in load() }
-        .sheet(item: $pending) { run in confirmSheet(run) }
+        .sheet(item: $pending) { run in confirmSheet(run).tweakablePopup("operate-confirm", "Cả hộp xác nhận chạy") }
     }
 
     private func load() {

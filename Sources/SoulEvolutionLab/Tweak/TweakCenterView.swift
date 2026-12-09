@@ -10,7 +10,10 @@ struct TweakCenterView: View {
     @State private var newRule = ""
     @State private var doneOpen = false
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup(TweakCenter.centerPopupId, "Cả «Sửa My Lab»") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "wand.and.rays").font(.system(size: 17)).foregroundColor(LiquidPalette.accentBlue)
@@ -22,17 +25,17 @@ struct TweakCenterView: View {
                 .pickerStyle(.segmented).labelsHidden().frame(width: 260)
                 Spacer()
                 Button {
-                    center.showCenter = false
                     if !EditModeState.shared.on { EditModeState.shared.toggle() }
                 } label: { Label("Chọn vùng để sửa", systemImage: "cursorarrow.rays") }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .help("Bật chế độ sửa ngay trong khung này. Muốn chọn ở cửa sổ chính: bấm «Ra cửa sổ chính» trên thanh chế độ sửa.")
                 Button("Đóng") { center.showCenter = false }.buttonStyle(LiquidGlassButtonStyle()).keyboardShortcut(.cancelAction)
             }
             .padding(16)
             Divider()
             if tab == 0 {
                 HStack(spacing: 0) {
-                    requestList.frame(width: 270)
+                    requestList.frame(width: 270).editable("tweak.list", "Danh sách yêu cầu")
                     Divider()
                     if let id = center.selectedId, let req = center.request(id) {
                         TweakDetailView(req: req).id(id)
@@ -46,7 +49,7 @@ struct TweakCenterView: View {
                     }
                 }
             } else {
-                rulesView
+                rulesView.editable("tweak.rules", "Luật của sếp")
             }
         }
         .frame(width: 1080, height: 720)
@@ -84,6 +87,8 @@ struct TweakCenterView: View {
                     }
                     .buttonStyle(.plain)
                     .pointerCursor()
+                    let flagged = center.flagCleanupCandidates
+                    if !flagged.isEmpty { flagCleanupRow(flagged) }
                     if doneOpen || selectedIsDone {
                         ForEach(done) { r in requestRow(r, compact: true) }
                     }
@@ -94,6 +99,34 @@ struct TweakCenterView: View {
         .onChange(of: center.selectedId) { id in
             if let id, center.request(id)?.state.isFinished == true { doneOpen = true }
         }
+    }
+
+    /// «5 thay đổi còn cờ · Dọn hết cờ»: one request keeps them all; the flags the owner turned off stay.
+    private func flagCleanupRow(_ flagged: [TweakRequest]) -> some View {
+        let on = flagged.filter { TweakFlags.on($0.flagId) }
+        let off = flagged.filter { !TweakFlags.on($0.flagId) }
+        let list: ([TweakRequest]) -> String = { $0.map { "#\($0.id)" }.joined(separator: ", ") }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Image(systemName: "flag.fill").font(.system(size: 9)).foregroundColor(LiquidPalette.accentBlue)
+                Text("\(flagged.count) còn cờ").font(.system(size: 11)).lineLimit(1)
+                    .foregroundColor(LiquidPalette.textSecondary(scheme))
+                Spacer(minLength: 4)
+                if !on.isEmpty {
+                    Button { center.cleanupAllFlags() } label: {
+                        Label("Dọn hết cờ", systemImage: "checkmark.seal").font(.system(size: 11, weight: .medium)).lineLimit(1).fixedSize()
+                    }
+                        .buttonStyle(LiquidGlassButtonStyle())
+                        .controlSize(.small)
+                        .help("Giữ hẳn \(list(on)): AI bỏ cờ và mã cũ, lab build, chạy test và tìm cờ còn sót; xong thì chờ sếp duyệt rồi mới áp dụng.")
+                }
+            }
+            if !off.isEmpty {
+                Text("Cờ đang tắt (\(list(off))) không dọn: bật lại, hoặc «Quay lại bản trước» nếu bỏ hẳn.")
+                    .font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+            }
+        }
+        .padding(.horizontal, 6).padding(.vertical, 4)
     }
 
     /// «3 áp dụng · 1 bỏ»
@@ -209,11 +242,11 @@ struct TweakDetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                header
-                if !req.steps.isEmpty { steps }
+                header.editable("tweak.header", "Đầu yêu cầu")
+                if !req.steps.isEmpty { steps.editable("tweak.steps", "Các bước chạy") }
                 // Once applied, what is left to do (settle with a commit, switch the flag, go back) comes first, not after the pictures.
                 // The same for a checklist waiting to be approved: it is the one thing to do.
-                if req.state == .applied || req.state == .awaitingPlan { actions }
+                if req.state == .applied || req.state == .awaitingPlan { actions.editable("tweak.actions", "Nút quyết định") }
                 if let plan = req.plan, plan.approved { approvedChecklist(plan) }
                 if req.state.isActive {
                     AutoScrollLog(text: center.logText(req.id), placeholder: "(Đang chờ AI bắt đầu…)", height: 170,
@@ -232,14 +265,14 @@ struct TweakDetailView: View {
                     }
                 }
                 if req.lane == .config, !req.configPayload.isEmpty { configPreview }
-                if !req.changedFiles.isEmpty { files }
+                if !req.changedFiles.isEmpty { files.editable("tweak.files", "File đã đổi") }
                 if let files = diffFiles, !files.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("DIFF").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                         PatchDiffView(files: files, selection: $diffFile, minHeight: 300, listWidth: 220)
                     }
                 }
-                if req.state != .applied, req.state != .awaitingPlan { actions }
+                if req.state != .applied, req.state != .awaitingPlan { actions.editable("tweak.actions", "Nút quyết định") }
             }
             .padding(18)
         }

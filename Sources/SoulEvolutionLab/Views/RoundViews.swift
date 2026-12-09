@@ -102,15 +102,15 @@ struct GatePanel: View {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(cornerRadius: 12)
-        .sheet(item: $waiveCheck) { c in waiveSheet(c).preferredColorScheme(store.preferredScheme) }
+        .sheet(item: $waiveCheck) { c in waiveSheet(c).tweakablePopup("waive-check", "Cả hộp miễn cửa kiểm").preferredColorScheme(store.preferredScheme) }
         .sheet(isPresented: $showPaste) { pasteSheet(title: "Dán kết quả \(store.selectedProject.map { RoundConfig.testLabel(project: $0, command: store.engine.roundConfig(for: $0).testCommand) } ?? "test")", text: $pasteText, action: "Ghi kết quả test") {
             if let p = store.selectedProject { round.pasteTestOutput(project: p, item: item, text: pasteText) }
             pasteText = ""
-        }.preferredColorScheme(store.preferredScheme) }
+        }.tweakablePopup("paste-test", "Cả hộp dán kết quả test").preferredColorScheme(store.preferredScheme) }
         .sheet(isPresented: $showClaim) { pasteSheet(title: "Lời khai của agent về kết quả của nó", text: $claimText, action: "Ghi lời khai (không phải số đo)") {
             if let p = store.selectedProject { round.agentClaim(project: p, item: item, text: claimText, by: "agent") }
             claimText = ""
-        }.preferredColorScheme(store.preferredScheme) }
+        }.tweakablePopup("paste-claim", "Cả hộp lời khai agent").preferredColorScheme(store.preferredScheme) }
     }
 
     private func checkRow(_ c: GateCheck) -> some View {
@@ -317,7 +317,10 @@ struct MeasurementConfirmSheet: View {
     @State private var sumModel = "claude-sonnet-5-5"
     @State private var sumEffort: WorkerEffort = .medium
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup("measurement-confirm", "Cả hộp xác nhận đo") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         let plan = pending.plan
         let canStart: Bool = {
             if case .unknown = pending.ownerActivity ?? .idle(sinceSeconds: nil) { return plan.allowUnknownOwnerActivity }
@@ -443,7 +446,7 @@ struct FindingsPanel: View {
                 }
                 ForEach(all) { f in findingRow(f) }
             }
-            .sheet(item: $rejecting) { f in rejectSheet(f).preferredColorScheme(store.preferredScheme) }
+            .sheet(item: $rejecting) { f in rejectSheet(f).tweakablePopup("reject-finding", "Cả hộp bác ý review").preferredColorScheme(store.preferredScheme) }
         }
     }
 
@@ -543,7 +546,10 @@ struct ExportSheet: View {
         ]
     }
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup("export", "Cả hộp xuất gói") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         ZStack {
             LiquidCanvasBackground()
             VStack(alignment: .leading, spacing: 12) {
@@ -591,7 +597,10 @@ struct BatchSheet: View {
     @State private var approved: Set<Int64> = []
     @State private var primed = false
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup("batch", "Cả hộp chạy loạt") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         ZStack {
             LiquidCanvasBackground()
             VStack(alignment: .leading, spacing: 12) {
@@ -717,6 +726,7 @@ struct LevelGatesView: View {
                 .padding(22)
             }
             .frame(width: 600, height: 380)
+            .tweakablePopup("paste-gate", "Cả hộp dán kết quả cửa kiểm")
             .preferredColorScheme(store.preferredScheme)
         }
     }

@@ -43,7 +43,10 @@ struct UsageScanSheet: View {
         }
     }
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup("usage-scan", "Cả hộp review sử dụng") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         ZStack {
             LiquidCanvasBackground()
             VStack(alignment: .leading, spacing: 14) {

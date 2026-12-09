@@ -49,7 +49,7 @@ struct SoulJourneyView: View {
         .padding(.horizontal, 14)
         .padding(.bottom, 24)
         .sheet(isPresented: $showDecisionDraft) {
-            decisionDraftSheet
+            decisionDraftSheet.tweakablePopup("decision-draft", "Cả hộp nháp quyết định")
         }
     }
 

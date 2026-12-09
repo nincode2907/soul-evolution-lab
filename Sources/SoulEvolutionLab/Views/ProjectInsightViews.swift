@@ -970,7 +970,10 @@ struct DocReaderSheet: View {
         return all.count > 120_000 ? String(all.prefix(120_000)) + "\n\n… (đã cắt, file dài)" : all
     }
 
-    var body: some View {
+    var body: some View { sheetBody.tweakablePopup("doc-reader", "Cả hộp đọc tài liệu") }
+
+
+    @ViewBuilder private var sheetBody: some View {
         ZStack {
             LiquidCanvasBackground()
             VStack(alignment: .leading, spacing: 10) {
