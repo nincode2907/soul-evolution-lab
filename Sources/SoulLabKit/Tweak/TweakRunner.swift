@@ -373,6 +373,75 @@ public enum TweakRunner {
         return (true, "")
     }
 
+    /// The branch holds commits of its own after `base`.
+    public static func hasCommits(_ ws: TweakWorkspace, base: String, branch: String) -> Bool {
+        guard !base.isEmpty, !branch.isEmpty else { return false }
+        return (Int(trimmed(git(["rev-list", "--count", "\(base)..\(branch)"], cwd: ws.repo))) ?? 0) > 0
+    }
+
+    /// A second name for a branch (the old code of «Làm lại trên mã mới», kept while the request's own branch starts again).
+    public static func keepBranch(_ ws: TweakWorkspace, branch: String, as name: String) -> Bool {
+        git(["branch", "-f", name, branch], cwd: ws.repo).exitCode == 0
+    }
+
+    public enum CarryResult: Equatable, Sendable {
+        /// The old change went onto the new code by itself.
+        case clean
+        /// It went on with clashes in these files (conflict markers in them).
+        case conflicts([String])
+        /// It could not be put on at all (the workspace is back as it was).
+        case failed(String)
+    }
+
+    /// Puts the change `base..branch` onto the code the workspace is on now (`git apply --3way`): what was edited in other lines
+    /// merges by itself, the same lines edited on both sides come out as conflict markers.
+    public static func carry(_ ws: TweakWorkspace, from base: String, branch: String) -> CarryResult {
+        let d = git(["diff", "--binary", base, branch], cwd: ws.repo)
+        guard d.exitCode == 0 else { return .failed(trimmed(d).isEmpty ? d.stderr : trimmed(d)) }
+        guard !d.stdout.isEmpty else { return .failed("thay đổi cũ trống") }
+        let patch = FileManager.default.temporaryDirectory.appendingPathComponent("my-lab-carry-\(UUID().uuidString).patch")
+        defer { try? FileManager.default.removeItem(at: patch) }
+        do { try d.stdout.write(to: patch, atomically: true, encoding: .utf8) } catch { return .failed(error.localizedDescription) }
+        let r = git(["apply", "--3way", patch.path], cwd: ws.path)
+        if r.exitCode == 0 { return .clean }
+        let unmerged = trimmed(git(["diff", "--name-only", "--diff-filter=U"], cwd: ws.path)).split(separator: "\n").map(String.init)
+        if !unmerged.isEmpty { return .conflicts(unmerged) }
+        discard(ws)
+        return .failed(String(r.stderr.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)))
+    }
+
+    /// A read-only checkout of a request's branch for its review, apart from the workspace (which moves on to the next request).
+    public static func reviewCheckout(_ ws: TweakWorkspace, branch: String, id: Int) -> String? {
+        let dir = ((ws.path as NSString).deletingLastPathComponent as NSString).appendingPathComponent("tweak-review-\(id)")
+        removeCheckout(ws, dir)
+        return git(["worktree", "add", "--detach", dir, branch], cwd: ws.repo).exitCode == 0 ? dir : nil
+    }
+
+    public static func removeCheckout(_ ws: TweakWorkspace, _ dir: String) {
+        git(["worktree", "remove", "--force", dir], cwd: ws.repo)
+        try? FileManager.default.removeItem(atPath: dir)
+        git(["worktree", "prune"], cwd: ws.repo)
+    }
+
+    /// The change of a checkout since `base` (what the reviewer reads).
+    public static func diff(at dir: String, base: String) -> String {
+        git(["diff", "--stat", "-p", base, "HEAD"], cwd: dir).stdout
+    }
+
+    /// Throws away what is not committed in the workspace (a carry that could not be finished).
+    public static func discard(_ ws: TweakWorkspace) {
+        git(["reset", "-q", "--hard"], cwd: ws.path)
+        git(["clean", "-fdq"], cwd: ws.path)
+    }
+
+    /// Files that still hold conflict markers.
+    public static func conflictMarkers(_ ws: TweakWorkspace, files: [String]) -> [String] {
+        files.filter { f in
+            let text = (try? String(contentsOfFile: (ws.path as NSString).appendingPathComponent(f), encoding: .utf8)) ?? ""
+            return text.components(separatedBy: "\n").contains { $0.hasPrefix("<<<<<<< ") || $0.hasPrefix(">>>>>>> ") }
+        }
+    }
+
     /// Detaches the workspace and deletes the branch of a dropped or applied request.
     /// Another request may be working in the workspace: it is only moved off the branch when it sits on it.
     public static func dropBranch(_ ws: TweakWorkspace, branch: String) {
@@ -392,6 +461,15 @@ public enum TweakRunner {
     }
 
     /// `scripts/build-app.sh`: the release app in `dist/My Lab.app`.
+    /// «máy đang thiếu RAM (swap 22.7 GB)» when the machine swaps hard: a Swift build then crawls (#26 took over half an hour).
+    public static func memoryNote(minSwapGB: Double = 4) -> String? {
+        var usage = xsw_usage()
+        var size = MemoryLayout<xsw_usage>.size
+        guard sysctlbyname("vm.swapusage", &usage, &size, nil, 0) == 0 else { return nil }
+        let used = Double(usage.xsu_used) / 1_073_741_824
+        return used >= minSwapGB ? String(format: "máy đang thiếu RAM (swap %.1f GB): build sẽ chậm, đóng bớt app nặng (Docker, Chrome…)", used) : nil
+    }
+
     public static func buildApp(repo: String, log: URL) -> CommandOutput {
         (try? ProcessRunner.run(executable: "/bin/sh", arguments: ["scripts/build-app.sh"], cwd: repo, timeoutSeconds: 1800, liveLogURL: log))
             ?? CommandOutput(exitCode: 127, stdout: "", stderr: "Không chạy được build-app.sh", durationMs: 0)

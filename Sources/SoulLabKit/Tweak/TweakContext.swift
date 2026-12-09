@@ -15,8 +15,16 @@ public enum TweakContext {
         "scripts/",
     ]
 
+    /// Views of «Sửa My Lab» itself, inside the protected folder: a quick change may touch them (the owner asks to resize the
+    /// window, #27), but he confirms it apart. A broken screen here is the one he fixes things with; its flag and «Quay lại» stay.
+    public static let guardedPaths = [
+        "Sources/SoulEvolutionLab/Tweak/TweakCenterView.swift",
+    ]
+
+    public static func isGuarded(_ path: String) -> Bool { guardedPaths.contains(path) }
+
     public static func isProtected(_ path: String) -> Bool {
-        protectedPaths.contains { $0.hasSuffix("/") ? path.hasPrefix($0) : path == $0 }
+        !isGuarded(path) && protectedPaths.contains { $0.hasSuffix("/") ? path.hasPrefix($0) : path == $0 }
     }
 
     /// The lab's own repo: where this file was compiled from, when it is still there.
@@ -209,6 +217,7 @@ public enum TweakContext {
         if let p = files.first(where: isProtected) {
             return (.full, "Vùng nằm trong phần được bảo vệ (\((p as NSString).lastPathComponent)): đi ticket đầy đủ.")
         }
+        let guarded = files.contains(where: isGuarded)
         let text = items.map(\.text).joined(separator: " ").lowercased()
         let heavy = ["logic", "dữ liệu", "database", " db", "luồng", "pipeline", "migrate", "tự động chạy", "quy trình", "thuật toán",
                      "thêm màn", "màn mới", "trang mới", "kiến trúc"]
@@ -224,6 +233,9 @@ public enum TweakContext {
         if files.count > 3 {
             return (.full, "Chạm \(files.count) file khác nhau: rộng hơn một lần sửa nhanh.")
         }
+        if guarded {
+            return (.quick, "Khung «Sửa My Lab»: sửa nhanh được, sếp xác nhận riêng trước khi áp dụng.")
+        }
         return (.quick, "\(anchors.count) vùng trong \(files.count) file: sửa nhanh, lab build và chụp trước/sau.")
     }
 
@@ -233,13 +245,14 @@ public enum TweakContext {
         return Array(Set(request.items.compactMap { $0.anchor?.repoRelativePath } + request.extraAllowed)).sorted()
     }
 
-    public static func scope(changed: [String], request: TweakRequest) -> (outOfScope: [String], protected: [String]) {
+    public static func scope(changed: [String], request: TweakRequest) -> (outOfScope: [String], protected: [String], guarded: [String]) {
         let allowed = allowedFiles(request)
         let protected = changed.filter(isProtected)
+        let guarded = changed.filter(isGuarded)
         let out = changed.filter { path in
-            !isProtected(path) && !allowed.contains { $0.hasSuffix("/") ? path.hasPrefix($0) : path == $0 }
+            !isProtected(path) && !isGuarded(path) && !allowed.contains { $0.hasSuffix("/") ? path.hasPrefix($0) : path == $0 }
         }
-        return (out, protected)
+        return (out, protected, guarded)
     }
 
     // MARK: Briefs
@@ -315,7 +328,9 @@ public enum TweakContext {
         }
         if !request.feedback.isEmpty {
             s += "## Sếp xem bản trước và dặn chỉnh lại\n" + request.feedback.map { "- \($0)" }.joined(separator: "\n") + "\n"
-            s += "Bản trước đã có trong thư mục này (mã hiện tại): sửa tiếp từ đó.\n\n"
+            s += request.freshStart == true
+                ? "Bản trước đã bị bỏ: thư mục này là mã mới nhất, CHƯA có bản trước. Làm lại từ đầu theo yêu cầu và các lời dặn trên.\n\n"
+                : "Bản trước đã có trong thư mục này (mã hiện tại): sửa tiếp từ đó.\n\n"
         }
         let allowed = allowedFiles(request)
         if request.kind == .change {
@@ -326,7 +341,8 @@ public enum TweakContext {
 
             """
         }
-        s += "Không đụng (phần chạy ticket, dữ liệu, cơ chế sửa này): " + protectedPaths.joined(separator: ", ") + "\n\n"
+        s += "Không đụng (phần chạy ticket, dữ liệu, cơ chế sửa này): " + protectedPaths.joined(separator: ", ") + "\n"
+        s += "Riêng giao diện khung «Sửa My Lab» (" + guardedPaths.joined(separator: ", ") + ") sửa được khi sếp yêu cầu: chỉ đổi giao diện, sếp duyệt riêng.\n\n"
         let targets = request.cleanupTargets
         if !targets.isEmpty {
             let ids = targets.map { "`t\($0)`" }.joined(separator: ", ")
@@ -488,6 +504,101 @@ public enum TweakContext {
         Nếu ý sếp buộc phải sửa trong nhánh của cờ `tK` thì vẫn làm, nhưng ghi rõ ở câu trả lời: «Lồng trong cờ tK: nên dùng Tinh chỉnh #K».
 
         """
+    }
+
+    /// «Làm lại trên mã mới» when the old change clashed with the new code: only the clashes, nothing else.
+    public static func carryBrief(_ request: TweakRequest, files: [String]) -> String {
+        """
+        # My Lab — #\(request.id): mang thay đổi cũ sang mã mới
+
+        Thay đổi #\(request.id) đã làm xong trên mã cũ. Mã của repo lab đổi từ đó, nên lab đặt lại thay đổi này lên mã mới:
+        phần lớn tự khớp, còn vướng ở các file sau (có dấu `<<<<<<<`, `=======`, `>>>>>>>`):
+        \(files.map { "- `\($0)`" }.joined(separator: "\n"))
+
+        Việc của em: gỡ từng chỗ vướng sao cho mã mới vẫn chạy đúng VÀ giữ đúng ý thay đổi cũ. Xoá hết các dấu vướng.
+        Không làm gì khác, không sửa file khác, không chạy lệnh build, không commit.
+
+        Ý của thay đổi (sếp yêu cầu): \(request.items.map(\.text).joined(separator: " / "))
+        \(request.summary.isEmpty ? "" : "AI làm lần trước đã báo: " + String(request.summary.prefix(800)))
+        \(request.feedback.isEmpty ? "" : "Sếp đã dặn chỉnh: " + request.feedback.joined(separator: " / "))
+
+        Cuối cùng viết 1–3 dòng tiếng Việt: đã gỡ chỗ vướng nào, giữ ý cũ thế nào.
+        """
+    }
+
+    /// The independent review of a quick change: the ticket review's rules, on a small diff, with the owner's words and the pictures.
+    public static func reviewBrief(_ request: TweakRequest, diff: String, summary: String, pictures: [(before: String?, after: String?)]) -> String {
+        let flagRule: String
+        if let parent = request.refines {
+            flagRule = "Đây là tinh chỉnh của #\(parent): mã mới phải nằm sau chính cờ `\(request.flagId)`, không có cờ mới."
+        } else if request.kind == .change {
+            flagRule = "Mã mới nên nằm sau cờ `\(request.flagId)` (`TweakFlags.on/pick`), nhánh cũ giữ nguyên để tắt cờ là về như trước."
+        } else {
+            flagRule = "Sửa lỗi: không bắt buộc có cờ. Lỗi ở `Sources/SoulLabKit` thì phải có test tái hiện."
+        }
+        var s = """
+        # Review sửa nhanh #\(request.id) của My Lab
+
+        Bạn là người review độc lập, không phải người viết thay đổi này. Thư mục hiện tại là bản tách của repo My Lab (SwiftUI, macOS) đã có
+        thay đổi: đọc file liên quan để kiểm, đừng chỉ dựa vào diff. Không sửa file, không chạy lệnh ghi; lệnh chỉ đọc (cat, sed -n, rg,
+        git diff, git show) thì được. Phiên tự động: đừng hỏi lại, đọc xong thì kết luận. Lab đã build và chạy test: đều qua.
+
+        ## Sếp yêu cầu
+        \(request.items.map { item in "- " + (item.anchor.map { "Vùng “\($0.title)” (`\($0.repoRelativePath)`): " } ?? "") + item.text }.joined(separator: "\n"))
+
+        """
+        if !request.feedback.isEmpty { s += "## Sếp đã dặn chỉnh qua các vòng\n" + request.feedback.map { "- \($0)" }.joined(separator: "\n") + "\n\n" }
+        let shots = pictures.enumerated().compactMap { n, p -> String? in
+            guard p.before != nil || p.after != nil else { return nil }
+            return "- Vùng \(n + 1): " + [p.before.map { "trước `\($0)`" }, p.after.map { "sau `\($0)`" }].compactMap { $0 }.joined(separator: ", ")
+        }
+        if !shots.isEmpty { s += "## Ảnh vùng (mở để xem)\n" + shots.joined(separator: "\n") + "\n\n" }
+        if !summary.isEmpty { s += "## Người code báo\n" + String(summary.prefix(1500)) + "\n\n" }
+        if let prev = request.review, !prev.findings.isEmpty {
+            s += """
+            ## Review vòng trước đã nêu
+            \(prev.findings.map { "- [\($0.severity.rawValue)] \($0.headline)" }.joined(separator: "\n"))
+            Vòng này sửa theo lời dặn của sếp ở trên. Kiểm lại các ý đó và lỗi do chính lần sửa này gây ra; đừng nêu ý mới về phần không đổi.
+
+            """
+        }
+        let cut = diff.count > 40_000
+        s += """
+        ## Thay đổi\(cut ? " (đã cắt; đọc phần còn lại bằng git diff trong thư mục)" : "")
+        ```diff
+        \(cut ? String(diff.prefix(40_000)) : diff)
+        ```
+
+        ## Kiểm theo thứ tự
+        1. Có làm đúng ý sếp không (chữ của sếp và ảnh trước/sau); phần nào chưa làm hoặc làm khác ý.
+        2. Lỗi logic, ca biên, hồi quy do chính các dòng thay đổi gây ra, kể cả ở chỗ khác đang dùng mã đó.
+        3. \(flagRule)
+        4. Sửa ngoài vùng sếp chọn mà không cần thiết.
+        5. Có nặng hơn mức yêu cầu cần không: tự viết lại thứ đã có sẵn, lớp phòng thủ cho ca gần như không xảy ra. Nêu ở mức nhẹ, đề nghị bỏ bớt.
+
+        Phạm vi là thay đổi này, không phải cả màn xung quanh: lỗi đã có từ trước, hay mong muốn làm thêm, thì ghi PHẠM VI: ngoài.
+
+        Mức độ (đừng xếp mọi ý là «vừa»):
+        - nặng: hỏng màn hay luồng chính, mất dữ liệu, sai hẳn ý sếp.
+        - vừa: sai ở một ca sếp gặp thường xuyên.
+        - nhẹ: ca hiếm, thẩm mỹ nhỏ, câu chữ, dọn mã.
+        - Ý nặng hoặc vừa phải có dòng KỊCH BẢN: sếp làm gì thì thấy sai gì. Không viết được kịch bản thì ý đó là nhẹ.
+        - Thay đổi nhỏ thì ý ít: không có gì đáng nêu thì không nêu. Việc chỉ sếp làm được (thử bằng tay, chọn kiểu) ghi trong mục `\(RoundHistory.ownerHeading):` trước dòng phán quyết, không tính vào phán quyết.
+
+        Trả lời tiếng Việt cho sếp đọc (tên màn, tên nút người dùng thấy). Mỗi phát hiện là một mục đánh số, đúng khung:
+        1. [nặng|vừa|nhẹ] Ý CHÍNH: <một câu dưới 25 chữ: lỗi gì và nên làm gì>
+           PHẠM VI: trong | ngoài
+           NÊN: sửa | có thể bỏ qua
+           KỊCH BẢN: <chỉ với ý nặng hoặc vừa>
+           Chi tiết: <`đường/dẫn/file:dòng`, lập luận, cách sửa đề nghị>
+
+        Phán quyết: revise chỉ khi còn ít nhất một ý TRONG phạm vi ở mức nặng hoặc vừa, có KỊCH BẢN; reject khi đi sai hẳn ý sếp; còn lại accept.
+        Dòng cuối cùng phải đúng một trong ba dạng:
+        PHÁN QUYẾT: accept
+        PHÁN QUYẾT: revise
+        PHÁN QUYẾT: reject
+        """
+        return s
     }
 
     /// Second try after the lab's build or tests failed on the model's change.

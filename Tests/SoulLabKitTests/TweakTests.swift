@@ -536,6 +536,23 @@ struct TweakTests {
         let porcelain = "worktree \(repo)\nHEAD abc\nbranch refs/heads/main\n\nworktree \(ws.path)\nHEAD def\nbranch refs/heads/tweak/t9\n"
         #expect(GitInspector.parseWorktrees(porcelain, mainRepoPath: repo).map(\.path) == [repo])
     }
+    /// #27 (09/12/2026): «cửa sổ Sửa My Lab lớn hơn» was coded, then refused as protected. Its view is guarded instead: the owner confirms.
+    @Test func theTweakCentersOwnViewAsksTheOwnerInsteadOfBlocking() {
+        let view = "Sources/SoulEvolutionLab/Tweak/TweakCenterView.swift"
+        #expect(!TweakContext.isProtected(view))
+        #expect(TweakContext.isGuarded(view))
+        #expect(TweakContext.isProtected("Sources/SoulEvolutionLab/Tweak/TweakCenter.swift"))
+        let a = Self.anchor("popup.tweak-center", file: "SoulEvolutionLab/Tweak/TweakCenterView.swift")
+        let lane = TweakContext.suggestLane(kind: .change, items: [TweakItem(anchor: a, text: "lớn hơn")])
+        #expect(lane.lane == .quick)
+        #expect(lane.reason.contains("sếp xác nhận riêng"))
+        var req = TweakRequest(id: 27, kind: .change, lane: .quick, laneReason: "", items: [TweakItem(anchor: a, text: "lớn hơn")], projectId: "p")
+        let scope = TweakContext.scope(changed: [view], request: req)
+        #expect(scope.protected.isEmpty && scope.outOfScope.isEmpty && scope.guarded == [view])
+        req.guardedFiles = scope.guarded
+        #expect(req.needsScopeConfirmation && !req.blockedByProtected)
+    }
+
     // MARK: Tinh chỉnh
 
     /// A repo whose `CardView` reads flag t3 in its body, and `OtherView` reads nothing.
@@ -634,6 +651,114 @@ struct TweakTests {
         let lone = TweakRequest(id: 8, kind: .change, lane: .quick, laneReason: "",
                                 items: [TweakItem(anchor: Self.anchor("home.x"), text: "x")], projectId: "p")
         #expect(!TweakContext.quickBrief(lone, .init(repoPath: repo.path, rules: [], history: [])).contains("còn cờ trong các file này"))
+    }
+
+    // MARK: «Làm lại trên mã mới» and the quick review
+
+    @Test func carryPutsTheOldChangeOnNewCode() throws {
+        let root = Self.tempDir()
+        let repo = root.appendingPathComponent("repo").path
+        try FileManager.default.createDirectory(atPath: repo, withIntermediateDirectories: true)
+        Self.git(["init", "-q", "-b", "main"], repo)
+        try "1\n2\n3\n4\n5\n6\n7\n".write(toFile: repo + "/A.swift", atomically: true, encoding: .utf8)
+        Self.git(["add", "-A"], repo)
+        Self.git(["commit", "-q", "-m", "init"], repo)
+        let paths = LabPaths(rootDir: root.appendingPathComponent("lab"))
+        try paths.ensureDirectories()
+        let ws = TweakWorkspace(repo: repo, paths: paths)
+
+        // #9 changes line 1; the repo then changes line 7 (other lines): it goes on by itself.
+        var req = TweakRequest(id: 9, kind: .change, lane: .quick, laneReason: "", items: [], projectId: "p")
+        let (branch, base) = try TweakRunner.prepare(ws, request: req)
+        try "one\n2\n3\n4\n5\n6\n7\n".write(toFile: ws.path + "/A.swift", atomically: true, encoding: .utf8)
+        #expect(TweakRunner.commitAll(ws, message: "#9"))
+        #expect(TweakRunner.hasCommits(ws, base: base, branch: branch))
+        try "1\n2\n3\n4\n5\n6\nseven\n".write(toFile: repo + "/A.swift", atomically: true, encoding: .utf8)
+        Self.git(["commit", "-qam", "main moves"], repo)
+        #expect(TweakRunner.keepBranch(ws, branch: branch, as: branch + "-cu"))
+        TweakRunner.dropBranch(ws, branch: branch)
+        req.branch = ""
+        req.baseCommit = ""
+        _ = try TweakRunner.prepare(ws, request: req)
+        #expect(TweakRunner.carry(ws, from: base, branch: branch + "-cu") == .clean)
+        #expect(try String(contentsOfFile: ws.path + "/A.swift", encoding: .utf8) == "one\n2\n3\n4\n5\n6\nseven\n")
+        #expect(TweakRunner.commitAll(ws, message: "#9 carried"))
+        TweakRunner.dropBranch(ws, branch: branch + "-cu")
+
+        // The review reads a checkout of its own: the branch's code and its diff, gone afterwards.
+        let carriedBase = TweakRunner.headCommit(repo: repo)
+        let dir = try #require(TweakRunner.reviewCheckout(ws, branch: branch, id: 9))
+        #expect(try String(contentsOfFile: dir + "/A.swift", encoding: .utf8) == "one\n2\n3\n4\n5\n6\nseven\n")
+        #expect(TweakRunner.diff(at: dir, base: carriedBase).contains("+one"))
+        TweakRunner.removeCheckout(ws, dir)
+        #expect(!FileManager.default.fileExists(atPath: dir))
+
+        // #10 changes line 4; the repo changes the same line: a clash, marked for the model; discarding puts the workspace back.
+        var req10 = TweakRequest(id: 10, kind: .change, lane: .quick, laneReason: "", items: [], projectId: "p")
+        let (b10, base10) = try TweakRunner.prepare(ws, request: req10)
+        try "1\n2\n3\nfour\n5\n6\nseven\n".write(toFile: ws.path + "/A.swift", atomically: true, encoding: .utf8)
+        #expect(TweakRunner.commitAll(ws, message: "#10"))
+        try "1\n2\n3\nFOUR\n5\n6\nseven\n".write(toFile: repo + "/A.swift", atomically: true, encoding: .utf8)
+        Self.git(["commit", "-qam", "main same line"], repo)
+        #expect(TweakRunner.keepBranch(ws, branch: b10, as: b10 + "-cu"))
+        TweakRunner.dropBranch(ws, branch: b10)
+        req10.branch = ""
+        req10.baseCommit = ""
+        _ = try TweakRunner.prepare(ws, request: req10)
+        #expect(TweakRunner.carry(ws, from: base10, branch: b10 + "-cu") == .conflicts(["A.swift"]))
+        #expect(TweakRunner.conflictMarkers(ws, files: ["A.swift"]) == ["A.swift"])
+        TweakRunner.discard(ws)
+        #expect(TweakRunner.conflictMarkers(ws, files: ["A.swift"]).isEmpty)
+        #expect(try String(contentsOfFile: ws.path + "/A.swift", encoding: .utf8) == "1\n2\n3\nFOUR\n5\n6\nseven\n")
+
+        // Nothing to put on (the old branch is gone): failed, and the caller codes from scratch.
+        if case .failed = TweakRunner.carry(ws, from: base10, branch: "tweak/khong-co") {} else { Issue.record("expected .failed") }
+        #expect(!TweakRunner.hasCommits(ws, base: base10, branch: "tweak/khong-co"))
+    }
+
+    @Test func reviewBriefCarriesTheOwnersWordsRulesAndLastRound() {
+        var req = TweakRequest(id: 12, kind: .change, lane: .quick, laneReason: "",
+                               items: [TweakItem(anchor: Self.anchor("home.header"), text: "Nút lưu nhỏ lại")], projectId: "p")
+        req.feedback = ["giữ màu cũ"]
+        var finding = ReviewFinding(reviewId: 0, index: 1, severity: .medium, location: "A.swift:3", text: "Nút vẫn to")
+        finding.gist = "Nút vẫn to ở màn hẹp"
+        req.review = TweakReview(provider: "codex", model: "gpt", verdict: "revise", findings: [finding], round: 0)
+        let brief = TweakContext.reviewBrief(req, diff: "+ TweakFlags.on(\"t12\")", summary: "Đã thu nhỏ", pictures: [(before: "/x/b.png", after: "/x/a.png")])
+        #expect(brief.contains("Nút lưu nhỏ lại"))
+        #expect(brief.contains("giữ màu cũ"))
+        #expect(brief.contains("`t12`"))
+        #expect(brief.contains("Nút vẫn to ở màn hẹp"))
+        #expect(brief.contains("trước `/x/b.png`, sau `/x/a.png`"))
+        #expect(brief.contains("KỊCH BẢN"))
+        #expect(brief.hasSuffix("PHÁN QUYẾT: reject"))
+
+        var refine = req
+        refine.refines = 5
+        #expect(TweakContext.reviewBrief(refine, diff: "", summary: "", pictures: []).contains("tinh chỉnh của #5"))
+    }
+
+    @Test func quickReviewDefaultsToHeavyAndMediumInScopePoints() {
+        var a = ReviewFinding(reviewId: 0, index: 1, severity: .major, location: "", text: "a")
+        var b = ReviewFinding(reviewId: 0, index: 2, severity: .medium, location: "", text: "b")
+        b.outOfScope = true
+        var c = ReviewFinding(reviewId: 0, index: 3, severity: .medium, location: "", text: "c")
+        c.skippable = true
+        let d = ReviewFinding(reviewId: 0, index: 4, severity: .minor, location: "", text: "d")
+        a.gist = "a"
+        let review = TweakReview(findings: [a, b, c, d])
+        #expect(review.pointsToFix.map(\.index) == [1])
+    }
+
+    @Test func briefAfterAFreshRetryDoesNotClaimTheOldCodeIsThere() {
+        var req = TweakRequest(id: 13, kind: .change, lane: .quick, laneReason: "", items: [TweakItem(anchor: nil, text: "x")], projectId: "p")
+        req.feedback = ["nhỏ hơn"]
+        let inputs = TweakContext.Inputs(repoPath: "/nonexistent", rules: [], history: [])
+        #expect(TweakContext.quickBrief(req, inputs).contains("sửa tiếp từ đó"))
+        req.freshStart = true
+        let fresh = TweakContext.quickBrief(req, inputs)
+        #expect(!fresh.contains("sửa tiếp từ đó"))
+        #expect(fresh.contains("CHƯA có bản trước"))
+        #expect(TweakContext.carryBrief(req, files: ["A.swift"]).contains("`A.swift`"))
     }
 }
 

@@ -168,6 +168,11 @@ final class TweakCenter: ObservableObject {
         let ts = TweakStore(paths: store.paths)
         TweakFlags.use(fileURL: ts.flagsURL)
         requests = ts.loadRequests()
+        // Waiting requests scoped by an older rule: a file that became «guarded» (#27, TweakCenterView) asks the owner instead of blocking.
+        for i in requests.indices where requests[i].state == .ready && requests[i].protectedFiles.contains(where: TweakContext.isGuarded) {
+            requests[i].guardedFiles = requests[i].protectedFiles.filter(TweakContext.isGuarded)
+            requests[i].protectedFiles = requests[i].protectedFiles.filter(TweakContext.isProtected)
+        }
         rules = ts.loadRules()
         trail = ts.loadTrail()
         if let repo = TweakContext.labRepoPath() { workspace = TweakWorkspace(repo: repo, paths: store.paths) }
@@ -520,8 +525,11 @@ final class TweakCenter: ObservableObject {
 
     private func update(_ id: Int, _ change: (inout TweakRequest) -> Void) {
         guard let i = index(id) else { return }
+        let was = requests[i].state
         change(&requests[i])
         save()
+        // An apply ended (applied, refused, rolled back): the requests held behind it may start.
+        if was == .applying, requests[i].state != .applying { pump() }
     }
 
     /// One writer, in order: two saves racing on a concurrent queue could leave the older state on disk.
@@ -540,7 +548,10 @@ final class TweakCenter: ObservableObject {
 
     /// One request works at a time (they share the warm workspace); the next queued one starts when it ends.
     private func pump() {
-        guard running == nil, let next = requests.first(where: { $0.state == .queued }) else { return }
+        // Not while a change is being applied: its release build and a workspace build side by side ran the machine out of memory
+        // and the apply build crawled for half an hour (#26 next to #28, 09/12/2026). The queue goes on when the apply ends.
+        guard running == nil, !buildingAll, !requests.contains(where: { $0.state == .applying }),
+              let next = requests.first(where: { $0.state == .queued }) else { return }
         running = next.id
         switch next.lane {
         case .config: runConfig(next.id)
@@ -596,6 +607,7 @@ final class TweakCenter: ObservableObject {
         // A checklist first when the owner asked for one, before the first round only (a rework goes on from the code), and never for
         // the mechanical flag cleanup.
         let needsPlan = (req.askChecklist ?? askChecklist) && req.plan == nil && req.feedback.isEmpty && req.cleanupTargets.isEmpty
+            && req.carryBranch == nil
         update(id) {
             $0.state = .working
             $0.startedAt = Date()
@@ -634,6 +646,41 @@ final class TweakCenter: ObservableObject {
                     try? FileManager.default.removeItem(at: dest)
                     briefRequest.items[i].beforeImage = (try? FileManager.default.copyItem(atPath: img, toPath: dest.path)) != nil ? dest.path : nil
                 }
+                // «Làm lại trên mã mới»: the old code goes onto the new code first; the model only for what clashes.
+                var carried = false
+                if let old = r.carryBranch, let oldBase = r.carryBase {
+                    report("carry", "Mang thay đổi cũ sang mã mới", .running, "")
+                    switch TweakRunner.carry(ws, from: oldBase, branch: old) {
+                    case .clean:
+                        carried = TweakRunner.commitAll(ws, message: "Sửa My Lab #\(id): \(r.title) (mang sang mã mới)")
+                        report("carry", "Mang thay đổi cũ sang mã mới", carried ? .done : .failed,
+                               carried ? "tự khớp, không cần AI" : "không commit được: AI làm lại từ đầu")
+                    case .conflicts(let files):
+                        report("carry", "Mang thay đổi cũ sang mã mới", .running, "vướng ở \(files.count) file: AI gỡ chỗ vướng (\(model))")
+                        let brief = TweakContext.carryBrief(r, files: files)
+                        try? brief.write(to: folder.appendingPathComponent("brief-carry.md"), atomically: true, encoding: .utf8)
+                        let fixed = try WorkerAdapter.run(paths: paths, db: db, project: project, itemId: 0, role: .implement, provider: provider,
+                                                          model: model, effort: effort, brief: brief, cwd: ws.path, onLogPathReady: follow)
+                        let left = TweakRunner.conflictMarkers(ws, files: files)
+                        if fixed.ok, left.isEmpty, TweakRunner.commitAll(ws, message: "Sửa My Lab #\(id): \(r.title) (mang sang mã mới)") {
+                            carried = true
+                            report("carry", "Mang thay đổi cũ sang mã mới", .done, "AI gỡ vướng ở " + files.joined(separator: ", "))
+                        } else {
+                            TweakRunner.discard(ws)
+                            report("carry", "Mang thay đổi cũ sang mã mới", .failed,
+                                   (left.isEmpty ? "AI không gỡ xong" : "còn dấu vướng ở " + left.joined(separator: ", ")) + ": AI làm lại từ đầu")
+                        }
+                    case .failed(let why):
+                        report("carry", "Mang thay đổi cũ sang mã mới", .failed, "không đặt được (\(why.prefix(120))): AI làm lại từ đầu")
+                    }
+                    TweakRunner.dropBranch(ws, branch: old)
+                    r.carryBranch = nil
+                    r.carryBase = nil
+                    if !carried { r.freshStart = true }
+                    let fresh = r.freshStart
+                    await MainActor.run { [weak self] in self?.update(id) { $0.carryBranch = nil; $0.carryBase = nil; $0.freshStart = fresh } }
+                    briefRequest.freshStart = r.freshStart
+                }
                 if needsPlan {
                     setState(.planning)
                     report("plan", "AI lập checklist (\(model))", .running, "")
@@ -652,29 +699,34 @@ final class TweakCenter: ObservableObject {
                     }
                     return
                 }
-                let brief = TweakContext.quickBrief(briefRequest, inputs)
-                try? brief.write(to: folder.appendingPathComponent("brief-\(r.feedback.count).md"), atomically: true, encoding: .utf8)
-                report("code", "AI sửa (\(model))", .running, "")
-                let result = try WorkerAdapter.run(paths: paths, db: db, project: project, itemId: 0, role: .implement, provider: provider,
-                                                   model: model, effort: effort, brief: brief, cwd: ws.path, onLogPathReady: follow)
-                guard result.ok else { throw TweakRunner.Failure.step("AI không chạy xong: \(String(result.text.suffix(400)))") }
-                let summary = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let committed = TweakRunner.commitAll(ws, message: "Sửa My Lab #\(id): \(r.title)")
-                report("code", "AI sửa (\(model))", .done, "\(result.durationMs / 1000) giây")
+                var summary = r.summary
+                var committed = carried
+                if !carried {
+                    let brief = TweakContext.quickBrief(briefRequest, inputs)
+                    try? brief.write(to: folder.appendingPathComponent("brief-\(r.feedback.count).md"), atomically: true, encoding: .utf8)
+                    report("code", "AI sửa (\(model))", .running, "")
+                    let result = try WorkerAdapter.run(paths: paths, db: db, project: project, itemId: 0, role: .implement, provider: provider,
+                                                       model: model, effort: effort, brief: brief, cwd: ws.path, onLogPathReady: follow)
+                    guard result.ok else { throw TweakRunner.Failure.step("AI không chạy xong: \(String(result.text.suffix(400)))") }
+                    summary = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    committed = TweakRunner.commitAll(ws, message: "Sửa My Lab #\(id): \(r.title)")
+                    report("code", "AI sửa (\(model))", .done, "\(result.durationMs / 1000) giây")
+                }
+                let finalSummary = summary
                 var changed = TweakRunner.changedFiles(ws, base: base)
                 if !committed && changed.isEmpty {
                     // Nothing changed: for a bug that is an answer (not a lab bug); for a change it is a failure.
                     let kind = r.kind
                     await MainActor.run { [weak self] in
                         self?.update(id) {
-                            $0.summary = summary
+                            $0.summary = finalSummary
                             $0.changedFiles = []
                             if kind == .bug {
                                 $0.state = .ready
                                 $0.finishedAt = Date()
                             } else {
                                 $0.state = .failed
-                                $0.error = "AI không sửa file nào." + (summary.isEmpty ? "" : "\n" + String(summary.prefix(800)))
+                                $0.error = "AI không sửa file nào." + (finalSummary.isEmpty ? "" : "\n" + String(finalSummary.prefix(800)))
                             }
                         }
                         self?.finish(id)
@@ -780,10 +832,12 @@ final class TweakCenter: ObservableObject {
                         $0.changedFiles = finalChanged
                         $0.outOfScopeFiles = scope.outOfScope
                         $0.protectedFiles = scope.protected
+                        $0.guardedFiles = scope.guarded.isEmpty ? nil : scope.guarded
                         $0.flagged = flagged
                         $0.reproTests = finalTests
                         $0.reproProved = finalProved
-                        $0.summary = summary
+                        $0.summary = finalSummary
+                        $0.freshStart = nil
                         $0.state = .ready
                         $0.finishedAt = Date()
                         if let s = $0.startedAt { $0.durationSeconds = Int(Date().timeIntervalSince(s)) }
@@ -910,11 +964,24 @@ final class TweakCenter: ObservableObject {
 
     /// «Thử lại» starts over from the repo's current commit (the old branch may predate a fix the owner just committed).
     /// `keepPlan`: the approved checklist still stands (the code under it moved, not the owner's mind): code it again directly.
-    func retry(_ id: Int, keepPlan: Bool = false) {
+    /// `carry`: «Làm lại trên mã mới»: the old code is kept aside and put onto the new code first; the model runs only for clashes.
+    func retry(_ id: Int, keepPlan: Bool = false, carry: Bool = false) {
         guard let req = request(id) else { return }
-        if let ws = workspace, !req.branch.isEmpty { TweakRunner.dropBranch(ws, branch: req.branch) }
+        var kept: (branch: String, base: String)?
+        if let ws = workspace, !req.branch.isEmpty {
+            let old = req.branch + "-cu"
+            if carry, !req.baseCommit.isEmpty, TweakRunner.hasCommits(ws, base: req.baseCommit, branch: req.branch),
+               TweakRunner.keepBranch(ws, branch: req.branch, as: old) {
+                kept = (old, req.baseCommit)
+            }
+            TweakRunner.dropBranch(ws, branch: req.branch)
+        }
         let plan = keepPlan ? req.plan : nil
         update(id) {
+            $0.carryBranch = kept?.branch
+            $0.carryBase = kept?.base
+            $0.freshStart = kept == nil && !req.branch.isEmpty ? true : nil
+            $0.review = nil
             $0.state = .queued
             $0.error = ""
             $0.plan = plan
@@ -927,6 +994,85 @@ final class TweakCenter: ObservableObject {
             for i in $0.items.indices { $0.items[i].afterImage = nil; $0.items[i].diffImage = nil; $0.items[i].changedRatio = nil }
         }
         pump()
+    }
+
+    // MARK: Review (optional, when the owner asks)
+
+    /// Requests whose review is running now.
+    @Published var reviewing: Set<Int> = []
+
+    /// «Review»: the model the owner picked reads the change of a request waiting for him. It reads a checkout of its own (the
+    /// workspace goes on with the queue), never edits, and holds nothing back: the owner can apply or rework meanwhile.
+    func review(_ id: Int, provider: WorkerProvider, model: String, effort: WorkerEffort) {
+        guard let store, let ws = workspace, let project = labProject(), let req = request(id), req.state == .ready, req.lane == .quick,
+              !req.branch.isEmpty, !req.baseCommit.isEmpty, !reviewing.contains(id) else { return }
+        let blocked = store.askApproval(project: project, models: [(provider, model)]) { [weak self] in
+            self?.review(id, provider: provider, model: model, effort: effort)
+        }
+        if blocked {
+            store.bannerError = "Đang chờ sếp cho phép gửi mã My Lab tới \(model) (hộp hỏi trên cửa sổ chính)."
+            return
+        }
+        reviewing.insert(id)
+        let title = "AI review (\(model))"
+        update(id) { $0.setStep("review", title, .running, "") }
+        let paths = store.paths, db = store.db
+        let folder = tweakStore.folder(for: id)
+        let follow: @Sendable (String) -> Void = { [weak self] path in Task { @MainActor in self?.follow(id, path) } }
+        Task.detached {
+            var review = TweakReview(provider: provider.rawValue, model: model, round: req.feedback.count)
+            var status = StepStatus.failed
+            var detail = ""
+            if let dir = TweakRunner.reviewCheckout(ws, branch: req.branch, id: id) {
+                defer { TweakRunner.removeCheckout(ws, dir) }
+                // Pictures inside the checkout: the model reads only its own folder (`.build` is ignored by git).
+                let imageDir = URL(fileURLWithPath: dir).appendingPathComponent(".build/tweak-images", isDirectory: true)
+                try? FileManager.default.createDirectory(at: imageDir, withIntermediateDirectories: true)
+                let pictures = req.items.enumerated().map { n, item -> (before: String?, after: String?) in
+                    func copy(_ path: String?, _ tag: String) -> String? {
+                        guard let path else { return nil }
+                        let dest = imageDir.appendingPathComponent("t\(id)-\(n + 1)-\(tag).png")
+                        return (try? FileManager.default.copyItem(atPath: path, toPath: dest.path)) != nil ? dest.path : nil
+                    }
+                    return (copy(item.beforeImage, "truoc"), copy(item.afterImage, "sau"))
+                }
+                let brief = TweakContext.reviewBrief(req, diff: TweakRunner.diff(at: dir, base: req.baseCommit), summary: req.summary, pictures: pictures)
+                try? brief.write(to: folder.appendingPathComponent("brief-review-\(req.feedback.count).md"), atomically: true, encoding: .utf8)
+                do {
+                    let res = try WorkerAdapter.run(paths: paths, db: db, project: project, itemId: 0, role: .review, provider: provider,
+                                                    model: model, effort: effort.rawValue, brief: brief, cwd: dir, onLogPathReady: follow)
+                    if res.ok {
+                        review.text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        review.verdict = ReviewAdapter.verdict(review.text)
+                        review.findings = ReviewAdapter.parseFindings(review.text, reviewId: 0)
+                        let label = ["accept": "đạt", "revise": "nên chỉnh", "reject": "sai hướng"][review.verdict] ?? "chưa rõ phán quyết"
+                        status = .done
+                        detail = "\(label) · \(review.findings.count) ý"
+                    } else {
+                        review.note = res.limitSuspected ? "Model review chạm hạn mức: đổi model hoặc review lại sau."
+                            : res.timedOut ? "Review chạy quá giờ nên lab dừng." : "Review không chạy xong: " + String(res.text.suffix(300))
+                        detail = review.note
+                    }
+                } catch {
+                    review.note = "Review không chạy được: \(error.localizedDescription)"
+                    detail = review.note
+                }
+            } else {
+                review.note = "Không tách được nhánh \(req.branch) để review."
+                detail = review.note
+            }
+            let final = review, st = status, d = detail
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.reviewing.remove(id)
+                self.update(id) {
+                    $0.setStep("review", title, st, d)
+                    // A failed run keeps the last good review (its note says why this one did not come).
+                    if st == .done || $0.review == nil { $0.review = final } else { $0.review?.note = final.note }
+                }
+                self.note("Review #\(id): " + d)
+            }
+        }
     }
 
     /// «Chụp lại»: photograph the regions on the request's own build again (after a failed or wrong picture).
@@ -997,7 +1143,9 @@ final class TweakCenter: ObservableObject {
     /// Apply: config is saved at once; code is merged, the app rebuilt and reopened on the screen the owner is on.
     /// `bump` / `mode`: the version the owner chose when he confirmed. On a merge it is written now (a tag on the merge commit, the merge
     /// message, or a version-file commit); on a patch (uncommitted code) there is no commit yet, so the choice waits for «Chốt».
-    func apply(_ id: Int, bump: ProjectVersion.Bump = .none, mode: ProjectVersion.WriteMode = .tag) {
+    /// `build`: false = «Chỉ gộp, build sau»: merged (or patched) into the repo, no build, no reopen; «Build và mở lại app» does that
+    /// for all of them at once.
+    func apply(_ id: Int, bump: ProjectVersion.Bump = .none, mode: ProjectVersion.WriteMode = .tag, build buildNow: Bool = true) {
         guard let store, let req = request(id), req.state == .ready else { return }
         if req.lane == .config {
             guard let slots = try? JSONDecoder().decode([ProjectSlot].self, from: Data(req.configPayload.utf8)) else { return }
@@ -1013,6 +1161,7 @@ final class TweakCenter: ObservableObject {
         }
         guard !req.blockedByProtected else { return }
         guard !req.needsScopeConfirmation || scopeConfirmed.contains(id) else { return }
+        if let why = applyBlocker(id) { store.bannerError = why; return }
         guard let ws = workspace else { return }
         stopPreview(id)
         update(id) { $0.state = .applying; $0.setStep("apply", "Gộp vào repo lab và build app", .running) }
@@ -1076,8 +1225,33 @@ final class TweakCenter: ObservableObject {
             let chosenBump: String? = bump.rawValue
             let chosenMode: String? = mode.rawValue
             let versionText = next?.text
+            if !buildNow {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.settleFlags(after: req, applied: true)
+                    if !note.isEmpty { self.store?.bannerError = "Phiên bản #\(id): \(note)" }
+                    self.update(id) {
+                        $0.state = .applied
+                        $0.mergeCommit = merged.mergeCommit
+                        $0.versionTag = tagged
+                        $0.versionBump = chosenBump
+                        $0.versionMode = chosenMode
+                        $0.awaitingBuild = true
+                        $0.setStep("apply.build", "Build app (swift build, ký, đóng gói)", .skipped, "chờ build chung: «Build và mở lại app» ở đầu danh sách")
+                        $0.setStep("apply", "Gộp vào repo lab", .done, "đã gộp, chưa build" + (versionText.map { inHistory ? " · phiên bản \($0)" : "" } ?? ""))
+                    }
+                    self.store?.bannerSuccess = "Đã gộp #\(id) vào repo lab, chưa build. Gộp thêm rồi bấm «Build và mở lại app» một lần."
+                }
+                return
+            }
             let buildLog = folder.appendingPathComponent("app-build.log")
-            await mark("apply.build", "Build app (swift build, ký, đóng gói)", .running, "thường khoảng 2 phút; log chạy ở khung bên dưới")
+            // A request building in the workspace now: wait for it, two Swift builds at once ran the machine out of memory (#26).
+            while let busy = await self?.running, busy != id {
+                await mark("apply.build", "Build app (swift build, ký, đóng gói)", .running, "chờ yêu cầu #\(busy) build xong để không tranh RAM")
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+            }
+            await mark("apply.build", "Build app (swift build, ký, đóng gói)", .running,
+                       "thường khoảng 2 phút; log chạy ở khung bên dưới" + (TweakRunner.memoryNote().map { ". ⚠️ " + $0 } ?? ""))
             await self?.follow(id, buildLog.path)
             let build = TweakRunner.buildApp(repo: ws.repo, log: buildLog)
             await MainActor.run { [weak self] in
@@ -1091,7 +1265,8 @@ final class TweakCenter: ObservableObject {
                         $0.versionTag = tagged
                         $0.versionBump = chosenBump
                         $0.versionMode = chosenMode
-                        $0.setStep("apply.build", "Build app (swift build, ký, đóng gói)", .failed, String(TweakRunner.buildErrors(build).suffix(300)))
+                        $0.setStep("apply.build", "Build app (swift build, ký, đóng gói)", .failed,
+                                   String(TweakRunner.buildErrors(build).suffix(300)) + (TweakRunner.memoryNote().map { "\n⚠️ " + $0 } ?? ""))
                         $0.setStep("apply", "Gộp vào repo lab và build app", .failed, "đã gộp, build app hỏng: " + String(TweakRunner.buildErrors(build).suffix(300)))
                     }
                     self.store?.bannerError = "Đã gộp #\(id) nhưng build app hỏng. Xem log trong yêu cầu sửa."
@@ -1109,7 +1284,78 @@ final class TweakCenter: ObservableObject {
                     $0.setStep("apply.open", "Mở lại My Lab", .running, "")
                     $0.setStep("apply", "Gộp vào repo lab và build app", .done, detail)
                 }
+                // The build took every change already merged and waiting for one.
+                self.builtTogether(self.awaitingBuild.map(\.id), with: "#\(id)")
                 self.restartWhenQuiet(self.request(id))
+            }
+        }
+    }
+
+    /// One apply at a time: a second one writes the lab's files while the first builds them («input file … was modified during
+    /// the build»: #25 applied during #26's build, 09/12/2026, and #26's build broke on #25's files).
+    func applyBlocker(_ id: Int) -> String? {
+        if buildingAll { return "Đang build app chung: đợi xong rồi áp dụng #\(id)." }
+        guard let other = requests.first(where: { $0.state == .applying && $0.id != id }) else { return nil }
+        return "Đang áp dụng #\(other.id) (gộp và build app): đợi xong rồi áp dụng #\(id)."
+    }
+
+    // MARK: Build once for many
+
+    /// «Build và mở lại app» is running (one build for every change merged without one).
+    @Published private(set) var buildingAll = false
+
+    /// Changes merged into the repo with «Chỉ gộp, build sau», oldest first.
+    var awaitingBuild: [TweakRequest] { requests.filter { $0.state == .applied && $0.awaitingBuild == true } }
+
+    /// One build of the lab's repo as it is now: the changes merged without a build, and code written outside (another session,
+    /// the editor). Built, the app reopens on the screen the owner is on; broken, the changes stay waiting with the errors.
+    func buildAndRestart() {
+        guard let store, let ws = workspace, !buildingAll else { return }
+        if let other = requests.first(where: { $0.state == .applying }) {
+            store.bannerError = "Đang áp dụng #\(other.id): đợi xong rồi build."
+            return
+        }
+        let ids = awaitingBuild.map(\.id)
+        let who = ids.isEmpty ? "mã hiện có trong repo" : ids.map { "#\($0)" }.joined(separator: ", ")
+        buildingAll = true
+        let log = tweakStore.dir.appendingPathComponent("build-all.log")
+        for id in ids {
+            update(id) { $0.setStep("apply.build", "Build app (swift build, ký, đóng gói)", .running,
+                                    "build chung: \(who)" + (TweakRunner.memoryNote().map { ". ⚠️ " + $0 } ?? "")) }
+        }
+        if let last = ids.last { follow(last, log.path) }
+        note("Build chung và mở lại app: \(who)")
+        Task.detached { [weak self] in
+            // A request building in the workspace: after it (two Swift builds at once ran the machine out of memory).
+            while await self?.running != nil { try? await Task.sleep(nanoseconds: 3_000_000_000) }
+            let build = TweakRunner.buildApp(repo: ws.repo, log: log)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.buildingAll = false
+                if build.exitCode != 0 {
+                    let errors = String(TweakRunner.buildErrors(build).suffix(300)) + (TweakRunner.memoryNote().map { "\n⚠️ " + $0 } ?? "")
+                    for id in ids { self.update(id) { $0.setStep("apply.build", "Build app (swift build, ký, đóng gói)", .failed, errors) } }
+                    self.store?.bannerError = "Build chung hỏng (\(who)). Lỗi ở bước build của từng yêu cầu; log: \(log.path)"
+                    self.pump()
+                    return
+                }
+                self.builtTogether(ids, with: nil)
+                let last = ids.last.flatMap { self.request($0) }
+                if let id = last?.id { self.update(id) { $0.setStep("apply.open", "Mở lại My Lab", .running, "") } }
+                self.restartWhenQuiet(last)
+                self.pump()
+            }
+        }
+    }
+
+    /// The app was built with these changes in it: none waits for a build any more.
+    private func builtTogether(_ ids: [Int], with other: String?) {
+        let all = ids.map { "#\($0)" }.joined(separator: ", ")
+        for id in ids {
+            update(id) {
+                $0.awaitingBuild = nil
+                $0.setStep("apply.build", "Build app (swift build, ký, đóng gói)", .done, other.map { "build cùng \($0)" } ?? "build chung: \(all)")
+                $0.setStep("apply", "Gộp vào repo lab và build app", .done, "đã build")
             }
         }
     }
@@ -1124,6 +1370,7 @@ final class TweakCenter: ObservableObject {
             return
         }
         guard let ws = workspace, !req.mergeCommit.isEmpty else { return }
+        if let why = applyBlocker(id) { store.bannerError = why; return }
         // Its refinements sit on its code: they go back first, newest first, or the revert would fight them.
         if let later = TweakRefine.refinements(of: id, in: requests).last(where: { $0.state == .applied }) {
             store.bannerError = "Quay lại tinh chỉnh #\(later.id) trước, rồi mới quay lại #\(id)."
@@ -1147,7 +1394,11 @@ final class TweakCenter: ObservableObject {
                     $0.setStep("rollback", "Hoàn tác và build lại app", ok ? .done : .failed, ok ? "" : "đã hoàn tác, build app hỏng")
                 }
                 self.settleFlags(after: req, applied: false)
-                if ok { self.restartWhenQuiet(self.request(id)) }
+                if ok {
+                    // That build took the changes merged without one too.
+                    self.builtTogether(self.awaitingBuild.map(\.id), with: "quay lại #\(id)")
+                    self.restartWhenQuiet(self.request(id))
+                }
             }
         }
     }

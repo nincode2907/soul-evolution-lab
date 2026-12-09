@@ -52,7 +52,7 @@ struct TweakCenterView: View {
                 rulesView.editable("tweak.rules", "Luật của sếp")
             }
         }
-        .frame(width: 1080, height: 720)
+        .frame(width: TweakFlags.pick("t27", 1280, 1080), height: TweakFlags.pick("t27", 840, 720))
         .background(LiquidCanvasBackground())
     }
 
@@ -69,6 +69,7 @@ struct TweakCenterView: View {
                 } else if open.isEmpty {
                     Text("Không còn yêu cầu nào đang chờ.").font(.system(size: 12)).foregroundColor(LiquidPalette.textMuted(scheme)).padding(.vertical, 8)
                 }
+                if !center.awaitingBuild.isEmpty || center.buildingAll { buildAllRow }
                 ForEach(open) { r in requestRow(r) }
                 if !done.isEmpty {
                     Button {
@@ -129,6 +130,37 @@ struct TweakCenterView: View {
         .padding(.horizontal, 6).padding(.vertical, 4)
     }
 
+    /// «2 đã gộp, chưa build · Build và mở lại app»: one build for the changes merged with «Chỉ gộp, build sau».
+    private var buildAllRow: some View {
+        let waiting = center.awaitingBuild
+        let list = waiting.map { "#\($0.id)" }.joined(separator: ", ")
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "hammer.fill").font(.system(size: 10)).foregroundColor(LiquidPalette.accentAmber)
+                Text(center.buildingAll ? "Đang build chung \(list)" : "\(waiting.count) đã gộp, chưa build").font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(LiquidPalette.textPrimary(scheme)).lineLimit(1)
+                Spacer(minLength: 4)
+                if center.buildingAll {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button { center.buildAndRestart() } label: {
+                        Label("Build và mở lại app", systemImage: "arrow.triangle.2.circlepath").font(.system(size: 11, weight: .medium)).lineLimit(1).fixedSize()
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
+                    .controlSize(.small)
+                    .help("Build một lần mã đang có trong repo lab (\(list) và mã sửa ngoài lab nếu có), rồi mở lại app.")
+                }
+            }
+            if !center.buildingAll {
+                Text("\(list) · gộp thêm hoặc chờ code ngoài xong rồi build một lần.").font(.system(size: 10.5))
+                    .foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(2)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(LiquidPalette.accentAmber.opacity(0.10)))
+    }
+
     /// «3 áp dụng · 1 bỏ»
     private func doneSummary(_ done: [TweakRequest]) -> String {
         let applied = done.filter { $0.state == .applied }.count
@@ -150,6 +182,10 @@ struct TweakCenterView: View {
                             .help("Tinh chỉnh của #\(parent): chung cờ t\(parent).")
                     }
                     Spacer()
+                    if r.awaitingBuild == true, r.state == .applied {
+                        Image(systemName: "hammer").font(.system(size: 9.5)).foregroundColor(LiquidPalette.accentAmber)
+                            .help("Đã gộp vào repo, chưa build: app đang chạy chưa có thay đổi này.")
+                    }
                     if compact, r.flagged, r.state == .applied {
                         Image(systemName: "flag.fill").font(.system(size: 9)).foregroundColor(LiquidPalette.accentBlue)
                             .help("Còn cờ \(r.flagId): bật/tắt hoặc “Giữ hẳn” trong yêu cầu này.")
@@ -241,11 +277,20 @@ struct TweakDetailView: View {
     @State private var replanning = false
     @State private var applyBump: ProjectVersion.Bump = .patch
     @State private var applyMode: ProjectVersion.WriteMode = .tag
+    /// «Build và mở lại app ngay» or «Chỉ gộp, build sau» (several changes, or code being written outside, then one build).
+    @State private var buildNow = true
     @State private var applyVersion: ProjectVersion?
     @State private var applyVersionLoaded = false
     @State private var planNote = ""
     @State private var diffFiles: [PatchFile]?
     @State private var diffFile: String?
+    /// The review points ticked for «Chỉnh lại theo review», per request and round (nil: the ones worth fixing).
+    @State private var reviewPicks: [String: Set<Int>] = [:]
+    @State private var reviewFull = false
+    /// The reviewer the owner picks (remembered under «tweak.review»; the ticket reviewer the first time).
+    @State private var reviewProvider: WorkerProvider = .claude
+    @State private var reviewModel = ""
+    @State private var reviewEffort: WorkerEffort = .medium
 
     var body: some View {
         ScrollView {
@@ -272,6 +317,9 @@ struct TweakDetailView: View {
                              ?? AttributedString(req.summary)).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                     }
                 }
+                if req.lane == .quick, req.review != nil || (req.state == .ready && !req.changedFiles.isEmpty) {
+                    reviewSection(req.review).editable("tweak.review", "Review của AI")
+                }
                 if req.lane == .config, !req.configPayload.isEmpty { configPreview }
                 if !req.changedFiles.isEmpty { files.editable("tweak.files", "File đã đổi") }
                 if let files = diffFiles, !files.isEmpty {
@@ -289,6 +337,13 @@ struct TweakDetailView: View {
             guard req.lane == .quick, !req.state.isActive, !req.branch.isEmpty || !req.mergeCommit.isEmpty else { diffFiles = nil; return }
             let text = center.diffText(req.id)
             diffFiles = PatchFile.split(text)
+        }
+        .onAppear {
+            // The picker brings back the last reviewer chosen here after this default.
+            let r = store.ticketReviewer
+            reviewProvider = r.provider
+            reviewModel = r.model
+            reviewEffort = r.effort
         }
     }
 
@@ -445,6 +500,128 @@ struct TweakDetailView: View {
         }
     }
 
+    private var reviewKey: String { "\(req.id)-\(req.review?.round ?? 0)" }
+
+    /// Model · ✓ · «Review»: only on a change waiting for the owner, and never two at once for one request.
+    @ViewBuilder private var reviewRunner: some View {
+        if req.state == .ready, !req.changedFiles.isEmpty, !req.branch.isEmpty {
+            let running = center.reviewing.contains(req.id)
+            HStack(spacing: 8) {
+                ModelPickerRow(provider: $reviewProvider, model: $reviewModel, effort: $reviewEffort, providerWidth: 96, modelWidth: 185,
+                               effortWidth: 100, remember: "tweak.review")
+                Button { center.review(req.id, provider: reviewProvider, model: reviewModel, effort: reviewEffort) } label: {
+                    Label(running ? "Đang review…" : (req.review?.verdict.isEmpty == false ? "Review lại" : "Review"), systemImage: "eye.circle")
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: req.review == nil))
+                .disabled(running || reviewModel.isEmpty)
+                .help("Model này đọc thay đổi (diff, ảnh trước/sau, lời dặn của sếp) và nêu ý theo luật review của ticket. Không sửa mã, không chặn «Áp dụng».")
+                Spacer()
+            }
+            if reviewProvider.rawValue == req.provider && reviewModel == req.model {
+                Text("Đây là model đã code thay đổi này: nên chọn model khác để có người đọc độc lập.")
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
+            }
+        }
+    }
+
+    private func picked(_ review: TweakReview) -> Set<Int> {
+        reviewPicks[reviewKey] ?? Set(review.pointsToFix.map(\.index))
+    }
+
+    private func severityColor(_ s: ReviewFinding.Severity) -> Color {
+        switch s {
+        case .major: return LiquidPalette.accentCoral
+        case .medium: return LiquidPalette.accentAmber
+        default: return LiquidPalette.textMuted(scheme)
+        }
+    }
+
+    /// Optional review: pick a model and ask; then its verdict, its points (ticked ones go into «Chỉnh lại»), the full text folded.
+    private func reviewSection(_ last: TweakReview?) -> some View {
+        section("REVIEW (TUỲ CHỌN)" + (last.map { $0.round < req.feedback.count } == true ? " · KẾT QUẢ CỦA VÒNG TRƯỚC" : "")) {
+            VStack(alignment: .leading, spacing: 8) {
+                reviewRunner
+                if let last { reviewResult(last) }
+            }
+        }
+    }
+
+    private func reviewResult(_ review: TweakReview) -> some View {
+        let stale = review.round < req.feedback.count
+        let verdict: (String, Color) = switch review.verdict {
+        case "accept": ("đạt", LiquidPalette.accentEmerald)
+        case "revise": ("nên chỉnh", LiquidPalette.accentAmber)
+        case "reject": ("sai hướng", LiquidPalette.accentCoral)
+        case "": ("không chạy", LiquidPalette.textMuted(scheme))
+        default: ("chưa rõ", LiquidPalette.textMuted(scheme))
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    LiquidPill(text: verdict.0, dotColor: verdict.1, tint: verdict.1)
+                    if !review.model.isEmpty {
+                        Text([review.provider, review.model].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    }
+                    Spacer()
+                }
+                if !review.note.isEmpty {
+                    Text(review.note).font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme)).fixedSize(horizontal: false, vertical: true)
+                }
+                if review.verdict == "accept" && review.findings.isEmpty {
+                    Text("Không có ý nào cần sửa.").font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                }
+                ForEach(review.findings, id: \.index) { f in
+                    HStack(alignment: .top, spacing: 8) {
+                        if req.state == .ready && !stale {
+                            Toggle("", isOn: Binding(get: { picked(review).contains(f.index) },
+                                                     set: { on in
+                                                         var s = picked(review)
+                                                         if on { s.insert(f.index) } else { s.remove(f.index) }
+                                                         reviewPicks[reviewKey] = s
+                                                     }))
+                                .labelsHidden().toggleStyle(.checkbox)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("\(f.index). \(f.severity.rawValue)").font(.system(size: 11, weight: .bold)).foregroundColor(severityColor(f.severity))
+                                if f.outOfScope { Text("ngoài phạm vi").font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme)) }
+                                if f.skippable { Text("có thể bỏ qua").font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme)) }
+                            }
+                            Text(f.headline).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+                                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                            if !f.location.isEmpty {
+                                Text(f.location).font(.system(size: 10.5, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
+                            }
+                        }
+                    }
+                }
+                if !review.text.isEmpty {
+                    DisclosureGroup(isExpanded: $reviewFull) {
+                        Text((try? AttributedString(markdown: review.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+                             ?? AttributedString(review.text))
+                            .font(.system(size: 12)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        Text("Toàn văn review").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    }
+                }
+                if req.state == .ready && !stale && !review.findings.isEmpty && !center.reviewing.contains(req.id) {
+                    let chosen = review.findings.filter { picked(review).contains($0.index) }
+                    HStack {
+                        Spacer()
+                        Button {
+                            feedback = "Sửa theo review (\(review.model)):\n" + chosen.map { "- [\($0.severity.rawValue)] \($0.displayText)" }.joined(separator: "\n")
+                            asRule = false
+                            mode = 1
+                        } label: { Label("Chỉnh lại theo review (\(chosen.count) ý)", systemImage: "arrow.uturn.backward") }
+                            .buttonStyle(LiquidGlassButtonStyle(prominent: review.verdict == "revise"))
+                            .disabled(chosen.isEmpty)
+                            .help("Điền các ý đã tick vào ô «Chỉnh lại» bên dưới: sếp sửa hoặc thêm lời dặn rồi bấm Gửi.")
+                    }
+                }
+        }
+    }
+
     private var configPreview: some View {
         let slots = (try? JSONDecoder().decode([ProjectSlot].self, from: Data(req.configPayload.utf8))) ?? []
         return section("Ô RIÊNG SAU KHI ÁP DỤNG (\(slots.count))") {
@@ -484,7 +661,15 @@ struct TweakDetailView: View {
                     } else if req.needsScopeConfirmation {
                         Toggle(isOn: Binding(get: { center.scopeConfirmed.contains(req.id) },
                                              set: { if $0 { center.scopeConfirmed.insert(req.id) } else { center.scopeConfirmed.remove(req.id) } })) {
-                            Text("Đồng ý sửa cả file ngoài vùng đã chọn: \(req.outOfScopeFiles.joined(separator: ", "))").font(.system(size: 12))
+                            VStack(alignment: .leading, spacing: 2) {
+                                if !req.outOfScopeFiles.isEmpty {
+                                    Text("Đồng ý sửa cả file ngoài vùng đã chọn: \(req.outOfScopeFiles.joined(separator: ", "))").font(.system(size: 12))
+                                }
+                                if let g = req.guardedFiles, !g.isEmpty {
+                                    Text("Đồng ý sửa giao diện khung «Sửa My Lab» (\(g.map { ($0 as NSString).lastPathComponent }.joined(separator: ", "))). Hỏng thì tắt cờ \(req.flagId) hoặc «Quay lại bản trước».")
+                                        .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                         }
                     }
                     if let failed = req.steps.first(where: { $0.id == "apply" && $0.status == .failed }), req.state == .ready {
@@ -495,9 +680,9 @@ struct TweakDetailView: View {
                             Text(failed.detail).font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             HStack(spacing: 8) {
-                                Button { center.retry(req.id, keepPlan: true) } label: { Label("Làm lại trên mã mới", systemImage: "arrow.clockwise") }
+                                Button { center.retry(req.id, keepPlan: true, carry: true) } label: { Label("Làm lại trên mã mới", systemImage: "arrow.clockwise") }
                                     .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
-                                    .help(req.plan != nil ? "AI code lại đúng checklist đã duyệt, trên mã hiện tại của repo lab, rồi build và chụp lại." : "AI sửa lại trên mã hiện tại của repo lab, rồi build và chụp lại.")
+                                    .help("Đặt lại thay đổi cũ lên mã hiện tại của repo lab: chỗ nào tự khớp thì không cần AI, chỗ vướng thì AI chỉ gỡ chỗ vướng. Rồi build, chụp lại và review. Không đặt được thì AI làm lại từ đầu.")
                                 Spacer()
                             }
                         }
@@ -511,8 +696,8 @@ struct TweakDetailView: View {
                             if req.lane == .config { center.apply(req.id) } else { mode = 3 }
                         } label: { Label(req.lane == .config ? "Áp dụng" : "Áp dụng và mở lại app", systemImage: "checkmark") }
                             .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
-                            .disabled(req.blockedByProtected || (req.needsScopeConfirmation && !center.scopeConfirmed.contains(req.id)))
-                            .help(store.isRunningSomething ? "Đang có việc chạy: app sẽ mở lại khi việc đó xong." : "Gộp vào repo lab, build app rồi mở lại đúng màn này.")
+                            .disabled(req.blockedByProtected || (req.needsScopeConfirmation && !center.scopeConfirmed.contains(req.id)) || center.applyBlocker(req.id) != nil)
+                            .help(center.applyBlocker(req.id) ?? (store.isRunningSomething ? "Đang có việc chạy: app sẽ mở lại khi việc đó xong." : "Gộp vào repo lab, build app rồi mở lại đúng màn này."))
                         if req.lane == .quick, req.items.contains(where: { $0.anchor != nil && $0.afterImage == nil }) {
                             Button { center.recapture(req.id) } label: { Label("Chụp lại", systemImage: "camera") }
                                 .buttonStyle(LiquidGlassButtonStyle())
@@ -573,6 +758,12 @@ struct TweakDetailView: View {
                             .buttonStyle(LiquidGlassButtonStyle())
                             .help("Tạo một yêu cầu sửa nhanh bỏ cờ và nhánh mã cũ.")
                     }
+                    if req.awaitingBuild == true {
+                        Button { center.buildAndRestart() } label: { Label("Build và mở lại app", systemImage: "arrow.triangle.2.circlepath") }
+                            .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
+                            .disabled(center.buildingAll)
+                            .help("Build một lần cho mọi thay đổi đã gộp chưa build: " + center.awaitingBuild.map { "#\($0.id)" }.joined(separator: ", "))
+                    }
                     Button { center.rollback(req.id) } label: { Label("Quay lại bản trước", systemImage: "arrow.counterclockwise") }
                         .buttonStyle(LiquidGlassButtonStyle(tint: LiquidPalette.accentCoral))
                     Spacer()
@@ -623,10 +814,21 @@ struct TweakDetailView: View {
     private var applyConfirm: some View {
         let patchMode = !center.appliesAsMerge(req)
         return section("XÁC NHẬN ÁP DỤNG") {
-            Text(patchMode
-                 ? "Mã đang chạy còn thay đổi chưa commit, nên thay đổi này sẽ được vá thẳng vào file (chưa có commit), rồi build và mở lại app. Bấm “Chốt” sau đó để commit."
-                 : "Gộp nhánh vào \(req.branch.isEmpty ? "repo" : "main") (tạo commit), build rồi mở lại app.")
+            Text((patchMode
+                 ? "Mã đang chạy còn thay đổi chưa commit, nên thay đổi này sẽ được vá thẳng vào file (chưa có commit)"
+                 : "Gộp nhánh vào \(req.branch.isEmpty ? "repo" : "main") (tạo commit)")
+                 + (buildNow ? ", build rồi mở lại app." : ". Chưa build: app đang chạy giữ bản cũ tới khi sếp bấm «Build và mở lại app».")
+                 + (patchMode ? " Bấm “Chốt” sau đó để commit." : ""))
                 .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).fixedSize(horizontal: false, vertical: true)
+            Picker("", selection: $buildNow) {
+                Text("Build và mở lại app ngay").tag(true)
+                Text("Chỉ gộp, build sau").tag(false)
+            }
+            .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 380)
+            if !buildNow, !center.awaitingBuild.isEmpty {
+                Text("Đang chờ build chung: " + center.awaitingBuild.map { "#\($0.id)" }.joined(separator: ", "))
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+            }
             if let v = applyVersion {
                 VersionBumpRow(version: v, bump: $applyBump, aiBump: .patch,
                                reason: "chỉnh nhỏ của My Lab thường là patch.", adviceLabel: "Gợi ý", mode: $applyMode,
@@ -643,11 +845,12 @@ struct TweakDetailView: View {
             }
             HStack(spacing: 8) {
                 Button {
-                    center.apply(req.id, bump: applyVersion == nil ? .none : applyBump, mode: applyMode)
+                    center.apply(req.id, bump: applyVersion == nil ? .none : applyBump, mode: applyMode, build: buildNow)
                     mode = nil
                 } label: {
-                    Label(applyBump != .none && applyVersion != nil
-                          ? "Áp dụng và nâng lên \(applyVersion?.nextText(applyBump) ?? "")" : "Áp dụng", systemImage: "checkmark")
+                    Label((buildNow ? "Áp dụng" : "Gộp, chưa build")
+                          + (applyBump != .none && applyVersion != nil ? " · nâng lên \(applyVersion?.nextText(applyBump) ?? "")" : ""),
+                          systemImage: buildNow ? "checkmark" : "tray.and.arrow.down")
                 }
                 .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentEmerald))
                 .disabled(req.blockedByProtected || (req.needsScopeConfirmation && !center.scopeConfirmed.contains(req.id)) || !applyVersionLoaded)

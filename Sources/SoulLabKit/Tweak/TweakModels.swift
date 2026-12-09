@@ -203,6 +203,30 @@ public struct TweakStep: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+/// The independent review of a quick change, before the owner decides (the same rules and shape as a ticket's review).
+public struct TweakReview: Codable, Equatable, Sendable {
+    public var provider: String
+    public var model: String
+    /// accept | revise | reject | unknown; empty when it did not run (`note` says why).
+    public var verdict: String
+    public var text: String
+    public var findings: [ReviewFinding]
+    public var note: String
+    /// The round it read (`feedback.count` then): a review of an earlier round is shown as such.
+    public var round: Int
+
+    public init(provider: String = "", model: String = "", verdict: String = "", text: String = "", findings: [ReviewFinding] = [],
+                note: String = "", round: Int = 0) {
+        self.provider = provider; self.model = model; self.verdict = verdict; self.text = text; self.findings = findings
+        self.note = note; self.round = round
+    }
+
+    /// The points worth another round by default: in scope, heavy or medium, and not «có thể bỏ qua».
+    public var pointsToFix: [ReviewFinding] {
+        findings.filter { !$0.outOfScope && !$0.skippable && ($0.severity == .major || $0.severity == .medium) }
+    }
+}
+
 public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
     public var id: Int
     public var createdAt: Date
@@ -232,6 +256,8 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
     public var changedFiles: [String] = []
     public var outOfScopeFiles: [String] = []
     public var protectedFiles: [String] = []
+    /// Files of «Sửa My Lab»'s own screen the change touched: allowed once the owner confirms (`TweakContext.guardedPaths`).
+    public var guardedFiles: [String]?
     /// The change sits behind `TweakFlags` («t12»): the owner can turn it off without a rebuild.
     public var flagged: Bool = false
     /// Red on the old code, green on the new: the names of the tests that show it.
@@ -264,6 +290,16 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
     /// «Tinh chỉnh»: this request goes on with applied change #N, behind N's own flag (no flag of its own), so one switch still
     /// turns the whole change off and one cleanup keeps it.
     public var refines: Int?
+    /// «Chỉ gộp, build sau»: the code is in the lab's repo, the running app is not built from it yet. One «Build và mở lại app»
+    /// builds every such change (and whatever else the repo holds) at once.
+    public var awaitingBuild: Bool?
+    /// The last review the owner asked for (optional: «Review» on a change waiting for him, with the model he picks).
+    public var review: TweakReview?
+    /// «Làm lại trên mã mới»: the old code, kept under this branch, is carried onto the new code first (AI only for what clashes).
+    public var carryBranch: String?
+    public var carryBase: String?
+    /// The code of the round before was dropped: the workspace holds only the new code (the brief must not say otherwise).
+    public var freshStart: Bool?
 
     public init(id: Int, kind: TweakKind, lane: TweakLane, laneReason: String, items: [TweakItem], projectId: String,
                 bug: BugContext? = nil, createdAt: Date = Date()) {
@@ -280,7 +316,7 @@ public struct TweakRequest: Codable, Equatable, Sendable, Identifiable {
         let first = items.first?.text ?? ""
         return items.count > 1 ? "\(items.count) chỉnh: " + String(first.prefix(60)) + "…" : String(first.prefix(90))
     }
-    public var needsScopeConfirmation: Bool { !outOfScopeFiles.isEmpty }
+    public var needsScopeConfirmation: Bool { !outOfScopeFiles.isEmpty || !(guardedFiles ?? []).isEmpty }
     public var blockedByProtected: Bool { !protectedFiles.isEmpty }
 
     public mutating func setStep(_ id: String, _ title: String, _ status: StepStatus, _ detail: String = "") {
