@@ -77,6 +77,12 @@ struct ImprovementHubView: View {
     // t11: «Chi tiết từng ý →» scrolls the Code & Review tab to the findings box and flashes it.
     @State private var t11ScrollTick = 0
     @State private var t11FindingsFlash = false
+    // t15: sizes the owner drags, remembered; the log can be folded while a run goes on.
+    @AppStorage("t15.liveLogHeight") private var liveLogHeight: Double = 110
+    @AppStorage("t15.decisionHeight") private var decisionHeight: Double = 320
+    @AppStorage("t15.ticketListWidth") private var ticketListWidth: Double = 270
+    @State private var liveLogFolded = false
+    @State private var decisionShown: CGFloat = 0
 
     private var stageFilteredItems: [ImprovementItem] {
         let base = store.selectedProjectItems
@@ -115,6 +121,19 @@ struct ImprovementHubView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if TweakFlags.on("t15") {
+                // No big title: round, plan and «Tạo mục» sit beside the steps (below them on a narrow window).
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        pipelineBar.editable("improve.pipeline", "Thanh các bước ticket")
+                        headerActions.editable("improve.header", "Đầu trang cải tiến")
+                    }
+                    VStack(alignment: .trailing, spacing: 8) {
+                        headerActions.editable("improve.header", "Đầu trang cải tiến")
+                        pipelineBar.editable("improve.pipeline", "Thanh các bước ticket")
+                    }
+                }
+            } else {
             // Header
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -151,6 +170,7 @@ struct ImprovementHubView: View {
 
             // Pipeline 5-step interactive bar
             pipelineBar.editable("improve.pipeline", "Thanh các bước ticket")
+            }
 
             // Live Streaming Log Drawer (auto-visible when activeLogPath exists & toggled)
             if store.activeLogPath != nil || store.isBusy {
@@ -226,6 +246,34 @@ struct ImprovementHubView: View {
         }
     }
 
+    /// «Đang ở Đợt N», «Kế hoạch N mục» and «Tạo mục Đợt N» (t15: beside the steps bar).
+    private var headerActions: some View {
+        let batchable = store.selectedProjectItems.filter { $0.state == .planReady || $0.state == .planApproved }
+        return HStack(spacing: 8) {
+            LiquidPill(
+                text: "Đang ở Đợt \(store.currentCycleNumber)",
+                dotColor: LiquidPalette.accentBlue,
+                tint: LiquidPalette.accentBlue,
+                filled: true
+            )
+            if batchable.count > 1, let project = store.selectedProject {
+                Button {
+                    store.round.buildBatch(project: project, items: batchable)
+                } label: {
+                    Label("Kế hoạch \(batchable.count) mục", systemImage: "list.bullet.rectangle")
+                }
+                .buttonStyle(LiquidGlassButtonStyle())
+            }
+            Button {
+                showCreateSheet = true
+            } label: {
+                Label("Tạo mục Đợt \(store.currentCycleNumber)", systemImage: "plus")
+            }
+            .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+        }
+        .fixedSize()
+    }
+
     private var pipelineBar: some View {
         let items = store.selectedProjectItems
         let planCount = items.filter { $0.state == .draft || $0.state == .planning || $0.state == .planReady }.count
@@ -293,14 +341,35 @@ struct ImprovementHubView: View {
                     LiquidPill(text: store.liveRunCost.usdText, dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber)
                         .help("Chi phí của lượt đang chạy (token × giá model)")
                 }
+                if TweakFlags.on("t15") {
+                    let open = showLiveLog || (store.isBusy && !liveLogFolded)
+                    Button(open ? "Thu gọn" : "Mở xem log") {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            showLiveLog = !open
+                            liveLogFolded = open
+                        }
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle())
+                } else {
                 Button(showLiveLog ? "Thu gọn" : "Mở xem log") {
                     withAnimation(.easeInOut(duration: 0.15)) { showLiveLog.toggle() }
                 }
                 .buttonStyle(LiquidGlassButtonStyle())
+                }
             }
 
+            if TweakFlags.on("t15") {
+                if showLiveLog || (store.isBusy && !liveLogFolded) {
+                    VStack(spacing: 2) {
+                        AutoScrollLog(text: store.liveLogText, height: CGFloat(liveLogHeight), running: store.isBusy)
+                        ResizeHandle(axis: .vertical, value: $liveLogHeight, range: 60...400)
+                            .help("Kéo để đổi chiều cao log")
+                    }
+                }
+            } else {
             if showLiveLog || store.isBusy {
                 AutoScrollLog(text: store.liveLogText, height: 150, running: store.isBusy)
+            }
             }
 
             if store.isBusy, !store.busyMessage.isEmpty {
@@ -544,7 +613,7 @@ struct ImprovementHubView: View {
     // MARK: - Stages 2–4 & All: Split Workspace
 
     private var itemsPipelineWorkspace: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: TweakFlags.pick("t15", CGFloat(3), 14)) {
             // Left list
             VStack(alignment: .leading, spacing: 10) {
                 LiquidSearchField(placeholder: "Tìm mục cải tiến...", text: $searchText)
@@ -588,7 +657,12 @@ struct ImprovementHubView: View {
                     }
                 }
             }
-            .frame(width: 270)
+            .frame(width: TweakFlags.pick("t15", CGFloat(ticketListWidth), 270))
+
+            if TweakFlags.on("t15") {
+                ResizeHandle(axis: .horizontal, value: $ticketListWidth, range: 200...420)
+                    .help("Kéo để đổi độ rộng danh sách ticket")
+            }
 
             // Right detail inspector
             if let item = selectedItem {
@@ -734,12 +808,32 @@ struct ImprovementHubView: View {
                 // scrolls inside the box, otherwise the page's minimum height exceeds the window and AppKit pushes the
                 // whole window content up. A short one keeps its own height. (No GeometryReader here: it loops with
                 // the window's layout and crashes.)
+                if TweakFlags.on("t15") {
+                    // One cap the owner drags: a shorter box keeps its own height, a taller one scrolls at the cap.
+                    CappedHeight(maxHeight: CGFloat(decisionHeight)) {
+                        ViewThatFits(in: .vertical) {
+                            decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+                            ScrollView(showsIndicators: true) {
+                                decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
+                            }
+                        }
+                    }
+                    .layoutPriority(1)
+                    .background(GeometryReader { geo in
+                        Color.clear
+                            .onAppear { decisionShown = geo.size.height }
+                            .onChange(of: geo.size.height) { decisionShown = $0 }
+                    })
+                    ResizeHandle(axis: .vertical, value: $decisionHeight, range: 100...600, shown: decisionShown)
+                        .help("Kéo để đổi chiều cao ô “Sếp cần quyết”")
+                } else {
                 ViewThatFits(in: .vertical) {
                     decisionPanel(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers)
                     // Smaller boxes on smaller windows.
                     decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 380)
                     decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 240)
                     decisionScroll(item: item, plan: plan, card: card, reviews: reviews, mergeBlockers: mergeBlockers, height: 150)
+                }
                 }
                 TicketTabBar(selection: tab, badges: tabBadges(item: item, card: card, reviews: reviews, mergeBlockers: mergeBlockers))
                 ScrollViewReader { proxy in
@@ -783,8 +877,10 @@ struct ImprovementHubView: View {
                     }
                 }
                 Text(item.title)
-                    .font(.system(size: 21, weight: .bold))
+                    .font(.system(size: TweakFlags.pick("t15", 16, 21), weight: .bold))
                     .foregroundColor(LiquidPalette.textPrimary(scheme))
+                    .lineLimit(TweakFlags.on("t15") ? 1 : nil)
+                    .help(TweakFlags.pick("t15", item.title, ""))
             }
             Spacer()
             HStack(spacing: 6) {
@@ -1889,5 +1985,72 @@ struct ImprovementHubView: View {
             return LiquidPalette.textSecondary(scheme)
         }()
         return LiquidPill(text: state.label, dotColor: color, tint: color, filled: state.needsOwnerAttention)
+    }
+}
+
+/// Thin drag bar that resizes the box beside it within `range` (t15). `.vertical` drags up/down (a height),
+/// `.horizontal` drags left/right (a width). `shown` is the box's real size when it can be smaller than `value`.
+struct ResizeHandle: View {
+    @Environment(\.colorScheme) private var scheme
+    let axis: Axis
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var shown: CGFloat? = nil
+    @State private var start: Double?
+    @State private var hovering = false
+    @State private var pushed = false
+
+    var body: some View {
+        let vertical = axis == .vertical
+        let active = hovering || start != nil
+        Capsule()
+            .fill(active ? LiquidPalette.accentBlue.opacity(0.8) : LiquidPalette.textMuted(scheme).opacity(0.35))
+            .frame(width: vertical ? 40 : 3, height: vertical ? 3 : 40)
+            .frame(maxWidth: vertical ? .infinity : 8, maxHeight: vertical ? 8 : .infinity)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                hovering = inside
+                if inside { pushCursor(vertical) } else if start == nil { popCursor() }
+            }
+            .onDisappear { popCursor() }
+            .gesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { g in
+                        if start == nil { start = min(value, shown.map { Double($0) } ?? value) }
+                        let delta = Double(vertical ? g.translation.height : g.translation.width)
+                        value = min(range.upperBound, max(range.lowerBound, (start ?? value) + delta))
+                    }
+                    .onEnded { _ in
+                        start = nil
+                        if !hovering { popCursor() }
+                    }
+            )
+    }
+
+    private func pushCursor(_ vertical: Bool) {
+        guard !pushed else { return }
+        (vertical ? NSCursor.resizeUpDown : NSCursor.resizeLeftRight).push()
+        pushed = true
+    }
+
+    private func popCursor() {
+        guard pushed else { return }
+        NSCursor.pop()
+        pushed = false
+    }
+}
+
+/// Offers its child at most `maxHeight` and takes the child's own height, so a short child is not stretched (t15).
+struct CappedHeight: Layout {
+    var maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let h = min(proposal.height ?? maxHeight, maxHeight)
+        return child.sizeThatFits(ProposedViewSize(width: proposal.width, height: h))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }

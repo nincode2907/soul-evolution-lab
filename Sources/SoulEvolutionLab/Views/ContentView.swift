@@ -17,6 +17,8 @@ struct ContentView: View {
     @ObservedObject private var runClock = RunClock.shared
     /// How far the window's close/minimise/zoom buttons reach from the top edge (t14); nil until measured.
     @State private var trafficLightBottom: CGFloat?
+    /// The project column is hidden (t15); remembered across launches.
+    @AppStorage("t15.sidebarHidden") private var sidebarHidden = false
 
     private var isSoulProject: Bool { store.selectedProject?.hasEvolutionPlugin == true }
 
@@ -37,8 +39,11 @@ struct ContentView: View {
 
             // Owner 02/12/2026: less padding, more room for the work.
             HStack(spacing: 8) {
-                sidebarPanel
-                    .frame(width: 226)
+                if !(TweakFlags.on("t15") && sidebarHidden) {
+                    sidebarPanel
+                        .frame(width: 226)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
 
                 VStack(spacing: 0) {
                     topRightUtilityBar
@@ -133,6 +138,16 @@ struct ContentView: View {
     // Top-right bar inside main glass panel: Dark Mode toggle, Settings icon, Refresh, STOP
     private var topRightUtilityBar: some View {
         HStack(spacing: 10) {
+            if TweakFlags.on("t15") {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { sidebarHidden.toggle() }
+                } label: {
+                    Image(systemName: "sidebar.left")
+                        .font(.system(size: 12.5))
+                }
+                .buttonStyle(LiquidGlassButtonStyle(prominent: sidebarHidden))
+                .help(sidebarHidden ? "Hiện cột trái (menu và danh sách dự án)" : "Ẩn cột trái để vùng làm việc rộng hơn")
+            }
             if let proj = store.selectedProject {
                 HStack(spacing: 6) {
                     ProjectIconView(project: proj, size: 18)
@@ -148,6 +163,9 @@ struct ContentView: View {
                         filled: true
                     )
                 }
+            }
+            if TweakFlags.on("t15"), store.isRunningSomething {
+                runningInline
             }
             Spacer()
 
@@ -389,9 +407,70 @@ struct ContentView: View {
         .pointerCursor()
     }
 
+    /// The running work in the top bar (t15): spinner, what runs, clock, ticket cost, «Xem» and «Tạm dừng vòng».
+    private var runningInline: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Group {
+                if let until = store.round.waitUntil, !store.isBusy {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        let left = max(0, Int(until.timeIntervalSince(ctx.date)))
+                        Text(left > 0
+                             ? "Sếp vừa chat · chạy \(store.round.waitChunk) sau \(left / 60):\(String(format: "%02d", left % 60))"
+                             : "Sếp vừa chat · đang kiểm lại lượt chat…")
+                            .font(.system(size: 12, design: .monospaced))
+                    }
+                } else {
+                    let text = store.isBusy ? store.busyMessage : (store.round.progressText.isEmpty ? "Đang chạy…" : store.round.progressText)
+                    Text(text)
+                        .font(.system(size: 12))
+                        .help(text)
+                }
+            }
+            .foregroundColor(LiquidPalette.textPrimary(scheme))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            if let start = runClock.since {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Label(AutoScrollLog.elapsed(ctx.date.timeIntervalSince(start)), systemImage: "timer")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(LiquidPalette.textSecondary(scheme))
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                .help("Thời gian chạy của việc hiện tại.")
+            }
+            if let t = store.runningTicket {
+                LiquidPill(text: "#\(t.id) · \(store.ticketCost(itemId: t.id).usdText)", dotColor: LiquidPalette.accentAmber, tint: LiquidPalette.accentAmber, filled: true)
+                    .fixedSize()
+                    .help("Chi phí của ticket “\(t.title)” (cập nhật liên tục). Mỗi ticket tính riêng.")
+                Button {
+                    store.openItem(t.id)
+                } label: {
+                    Image(systemName: "eye")
+                }
+                .buttonStyle(LiquidGlassButtonStyle())
+                .help("Xem: mở ticket #\(t.id) đang chạy trong Lab cải tiến.")
+            }
+            Button {
+                store.pauseRound()
+            } label: {
+                Label("Tạm dừng vòng", systemImage: "pause.fill")
+                    .fixedSize()
+            }
+            .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
+            .disabled(store.pauseRequested)
+            .help("Dừng lệnh AI hoặc lượt đo đang chạy. Không khoá lab: bấm lại bước đó là chạy tiếp.")
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, 2)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(LiquidPalette.accentBlue.opacity(0.14)))
+    }
+
     @ViewBuilder
     private var statusBanners: some View {
-        if store.isRunningSomething {
+        if store.isRunningSomething && !TweakFlags.on("t15") {
             HStack(spacing: 10) {
                 ProgressView().scaleEffect(0.65)
                 if let until = store.round.waitUntil, !store.isBusy {
