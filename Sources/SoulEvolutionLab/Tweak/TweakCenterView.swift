@@ -144,6 +144,11 @@ struct TweakCenterView: View {
                 HStack(spacing: 6) {
                     Text("#\(r.id)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
                     TweakStatePill(state: r.state)
+                    if let parent = r.refines {
+                        Text("↳ #\(parent)").font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(LiquidPalette.accentBlue)
+                            .help("Tinh chỉnh của #\(parent): chung cờ t\(parent).")
+                    }
                     Spacer()
                     if compact, r.flagged, r.state == .applied {
                         Image(systemName: "flag.fill").font(.system(size: 9)).foregroundColor(LiquidPalette.accentBlue)
@@ -229,7 +234,10 @@ struct TweakDetailView: View {
     @State private var feedback = ""
     @State private var reason = ""
     @State private var asRule = true
-    @State private var mode: Int? = nil   // 1 = chỉnh lại, 2 = bỏ, 3 = xác nhận áp dụng
+    @State private var mode: Int? = nil   // 1 = chỉnh lại, 2 = bỏ, 3 = xác nhận áp dụng, 4 = tinh chỉnh (đã áp dụng)
+
+    /// The change whose flag this one sits behind: itself, or the one it refines.
+    private var flagOwner: TweakRequest { TweakRefine.root(of: req, in: center.requests) ?? req }
     @State private var replanning = false
     @State private var applyBump: ProjectVersion.Bump = .patch
     @State private var applyMode: ProjectVersion.WriteMode = .tag
@@ -290,9 +298,9 @@ struct TweakDetailView: View {
                 Text("#\(req.id)").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
                 TweakStatePill(state: req.state)
                 LiquidPill(text: req.lane.label, dotColor: LiquidPalette.accentBlue, tint: LiquidPalette.accentBlue)
-                if req.flagged {
-                    LiquidPill(text: "cờ \(req.flagId) · \(TweakFlags.on(req.flagId) ? "bật" : "tắt")", dotColor: LiquidPalette.accentEmerald,
-                               tint: LiquidPalette.accentEmerald)
+                if flagOwner.flagged {
+                    LiquidPill(text: "cờ \(req.flagId) · \(TweakFlags.on(req.flagId) ? "bật" : "tắt")" + (req.refines != nil ? " · chung với #\(flagOwner.id)" : ""),
+                               dotColor: LiquidPalette.accentEmerald, tint: LiquidPalette.accentEmerald)
                 }
                 Spacer()
                 if let d = req.durationSeconds { Text(TweakTiming.text(d)).font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme)) }
@@ -300,8 +308,23 @@ struct TweakDetailView: View {
             }
             Text(req.title).font(.system(size: 15, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
             Text(req.laneReason).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+            refineLinks
             if !req.feedback.isEmpty {
                 Text("Sếp đã dặn chỉnh: " + req.feedback.joined(separator: " · ")).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+            }
+        }
+    }
+
+    /// «Tinh chỉnh của #15» / «Đã tinh chỉnh: #22, #26»: one click to the other members of the family.
+    @ViewBuilder private var refineLinks: some View {
+        let others = req.refines.map { parent in [parent] } ?? TweakRefine.refinements(of: req.id, in: center.requests).map(\.id)
+        if !others.isEmpty {
+            HStack(spacing: 6) {
+                Text(req.refines != nil ? "Tinh chỉnh của" : "Đã tinh chỉnh:").font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                ForEach(others, id: \.self) { id in
+                    Button("#\(id) · \(center.request(id)?.state.label ?? "")") { center.selectedId = id }
+                        .buttonStyle(.link).font(.system(size: 11.5))
+                }
             }
         }
     }
@@ -534,7 +557,12 @@ struct TweakDetailView: View {
                 VStack(alignment: .leading, spacing: 10) {
                 commitBlock
                 HStack(spacing: 8) {
-                    if req.flagged {
+                    if flagOwner.flagged {
+                        let blocker = center.refineBlocker(req)
+                        Button { mode = mode == 4 ? nil : 4 } label: { Label("Tinh chỉnh", systemImage: "slider.horizontal.3") }
+                            .buttonStyle(LiquidGlassButtonStyle(prominent: blocker == nil))
+                            .disabled(blocker != nil)
+                            .help(blocker ?? "Sửa tiếp thay đổi này sau chính cờ \(req.flagId): không thêm cờ mới, tắt cờ là tắt cả hai.")
                         Button { center.toggleFlag(req.id) } label: {
                             Label(TweakFlags.on(req.flagId) ? "Tắt thay đổi này" : "Bật lại thay đổi này",
                                   systemImage: TweakFlags.on(req.flagId) ? "switch.2" : "power")
@@ -552,6 +580,17 @@ struct TweakDetailView: View {
                         Button("Mở lại app ngay") { center.restartNow() }
                             .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                             .disabled(!center.canRestart)
+                    }
+                }
+                if mode == 4, flagOwner.flagged {
+                    OwnerNoteBox(title: "SẾP MUỐN CHỈNH TIẾP GÌ", placeholder: "Ví dụ: nút nhỏ lại, bỏ dòng chữ phụ", text: $feedback)
+                    HStack {
+                        Text("Ảnh «trước» là ảnh «sau» của lần trước. AI sửa tiếp sau cờ \(req.flagId), lab build và chụp lại, rồi chờ sếp duyệt.")
+                            .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme)).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("Gửi") { center.refine(req.id, text: feedback); feedback = ""; mode = nil }
+                            .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                            .disabled(feedback.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
                 }

@@ -223,9 +223,13 @@ struct TweakComposerSheet: View {
     @State private var modelTouched = false
     @State private var settingModel = false
     @State private var checklist = TweakCenter.shared.askChecklist
+    /// Applied changes with a flag whose code is in this region, and the owner's choice: refine one of them (nil = a new request).
+    @State private var refineChoices: [TweakRequest] = []
+    @State private var refineChoice: Int?
 
     private var suggestion: (lane: TweakLane, reason: String) { center.suggestedLane(for: draft) }
-    private var lane: TweakLane { draft.lane ?? suggestion.lane }
+    /// A refinement goes on behind the change's flag: only the quick lane has flags.
+    private var lane: TweakLane { refineChoice != nil ? .quick : (draft.lane ?? suggestion.lane) }
     private var canSend: Bool { draft.kind == .bug || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
@@ -274,6 +278,8 @@ struct TweakComposerSheet: View {
                          placeholder: draft.kind == .bug ? "Ví dụ: bấm Duyệt kế hoạch thì hiện lỗi này" : "Ví dụ: thẻ to hơn, chữ đậm hơn, thêm số ticket đang mở",
                          text: $draft.text, height: 80)
 
+            if !refineChoices.isEmpty { refineBox }
+
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("CÁCH XỬ LÝ").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -287,7 +293,9 @@ struct TweakComposerSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                Text(draft.lane == nil || draft.lane == suggestion.lane ? "Lab gợi ý: \(suggestion.reason)" : lane.detail)
+                .disabled(refineChoice != nil)
+                Text(refineChoice != nil ? "Tinh chỉnh luôn là sửa nhanh: nó nằm sau cờ của thay đổi cũ."
+                     : draft.lane == nil || draft.lane == suggestion.lane ? "Lab gợi ý: \(suggestion.reason)" : lane.detail)
                     .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -325,7 +333,7 @@ struct TweakComposerSheet: View {
                 Button("Huỷ") { center.draft = nil }.buttonStyle(LiquidGlassButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                if draft.kind == .change, lane != .full {
+                if draft.kind == .change, lane != .full, refineChoice == nil {
                     Button {
                         center.addToBasket(withModel(draft))
                     } label: { Label("Thêm vào giỏ", systemImage: "basket") }
@@ -335,7 +343,7 @@ struct TweakComposerSheet: View {
                 }
                 Button {
                     center.submit(withModel(draft))
-                } label: { Label(lane == .full ? "Tạo ticket" : (lane == .quick && checklist ? "Lập checklist" : "Làm ngay"), systemImage: "paperplane.fill") }
+                } label: { Label(refineChoice.map { "Tinh chỉnh #\($0)" } ?? (lane == .full ? "Tạo ticket" : (lane == .quick && checklist ? "Lập checklist" : "Làm ngay")), systemImage: "paperplane.fill") }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                     .disabled(!canSend)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -344,7 +352,13 @@ struct TweakComposerSheet: View {
         .padding(20)
         .frame(width: 600)
         .background(LiquidCanvasBackground())
-        .onAppear { applyDefault() }
+        .onAppear {
+            applyDefault()
+            if draft.kind == .change {
+                refineChoices = center.refineCandidates(for: draft.anchor)
+                refineChoice = refineChoices.first?.id   // the lab's advice: go on with that change
+            }
+        }
         .onChange(of: lane) { _ in if !modelTouched { applyDefault() } }
         .onChange(of: provider) { _ in if !settingModel { modelTouched = true } }
         .onChange(of: model) { _ in if !settingModel { modelTouched = true } }
@@ -361,9 +375,33 @@ struct TweakComposerSheet: View {
         DispatchQueue.main.async { settingModel = false }
     }
 
+    /// «Vùng này có mã của #15 (cờ t15 chưa dọn)»: refine it (the default) or ask anew.
+    private var refineBox: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("VÙNG NÀY CÓ THAY ĐỔI CHƯA DỌN CỜ").font(.system(size: 10.5, weight: .semibold)).tracking(0.8)
+                .foregroundColor(LiquidPalette.textMuted(scheme))
+            Picker("", selection: $refineChoice) {
+                ForEach(refineChoices) { r in
+                    Text("Tinh chỉnh #\(r.id) «\(String(r.title.prefix(40)))»").tag(Optional(r.id))
+                }
+                Text("Tạo yêu cầu mới").tag(Int?.none)
+            }
+            .pickerStyle(.radioGroup)
+            .labelsHidden()
+            Text(refineChoice.map { "Sửa tiếp #\($0) sau chính cờ t\($0): tắt cờ là tắt cả hai, dọn cờ một lần là xong." }
+                 ?? "Yêu cầu mới có cờ riêng. Nếu phải sửa bên trong mã của thay đổi kia, cờ mới sẽ lồng trong cờ cũ: tắt cờ cũ là mất luôn thay đổi mới.")
+                .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .liquidGlassCard(cornerRadius: 10)
+    }
+
     private func withModel(_ d: TweakDraft) -> TweakDraft {
         var x = d
         x.lane = draft.lane
+        x.refines = d.kind == .change ? refineChoice : nil
         x.askChecklist = lane == .quick ? checklist : nil
         if lane != .full, !model.isEmpty {
             x.provider = provider

@@ -50,6 +50,8 @@ struct TweakDraft: Identifiable {
     var effort: WorkerEffort?
     /// “Duyệt checklist trước khi code” as ticked in the composer.
     var askChecklist: Bool?
+    /// «Tinh chỉnh #N» chosen in the composer: the request goes on with applied change N behind N's flag.
+    var refines: Int?
 }
 
 /// The commit the AI proposes when the owner settles an applied request («Chốt»): the owner reads and edits it, then confirms.
@@ -387,6 +389,12 @@ final class TweakCenter: ObservableObject {
     func submit(_ d: TweakDraft) {
         if let ask = d.askChecklist { askChecklist = ask }   // the next composer starts from this choice
         let items = [TweakItem(anchor: d.anchor, text: d.text, beforeImage: d.beforeImage)]
+        if d.kind == .change, let parent = d.refines.flatMap({ request($0) }), refineBlocker(parent) == nil {
+            createRefinement(of: parent, items: items, model: d.provider.flatMap { p in d.model.map { (p, $0, d.effort ?? .medium) } },
+                             askChecklist: d.askChecklist)
+            draft = nil
+            return
+        }
         let suggestion = TweakContext.suggestLane(kind: d.kind, items: items)
         let lane = d.lane ?? suggestion.lane
         create(kind: d.kind, lane: lane, reason: d.lane == nil || d.lane == suggestion.lane ? suggestion.reason : "Sếp chọn “\(lane.label)”.",
@@ -413,6 +421,67 @@ final class TweakCenter: ObservableObject {
         }
         basket = []
         basketModel = nil
+    }
+
+    // MARK: Tinh chỉnh
+
+    /// Why an applied change cannot be refined now (nil: it can).
+    func refineBlocker(_ req: TweakRequest) -> String? {
+        TweakRefine.blocker(req, in: requests, flagsInCode: flagsInCode, isOn: TweakFlags.on)
+    }
+
+    /// Applied changes with a flag whose code is in the picked region: the composer offers to refine them instead of a new request.
+    func refineCandidates(for anchor: EditAnchor?) -> [TweakRequest] {
+        guard let anchor, let repo = workspace?.repo ?? TweakContext.labRepoPath() else { return [] }
+        return TweakRefine.candidates(for: anchor, repo: repo, all: requests, flagsInCode: flagsInCode, isOn: TweakFlags.on)
+    }
+
+    /// The root change and its refinements: they share one flag.
+    func family(_ rootId: Int) -> [TweakRequest] {
+        (request(rootId).map { [$0] } ?? []) + TweakRefine.refinements(of: rootId, in: requests)
+    }
+
+    /// «Tinh chỉnh» on an applied change: the owner says what else, on the change's own regions. Their «before» is the change's
+    /// «after» (what the owner sees now), copied: the original pictures stay with the change.
+    func refine(_ id: Int, text: String) {
+        let what = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !what.isEmpty, let start = request(id), let root = TweakRefine.root(of: start, in: requests) else { return }
+        if let why = refineBlocker(root) { store?.bannerError = why; return }
+        let pending = tweakStore.dir.appendingPathComponent("pending", isDirectory: true)
+        try? FileManager.default.createDirectory(at: pending, withIntermediateDirectories: true)
+        // The newest picture of each region of the family: the last refinement's after, else the change's own.
+        var latest: [String: (anchor: EditAnchor, image: String?)] = [:]
+        var order: [String] = []
+        for r in family(root.id) where r.state == .applied {
+            for item in r.items {
+                guard let a = item.anchor else { continue }
+                if latest[a.captureKey] == nil { order.append(a.captureKey) }
+                latest[a.captureKey] = (a, item.afterImage ?? latest[a.captureKey]?.image)
+            }
+        }
+        var items: [TweakItem] = []
+        for (n, key) in order.enumerated() {
+            guard let entry = latest[key] else { continue }
+            var before: String?
+            if let img = entry.image, FileManager.default.fileExists(atPath: img) {
+                let copy = pending.appendingPathComponent("refine-\(UUID().uuidString).png")
+                if (try? FileManager.default.copyItem(atPath: img, toPath: copy.path)) != nil { before = copy.path }
+            }
+            let line = n == 0 ? what : "Vùng khác của #\(root.id): chỉ đổi nếu ý trên cần đổi cả ở đây."
+            items.append(TweakItem(anchor: entry.anchor, text: line, beforeImage: before))
+        }
+        if items.isEmpty { items = [TweakItem(anchor: nil, text: what)] }
+        createRefinement(of: root, items: items, model: nil, askChecklist: nil)
+    }
+
+    private func createRefinement(of root: TweakRequest, items: [TweakItem], model: (WorkerProvider, String, WorkerEffort)?, askChecklist ask: Bool?) {
+        let files = Array(Set(family(root.id).filter { $0.state == .applied }.flatMap(\.changedFiles))).sorted()
+        create(kind: .change, lane: .quick, reason: "Tinh chỉnh #\(root.id): sửa tiếp sau cờ \(root.flagId), không thêm cờ mới.", items: items, bug: nil) { req in
+            req.refines = root.id
+            req.extraAllowed = files
+            req.askChecklist = ask ?? self.askChecklist
+            if let (p, m, e) = model { req.provider = p.rawValue; req.model = m; req.effort = e.rawValue }
+        }
     }
 
     private func create(kind: TweakKind, lane: TweakLane, reason: String, items: [TweakItem], bug: BugContext?,
@@ -605,7 +674,7 @@ final class TweakCenter: ObservableObject {
                                 $0.finishedAt = Date()
                             } else {
                                 $0.state = .failed
-                                $0.error = "AI không sửa file nào."
+                                $0.error = "AI không sửa file nào." + (summary.isEmpty ? "" : "\n" + String(summary.prefix(800)))
                             }
                         }
                         self?.finish(id)
@@ -1055,6 +1124,11 @@ final class TweakCenter: ObservableObject {
             return
         }
         guard let ws = workspace, !req.mergeCommit.isEmpty else { return }
+        // Its refinements sit on its code: they go back first, newest first, or the revert would fight them.
+        if let later = TweakRefine.refinements(of: id, in: requests).last(where: { $0.state == .applied }) {
+            store.bannerError = "Quay lại tinh chỉnh #\(later.id) trước, rồi mới quay lại #\(id)."
+            return
+        }
         update(id) { $0.state = .applying; $0.setStep("rollback", "Hoàn tác và build lại app", .running) }
         let folder = tweakStore.folder(for: id)
         Task.detached {
@@ -1088,7 +1162,9 @@ final class TweakCenter: ObservableObject {
 
     /// «Giữ hẳn»: a new quick request that removes the flag and the old branch of the code.
     func cleanupFlag(_ id: Int) {
-        guard let req = request(id) else { return }
+        // A refinement has no flag of its own: keeping it keeps the change it refines.
+        guard let start = request(id), let req = TweakRefine.root(of: start, in: requests) else { return }
+        let id = req.id
         let items = req.items.map { TweakItem(anchor: $0.anchor, text: "Giữ hẳn thay đổi #\(id): bỏ cờ \(req.flagId), xoá nhánh mã cũ và mọi lệnh gọi TweakFlags của \(req.flagId).") }
         create(kind: .change, lane: .quick, reason: "Dọn cờ \(req.flagId) sau khi sếp giữ hẳn thay đổi.", items: items, bug: nil) {
             $0.cleanupOf = id
@@ -1096,11 +1172,13 @@ final class TweakCenter: ObservableObject {
         }
     }
 
-    /// Applied changes whose flag the code still reads and that no cleanup is already working on.
+    /// Applied changes whose flag the code still reads and that no cleanup or refinement is already working on. A refinement is not
+    /// one of them: its flag is the one of the change it refines.
     var flagCleanupCandidates: [TweakRequest] {
-        let settled: Set<TweakState> = [.applied, .rejected, .rolledBack, .ticketed]
-        let busy = Set(requests.filter { !settled.contains($0.state) }.flatMap(\.cleanupTargets))
-        return requests.filter { $0.state == .applied && $0.cleanupTargets.isEmpty && flagsInCode[$0.flagId] != nil && !busy.contains($0.id) }
+        let settled: Set<TweakState> = [.applied, .rejected, .rolledBack, .ticketed, .failed]
+        let moving = requests.filter { !settled.contains($0.state) }
+        let busy = Set(moving.flatMap(\.cleanupTargets) + moving.compactMap(\.refines))
+        return requests.filter { $0.state == .applied && $0.refines == nil && $0.cleanupTargets.isEmpty && flagsInCode[$0.flagId] != nil && !busy.contains($0.id) }
     }
 
     /// «Dọn hết cờ»: one quick request keeps every change whose flag is on. The AI removes the flags and the old code, the lab builds,
@@ -1119,7 +1197,8 @@ final class TweakCenter: ObservableObject {
     /// The files a cleanup may touch: what the changes edited, and where their flags are read today.
     private func cleanupFiles(_ targets: [TweakRequest]) -> [String] {
         let reads = targets.flatMap { flagsInCode[$0.flagId] ?? [] }.compactMap { $0.split(separator: ":").first.map(String.init) }
-        return Array(Set(targets.flatMap(\.changedFiles) + reads)).sorted()
+        let edited = targets.flatMap { family($0.id).filter { $0.state == .applied }.flatMap(\.changedFiles) }
+        return Array(Set(edited + reads)).sorted()
     }
 
     /// Scan the lab's code for the flags it still reads; an applied change whose flag is gone is no longer «flagged».
@@ -1143,7 +1222,10 @@ final class TweakCenter: ObservableObject {
     /// A cleanup was applied (its targets lose their flag) or rolled back (they get it back).
     private func settleFlags(after req: TweakRequest, applied: Bool) {
         guard !req.cleanupTargets.isEmpty else { return }
-        for t in req.cleanupTargets where request(t)?.state == .applied { update(t) { $0.flagged = !applied } }
+        for t in req.cleanupTargets {
+            // Kept: none of them is behind a flag any more. Back: the flag is the change's (its refinements stay as they were).
+            for r in family(t) where r.state == .applied && (applied || r.id == t) { update(r.id) { $0.flagged = !applied } }
+        }
         refreshFlagsInCode()
     }
 
