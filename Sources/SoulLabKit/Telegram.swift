@@ -97,6 +97,8 @@ public enum TelegramCommand: Equatable, Sendable {
     case waiting
     /// `/t 30`: the card of ticket #30.
     case ticket(Int64)
+    /// `/bac 31 3 5 lý do`: the owner sets points of the current review aside (the next round leaves them); `/giu 31 3`: keeps them.
+    case points(itemId: Int64, PointDecision)
     case unknown(String)
 
     /// nil for text that is not a command (a reply with words for the AI, for instance).
@@ -122,6 +124,10 @@ public enum TelegramCommand: Equatable, Sendable {
         case "t", "ticket":
             guard parts.count > 1, let n = Int64(parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "#"))) else { return .waiting }
             return .ticket(n)
+        case "bac", "bác", "giu", "giữ":
+            guard parts.count > 2, let n = Int64(parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "#"))),
+                  let d = PointDecision.parse((name.hasPrefix("b") ? "bác " : "giữ ") + parts.dropFirst(2).joined(separator: " ")) else { return .unknown(name) }
+            return .points(itemId: n, d)
         case "log":
             let item = parts.count > 1 ? Int64(parts[1].trimmingCharacters(in: CharacterSet(charactersIn: "#"))) : nil
             let lines = parts.count > 2 ? Int(parts[2]) ?? 25 : 25
@@ -136,6 +142,8 @@ public enum TelegramCommand: Equatable, Sendable {
         ("tickets", "🟡 Ticket đang chờ sếp"),
         ("status", "📊 Việc đang chạy, chi phí"),
         ("log", "📜 Log lượt đang chạy (/log 30: ticket #30)"),
+        ("bac", "✋ Bác ý review: /bac 31 3 5 lý do"),
+        ("giu", "↩️ Giữ lại ý đã bác: /giu 31 3"),
         ("stop", "⛔️ DỪNG KHẨN mọi tiến trình"),
         ("resume", "▶️ Gỡ DỪNG"),
         ("help", "❔ Cách dùng"),
@@ -154,7 +162,51 @@ public enum TelegramCommand: Equatable, Sendable {
     /stop: DỪNG KHẨN · /resume: gỡ DỪNG
 
     💬 Trả lời (reply) tin báo của một ticket bằng chữ: lời đó thành ý của sếp cho bước sau.
+    ✋ Ý review: bấm «📋 Các ý», bấm ✋ để bác. Reply tin danh sách «3 5 lý do» để bác kèm lý do, «giữ 3» để giữ lại.
+       Hoặc lệnh /bac 31 3 lý do · /giu 31 3.
     """
+}
+
+/// The owner's word on points of a review, typed on the phone: «3», «3 5 đã có test», «bác 2,4: ngoài phạm vi», «giữ 3».
+public struct PointDecision: Equatable, Sendable {
+    public var indexes: [Int]
+    /// true: set aside (the next round leaves them); false: kept (open again).
+    public var reject: Bool
+    public var reason: String
+
+    public init(indexes: [Int], reject: Bool, reason: String = "") {
+        self.indexes = indexes; self.reject = reject; self.reason = reason
+    }
+
+    public static func parse(_ text: String) -> PointDecision? {
+        var rest = Substring(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let folded = rest.lowercased().folding(options: [.diacriticInsensitive], locale: Locale(identifier: "vi"))
+            .replacingOccurrences(of: "đ", with: "d")
+        var reject = true
+        for (word, isReject) in [("mo lai", false), ("giu", false), ("mo", false), ("bac", true), ("bo", true)] where folded.hasPrefix(word) {
+            // A whole word only: «bỏ» yes, «bot» no.
+            let after = folded.dropFirst(word.count).first
+            guard after == nil || after == " " || after == ":" || after!.isNumber else { continue }
+            reject = isReject
+            rest = rest.dropFirst(word.count)
+            break
+        }
+        var indexes: [Int] = []
+        var i = rest.startIndex
+        // Numbers at the head, apart by spaces, commas or «và»; what follows is the reason.
+        while i < rest.endIndex {
+            let tail = rest[i...]
+            if let c = tail.first, c == " " || c == "," || c == "#" { i = rest.index(after: i); continue }
+            if tail.lowercased().hasPrefix("và ") || tail.lowercased().hasPrefix("va ") { i = rest.index(i, offsetBy: 3); continue }
+            let digits = tail.prefix { $0.isNumber }
+            guard !digits.isEmpty, let n = Int(digits) else { break }
+            if !indexes.contains(n) { indexes.append(n) }
+            i = rest.index(i, offsetBy: digits.count)
+        }
+        guard !indexes.isEmpty else { return nil }
+        let reason = rest[i...].trimmingCharacters(in: CharacterSet(charactersIn: " :-–—.,").union(.whitespacesAndNewlines))
+        return PointDecision(indexes: indexes, reject: reject, reason: reject ? reason : "")
+    }
 }
 
 /// What a button carries (`callback_data`, at most 64 bytes).
@@ -180,6 +232,10 @@ public enum TelegramAction: Equatable, Sendable {
     case codeContinue(Int64)
     /// The whole review text (the short digest is the default).
     case reviewFull(Int64)
+    /// The points of the current review, one button each to set aside or keep.
+    case points(Int64)
+    /// Set point `index` of review `reviewId` of ticket `itemId` aside (`reject`) or keep it.
+    case point(itemId: Int64, reviewId: Int64, index: Int, reject: Bool)
 
     public enum Kind: String, Sendable { case allow = "a", similar = "s", deny = "d", full = "f" }
 
@@ -203,6 +259,8 @@ public enum TelegramAction: Equatable, Sendable {
         case .packetText(let i): return "goi:\(i)"
         case .codeContinue(let i): return "code:\(i)"
         case .reviewFull(let i): return "revfull:\(i)"
+        case .points(let i): return "pts:\(i)"
+        case .point(let i, let r, let n, let reject): return "\(reject ? "ptx" : "pto"):\(i):\(r):\(n)"
         }
     }
 
@@ -217,6 +275,9 @@ public enum TelegramAction: Equatable, Sendable {
         if head == "home" { return .projects }
         if head == "wait" { return .waiting }
         if head == "p", parts.count == 3, let id = UUID(uuidString: parts[1]), let k = Kind(rawValue: parts[2]) { return .permission(id, k) }
+        if head == "ptx" || head == "pto", parts.count == 4, let i = Int64(parts[1]), let r = Int64(parts[2]), let n = Int(parts[3]) {
+            return .point(itemId: i, reviewId: r, index: n, reject: head == "ptx")
+        }
         guard parts.count == 2, let n = Int64(parts[1]) else { return nil }
         switch head {
         case "plan": return .approvePlanAndCode(n)
@@ -232,6 +293,7 @@ public enum TelegramAction: Equatable, Sendable {
         case "goi": return .packetText(n)
         case "code": return .codeContinue(n)
         case "revfull": return .reviewFull(n)
+        case "pts": return .points(n)
         default: return nil
         }
     }
@@ -316,6 +378,11 @@ public enum TelegramText {
     /// Telegram refuses messages above 4096 characters: keep the end of long text (a log's newest lines).
     public static func tail(_ s: String, max: Int = 3500) -> String {
         s.count <= max ? s : "…" + String(s.suffix(max))
+    }
+
+    /// «claude-opus-5-5» → «opus-5-5»: a button has little room; other names stay.
+    public static func shortModel(_ model: String) -> String {
+        model.hasPrefix("claude-") ? String(model.dropFirst("claude-".count)) : model
     }
 
     public static func head(_ s: String, max: Int = 1200) -> String {
@@ -512,16 +579,21 @@ public enum TelegramMenu {
 
     /// The owner's quick moves for a ticket in this state; laptop-only work is left out. `reviewAccepted`: the review of the
     /// current round lets the owner merge (`OwnerMergeReview.allowed`: accepted, or every point skipped).
-    public static func actions(for id: Int64, state: ItemState, reviewAccepted: Bool, resultOffered: Bool) -> [[(String, TelegramAction)]] {
+    /// `coder`: the model the code buttons will use, shown on them («🔁 Vòng sau · opus-5-5»). `points`: the review's points
+    /// (open, set aside) behind «📋 Các ý».
+    public static func actions(for id: Int64, state: ItemState, reviewAccepted: Bool, resultOffered: Bool,
+                               coder: String? = nil, points: Int = 0) -> [[(String, TelegramAction)]] {
+        let by = coder.map { " · " + TelegramText.shortModel($0) } ?? ""
         switch state {
         case .draft: return [[("🧠 Lập kế hoạch", .planPrepare(id))]]
-        case .planReady: return [[("✅ Duyệt & code", .approvePlanAndCode(id)), ("🧠 Lập lại theo ý sếp", .planPrepare(id))]]
-        case .planApproved: return [[("▶️ Code vòng 1", .codeContinue(id))]]
+        case .planReady: return [[("✅ Duyệt & code" + by, .approvePlanAndCode(id))], [("🧠 Lập lại theo ý sếp", .planPrepare(id))]]
+        case .planApproved: return [[("▶️ Code vòng 1" + by, .codeContinue(id))]]
         case .resultReady:
-            var row: [(String, TelegramAction)] = [("🔁 Làm vòng sau", .nextRound(id))]
-            if reviewAccepted, resultOffered { row.append(("🔀 Merge…", .mergeAsk(id))) }
-            return [row]
-        case .failed: return [[("🔁 Code tiếp", .codeContinue(id)), ("🧠 Lập lại kế hoạch", .planPrepare(id))]]
+            var rows: [[(String, TelegramAction)]] = [[("🔁 Làm vòng sau" + by, .nextRound(id))]]
+            if reviewAccepted, resultOffered { rows[0].append(("🔀 Merge…", .mergeAsk(id))) }
+            if points > 0 { rows.append([("📋 Các ý (\(points)) · bác/giữ", .points(id))]) }
+            return rows
+        case .failed: return [[("🔁 Code tiếp" + by, .codeContinue(id))], [("🧠 Lập lại kế hoạch", .planPrepare(id))]]
         default: return []
         }
     }
@@ -566,6 +638,32 @@ public enum ReviewDigest {
         let t = f.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let first = t.split(whereSeparator: { $0 == "\n" }).first.map(String.init) ?? t
         return TelegramText.head(first, max: max)
+    }
+
+    /// «📋 Các ý»: every point of the current review with its number, what the owner decided, and how to decide from the phone.
+    public static func points(itemId: Int64, review: ReviewRecord, reviews: [ReviewRecord], findings: [ReviewFinding]) -> String {
+        let mine = findings.filter { $0.reviewId == review.id }.sorted { $0.index < $1.index }
+        let open = mine.filter { $0.disposition == .open }.count
+        let aside = mine.filter { $0.disposition == .rejected }.count
+        var lines = ["📋 <b>#\(itemId) · ý review vòng \(review.subRound + 1)</b> · \(TelegramText.html(review.model))",
+                     "\(open) cần sửa" + (aside > 0 ? " · \(aside) sếp bác" : "") + (mine.count - open - aside > 0 ? " · \(mine.count - open - aside) đã sửa" : "")]
+        for f in mine {
+            var line = "\n<b>\(f.index).</b> \(severity(f.severity)) \(TelegramText.readable(gist(f, max: 220)))"
+            if !f.location.isEmpty { line += "\n    <code>\(TelegramText.html(TelegramText.head(f.location, max: 80)))</code>" }
+            var notes: [String] = []
+            if !f.continues.isEmpty { notes.append(origin(f, reviews: reviews)) }
+            if f.skippable { notes.append("review: có thể bỏ qua") }
+            if f.outOfScope { notes.append("ngoài phạm vi") }
+            switch f.disposition {
+            case .open: break
+            case .fixed: notes.append("☑️ đã sửa")
+            case .rejected: notes.append("✋ sếp bác" + (f.reason.isEmpty ? "" : ": " + TelegramText.html(TelegramText.head(f.reason, max: 120))))
+            }
+            if !notes.isEmpty { line += "\n    <i>↳ \(notes.joined(separator: " · "))</i>" }
+            lines.append(line)
+        }
+        lines.append("\n<i>✋ bác: vòng sau không sửa ý đó. Bác hết thì Merge được. Reply tin này «3 5 lý do» để bác kèm lý do, «giữ 3» để giữ lại.</i>")
+        return lines.joined(separator: "\n")
     }
 
     public static func render(reviews: [ReviewRecord], findings: [ReviewFinding], maxPoints: Int = 6) -> String {

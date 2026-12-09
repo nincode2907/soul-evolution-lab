@@ -141,6 +141,52 @@ struct TelegramTests {
         #expect(TelegramMenu.need(.resultReady) == "duyệt kết quả")
     }
 
+    /// #31 (09/12/2026): the plan was coded with opus, «Làm vòng sau» from the phone ran sonnet. The buttons now say which model.
+    @Test func codeButtonsNameTheirModelAndPointsHaveTheirOwnButton() {
+        let rows = TelegramMenu.actions(for: 31, state: .resultReady, reviewAccepted: false, resultOffered: false, coder: "claude-opus-5-5", points: 9)
+        #expect(rows.map { $0.map(\.0) } == [["🔁 Làm vòng sau · opus-5-5"], ["📋 Các ý (9) · bác/giữ"]])
+        #expect(rows.flatMap { $0.map(\.1) } == [.nextRound(31), .points(31)])
+        #expect(TelegramMenu.actions(for: 31, state: .planReady, reviewAccepted: false, resultOffered: false, coder: "gpt-6.2-sol")[0][0].0 == "✅ Duyệt & code · gpt-6.2-sol")
+        for a in [TelegramAction.points(31), .point(itemId: 31, reviewId: 165, index: 3, reject: true), .point(itemId: 31, reviewId: 165, index: 12, reject: false)] {
+            #expect(TelegramAction.parse(a.data) == a)
+            #expect(a.data.utf8.count <= 64)
+        }
+    }
+
+    @Test func pointDecisionsReadTheWayTheOwnerTypes() {
+        #expect(PointDecision.parse("3") == PointDecision(indexes: [3], reject: true))
+        #expect(PointDecision.parse("3 5 đã có test riêng") == PointDecision(indexes: [3, 5], reject: true, reason: "đã có test riêng"))
+        #expect(PointDecision.parse("bác 2,4: ngoài phạm vi") == PointDecision(indexes: [2, 4], reject: true, reason: "ngoài phạm vi"))
+        #expect(PointDecision.parse("Bỏ #7 và 8") == PointDecision(indexes: [7, 8], reject: true))
+        #expect(PointDecision.parse("giữ 3") == PointDecision(indexes: [3], reject: false))
+        #expect(PointDecision.parse("mở lại 3, 4") == PointDecision(indexes: [3, 4], reject: false))
+        #expect(PointDecision.parse("làm tiếp đi") == nil)          // a note for the next step, not a decision
+        #expect(PointDecision.parse("bot 3") == nil)
+        #expect(TelegramCommand.parse("/bac 31 3 5 lý do") == .points(itemId: 31, PointDecision(indexes: [3, 5], reject: true, reason: "lý do")))
+        #expect(TelegramCommand.parse("/giu #31 3") == .points(itemId: 31, PointDecision(indexes: [3], reject: false)))
+        #expect(TelegramCommand.parse("/bac 31") == .unknown("bac"))
+    }
+
+    @Test func pointsScreenNumbersEveryPointWithTheOwnersDecision() {
+        let review = ReviewRecord(id: 165, projectId: "p", itemId: 31, subRound: 4, provider: "codex", model: "gpt-6.2-sol", commit: "c", verdict: "revise", text: "", createdAt: "")
+        var a = ReviewFinding(reviewId: 165, index: 1, severity: .major, location: "src/a.rs:10", text: "Thiếu kiểm tra lỗi.")
+        a.gist = "Thiếu kiểm tra lỗi khi gọi codex-server."
+        var b = ReviewFinding(reviewId: 165, index: 2, severity: .minor, location: "", text: "Tên biến khó đọc.")
+        b.disposition = .rejected
+        b.reason = "để sau"
+        var c = ReviewFinding(reviewId: 165, index: 3, severity: .medium, location: "", text: "Thiếu test.")
+        c.disposition = .fixed
+        let other = ReviewFinding(reviewId: 160, index: 1, severity: .major, location: "", text: "Ý vòng cũ.")
+        let html = ReviewDigest.points(itemId: 31, review: review, reviews: [review], findings: [a, b, c, other])
+        #expect(html.contains("ý review vòng 5</b> · gpt-6.2-sol"))
+        #expect(html.contains("1 cần sửa · 1 sếp bác · 1 đã sửa"))
+        #expect(html.contains("<b>1.</b> 🔴 <b>NẶNG</b> Thiếu kiểm tra lỗi khi gọi codex-server."))
+        #expect(html.contains("<code>src/a.rs:10</code>"))
+        #expect(html.contains("✋ sếp bác: để sau"))
+        #expect(html.contains("☑️ đã sửa"))
+        #expect(!html.contains("Ý vòng cũ"))
+    }
+
     /// #30 after vòng 3 (08/12/2026): what the «SẾP CẦN QUYẾT» box showed, now on the phone.
     @Test func reviewDigestShowsRoundsThenOpenPointsWithWeight() {
         func review(_ id: Int64, _ sub: Int, _ verdict: String, _ text: String = "") -> ReviewRecord {
