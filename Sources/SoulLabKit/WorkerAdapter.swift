@@ -29,6 +29,8 @@ public struct WorkerRunResult: Sendable {
     public let limitSuspected: Bool
     /// Tokens × the model's price (0 when the price is unknown).
     public var costUSD: Double = 0
+    /// The lab stopped the run at `timeoutSeconds(for:)`: not a model error, not a limit.
+    public var timedOut: Bool = false
 }
 
 public enum WorkerAdapter {
@@ -347,9 +349,8 @@ public enum WorkerAdapter {
             auditCodexCommands(out.stdout, projectId: project.id, itemId: itemId, role: role, paths: paths)
         }
 
-        let combinedLower = (out.stdout + "\n" + out.stderr).lowercased()
-        let limitPatterns = ["rate limit", "quota", "429", "overloaded", "usage limit", "exhausted"]
-        let limitSuspected = out.exitCode != 0 && limitPatterns.contains { combinedLower.contains($0) }
+        let limitNote = out.exitCode != 0 ? limitSignal(stdout: out.stdout, stderr: out.stderr, timedOut: out.timedOut) : nil
+        let limitSuspected = limitNote != nil
 
         let parsed = parseOutput(provider: provider, stdout: out.stdout)
         let cost = PriceBook.load(paths: paths).cost(model: model, usage: parsed.usage)
@@ -376,7 +377,7 @@ public enum WorkerAdapter {
         )
 
         if limitSuspected {
-            throw WorkerError.rateLimitSuspected(out.stderr.isEmpty ? String(text.prefix(200)) : out.stderr)
+            throw WorkerError.rateLimitSuspected(limitNote ?? String(text.prefix(200)))
         }
 
         return WorkerRunResult(
@@ -388,8 +389,38 @@ public enum WorkerAdapter {
             exitCode: out.exitCode,
             logPath: logURL.path,
             limitSuspected: false,
-            costUSD: cost ?? 0
+            costUSD: cost ?? 0,
+            timedOut: out.timedOut
         )
+    }
+
+    /// What says the model's limit stopped the run, or nil. Only where a CLI reports its end: stderr, the last lines of the output,
+    /// and a `rate_limit_event` the API answered «rejected». The whole output is not searched: a 3 MB log of #33 (09/12/2026) had
+    /// «429» in some id and «quota» in code the AI read, and a run the lab stopped at its deadline was paused as «hạn mức».
+    public static func limitSignal(stdout: String, stderr: String, timedOut: Bool) -> String? {
+        guard !timedOut else { return nil }
+        let patterns = ["rate limit", "rate_limit_error", "usage limit", "quota exceeded", "insufficient_quota", "exceeded your current quota",
+                        "too many requests", "status 429", "http 429", "error 429", "code: 429", "\"429\"", "overloaded_error",
+                        "resource_exhausted", "resource exhausted", "limit reached", "hit your limit", "out of credits", "credit balance is too low"]
+        func hit(_ text: String) -> String? {
+            let low = text.lowercased()
+            return patterns.first { low.contains($0) }
+        }
+        let lines = stdout.split(separator: "\n", omittingEmptySubsequences: true)
+        // The API refused for a limit: `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected",…}}`.
+        for line in lines.suffix(200) where line.contains("\"rate_limit_event\"") && line.contains("\"status\":\"rejected\"") {
+            let kind = line.range(of: #""rateLimitType":"([a-z_]+)""#, options: .regularExpression).map { String(line[$0]).split(separator: "\"")[2] }
+            return "hạn mức" + (kind.map { " \($0)" } ?? "") + " của model đã hết"
+        }
+        if let p = hit(stderr) { return "stderr: …\(p)… " + String(stderr.trimmingCharacters(in: .whitespacesAndNewlines).suffix(200)) }
+        // The end of the output: the CLI's result or its last error, not the conversation before it (tool output, code, file text).
+        for line in lines.suffix(12).reversed() {
+            let l = String(line)
+            if l.contains("\"type\":\"rate_limit_event\"") || l.contains("\"type\":\"user\"") || l.contains("\"type\":\"assistant\"")
+                || l.contains("\"tool_result\"") || l.contains("\"type\":\"tool_progress\"") { continue }
+            if let p = hit(l) { return "…\(p)… " + String(l.suffix(200)) }
+        }
+        return nil
     }
 
     public static func parseOutput(provider: WorkerProvider, stdout: String) -> CLIOutput {

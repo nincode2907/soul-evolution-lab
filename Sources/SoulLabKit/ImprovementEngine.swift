@@ -151,6 +151,23 @@ public final class ImprovementEngine: @unchecked Sendable {
         }
     }
 
+    /// A code run the CLI ended for a model limit leaves the ticket «Tạm dừng (hạn mức)», with its buttons, instead of «Đang làm»
+    /// with none (#33, 09/12/2026: the limit error went past the code step and the ticket stayed «working» until a restart).
+    func pausingOnLimit<T>(_ item: ImprovementItem, _ body: () throws -> T) throws -> T {
+        do {
+            return try body()
+        } catch WorkerError.rateLimitSuspected(let msg) {
+            try? db.transitionItem(id: item.id, to: .pausedLimit, actor: "engine", note: "Nghi chạm hạn mức: " + String(msg.prefix(300)))
+            throw WorkerError.rateLimitSuspected(msg)
+        }
+    }
+
+    /// «AI chạy quá 60 phút nên lab dừng…» for a run the lab stopped; «… (exit 2)» for one that failed by itself.
+    static func failNote(_ r: WorkerRunResult, _ what: String) -> String {
+        guard r.timedOut else { return "\(what) (exit \(r.exitCode))" }
+        return "AI chạy quá \(WorkerAdapter.timeoutSeconds(for: .implement) / 60) phút nên lab dừng. Phần đã làm còn trong worktree: bấm «Code tiếp» để làm nốt."
+    }
+
     /// At launch nothing runs yet, so a ticket still «Đang lập kế hoạch / Đang làm / Đang đo» was cut off when the lab quit
     /// (or hung and was force-quit): it goes to «Lỗi» with a note, so its buttons come back instead of waiting forever.
     @discardableResult
@@ -225,14 +242,16 @@ public final class ImprovementEngine: @unchecked Sendable {
             ownerNote: ownerNote
         )
 
-        let runRes = try WorkerAdapter.run(
-            paths: paths, db: db, project: project, item: item,
-            role: .implement, provider: workerProvider, model: workerModel, effort: workerEffort,
-            brief: implPacket.content, cwd: wtURL.path, onLogPathReady: onLogPathReady
-        )
+        let runRes = try pausingOnLimit(item) {
+            try WorkerAdapter.run(
+                paths: paths, db: db, project: project, item: item,
+                role: .implement, provider: workerProvider, model: workerModel, effort: workerEffort,
+                brief: implPacket.content, cwd: wtURL.path, onLogPathReady: onLogPathReady
+            )
+        }
         guard runRes.ok else {
-            try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: "Worker thực thi lỗi (exit \(runRes.exitCode))")
-            throw WorkerError.executionFailed("Worker thất bại (xem log: \(runRes.logPath))")
+            try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: Self.failNote(runRes, "Worker thực thi lỗi"))
+            throw WorkerError.executionFailed(Self.failNote(runRes, "Worker thất bại") + " (xem log: \(runRes.logPath))")
         }
 
         return try finishCode(project: project, item: item, worktreePath: wtURL.path, baseCommit: baseCommit,
@@ -444,14 +463,16 @@ public final class ImprovementEngine: @unchecked Sendable {
             extraInstruction: "Đây là vòng code thứ \(nextSub + 1) của ticket (CODE LẠI sau review, sếp đã duyệt).\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\n\(Self.reworkRules)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay)."
         )
 
-        let runRes = try WorkerAdapter.run(
-            paths: paths, db: db, project: project, item: item,
-            role: .implement, provider: workerProvider, model: workerModel, effort: workerEffort,
-            brief: reworkPacket.content, cwd: wtPath, onLogPathReady: onLogPathReady
-        )
+        let runRes = try pausingOnLimit(item) {
+            try WorkerAdapter.run(
+                paths: paths, db: db, project: project, item: item,
+                role: .implement, provider: workerProvider, model: workerModel, effort: workerEffort,
+                brief: reworkPacket.content, cwd: wtPath, onLogPathReady: onLogPathReady
+            )
+        }
         guard runRes.ok else {
-            try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: "Worker code lại lỗi (exit \(runRes.exitCode))")
-            throw WorkerError.executionFailed("Worker code lại thất bại (xem log: \(runRes.logPath))")
+            try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: Self.failNote(runRes, "Worker code lại lỗi"))
+            throw WorkerError.executionFailed(Self.failNote(runRes, "Worker code lại thất bại") + " (xem log: \(runRes.logPath))")
         }
 
         return try finishCode(project: project, item: item, worktreePath: wtPath, baseCommit: baseCommit,

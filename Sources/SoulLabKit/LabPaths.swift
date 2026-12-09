@@ -94,6 +94,8 @@ public struct CommandOutput: Sendable {
     public let stdout: String
     public let stderr: String
     public let durationMs: Int
+    /// The lab stopped it at its deadline (its exit code is then the signal's, not the program's).
+    public var timedOut: Bool = false
 }
 
 /// The way back into a running process for `ProcessRunner.run(onStdoutLine:)`: answer on its stdin, close the stdin
@@ -273,6 +275,9 @@ public enum ProcessRunner {
         // `waitUntilExit` held the lab in «Đang lập kế hoạch» with no end). The log says why the run stopped.
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         var terminatedAt: Date?
+        // The whole tree, read before the shell dies: `sh scripts/build-app.sh` → swift-build → swift-frontend. Killing only the shell
+        // left the compiler running for half an hour with the `.build` lock and gigabytes of memory (#26, 09/12/2026).
+        var tree: [pid_t] = []
         var finished = false
         while !finished {
             let now = Date()
@@ -281,13 +286,15 @@ public enum ProcessRunner {
                 let left = killGraceSeconds - now.timeIntervalSince(t)
                 if left <= 0 {
                     appendLog(Data("[My Lab] Tiến trình không chịu dừng sau \(Int(killGraceSeconds)) giây: buộc dừng (SIGKILL).\n".utf8))
-                    kill(process.processIdentifier, SIGKILL)
+                    for pid in tree + [process.processIdentifier] { kill(pid, SIGKILL) }
                     break
                 }
                 wait = min(wait, left)
             } else if now >= deadline {
                 appendLog(Data("\n[My Lab] Hết giờ \(Int(timeoutSeconds)) giây: dừng tiến trình.\n".utf8))
+                tree = descendants(of: process.processIdentifier)
                 process.terminate()
+                for pid in tree { kill(pid, SIGTERM) }
                 terminatedAt = now
                 wait = min(wait, killGraceSeconds)
             } else {
@@ -297,6 +304,13 @@ public enum ProcessRunner {
         }
         // After a SIGKILL the end follows at once; never block on a process that did not report it.
         if !finished { _ = exited.wait(timeout: .now() + 5) }
+        // The shell may end at SIGTERM while a child ignores it: no child outlives a run that was stopped.
+        if terminatedAt != nil {
+            let left = tree.filter { kill($0, 0) == 0 }
+            if !left.isEmpty {
+                DispatchQueue.global().asyncAfter(deadline: .now() + killGraceSeconds) { for pid in left { kill(pid, SIGKILL) } }
+            }
+        }
         _ = group.wait(timeout: .now() + 5)
 
         let durationMs = Int(Date().timeIntervalSince(start) * 1000)
@@ -304,7 +318,8 @@ public enum ProcessRunner {
             exitCode: process.isRunning ? 137 : process.terminationStatus,
             stdout: String(data: outData, encoding: .utf8) ?? "",
             stderr: String(data: errData, encoding: .utf8) ?? "",
-            durationMs: durationMs
+            durationMs: durationMs,
+            timedOut: terminatedAt != nil
         )
     }
 
@@ -315,12 +330,34 @@ public enum ProcessRunner {
         lock.lock()
         let procs = Array(runningProcesses.values)
         lock.unlock()
+        var children: [pid_t] = []
         for p in procs where p.isRunning {
+            children += descendants(of: p.processIdentifier)
             p.terminate()
         }
+        for pid in children { kill(pid, SIGTERM) }
         // The owner pressed Stop: a CLI that ignores SIGTERM must not keep the run going.
         DispatchQueue.global().asyncAfter(deadline: .now() + killGraceSeconds) {
             for p in procs where p.isRunning { kill(p.processIdentifier, SIGKILL) }
+            for pid in children where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
         }
+    }
+
+    /// Every process under `pid` (children, their children…), deepest last.
+    public static func descendants(of pid: pid_t) -> [pid_t] {
+        var out: [pid_t] = []
+        var queue = [pid]
+        while let parent = queue.popLast() {
+            var buffer = [pid_t](repeating: 0, count: 256)
+            let bytes = proc_listchildpids(parent, &buffer, Int32(buffer.count * MemoryLayout<pid_t>.size))
+            guard bytes > 0 else { continue }
+            // The call returns a count of pids on some systems and a byte size on others: take whichever fits the buffer.
+            let n = Int(bytes) <= buffer.count ? Int(bytes) : Int(bytes) / MemoryLayout<pid_t>.size
+            for child in buffer.prefix(n) where child > 0 && !out.contains(child) {
+                out.append(child)
+                queue.append(child)
+            }
+        }
+        return out
     }
 }
