@@ -314,8 +314,11 @@ struct SoulLabKitTests {
     func workerArgumentsNeverSkipPermissions() {
         for provider in WorkerProvider.allCases {
             for role in WorkerRole.allCases {
-                let args = WorkerAdapter.buildArguments(provider: provider, role: role, model: "sonnet", effort: "medium")
-                #expect(!args.contains("--dangerously-skip-permissions"))
+                for mode in WorkerPermissionMode.allCases {
+                    let args = WorkerAdapter.buildArguments(provider: provider, role: role, model: "sonnet", effort: "medium", permission: mode)
+                    #expect(!args.contains("--dangerously-skip-permissions"))
+                    #expect(!args.contains("--dangerously-bypass-approvals-and-sandbox"))
+                }
             }
         }
         let readClaude = WorkerAdapter.buildArguments(provider: .claude, role: .propose, model: "sonnet", effort: "medium")

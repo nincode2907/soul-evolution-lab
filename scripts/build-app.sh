@@ -6,7 +6,10 @@ set -eu
 
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 APP="$REPO/dist/My Lab.app"
-VERSION=${SOUL_LAB_VERSION:-1.0.0}
+# Version: SOUL_LAB_VERSION, else the latest git tag (v1.9.1 → 1.9.1), else 1.0.0.
+TAG=$(git -C "$REPO" describe --tags --abbrev=0 2>/dev/null || true)
+VERSION=${SOUL_LAB_VERSION:-${TAG#v}}
+VERSION=${VERSION:-1.0.0}
 BUILD=$(date -u +%Y%m%d%H%M)
 
 cd "$REPO"

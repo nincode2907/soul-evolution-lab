@@ -45,7 +45,7 @@ public struct PriceBook: Sendable {
     }
 
     public static let empty = PriceBook(prices: [:])
-    public static let sourceURL = URL(fileURLWithPath: "/Users/buivannin/Desktop/workspace/personal/codex-server/data/models.json")
+    public static let sourceURL = URL(fileURLWithPath: NSHomeDirectory() + "/Desktop/workspace/personal/codex-server/data/models.json")
 
     /// Reads `models[].specs.api_price` of a codex-server `models.json`.
     public static func parse(_ data: Data) -> PriceBook {

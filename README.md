@@ -1,6 +1,6 @@
 # My Lab (Soul Evolution Lab)
 
-Ứng dụng macOS gốc viết bằng **Swift / SwiftUI** làm trạm điều hành vòng tiến hóa cho SoulCore (và về sau nhiều dự án): xem trạng thái & git, đọc bằng chứng từ DB chỉ đọc, theo dõi ngân sách ngày, lập kế hoạch cải tiến với `claude` / `agy`, chạy trong worktree cô lập, đo kiểm và duyệt Merge/Discard.
+Ứng dụng macOS gốc viết bằng **Swift / SwiftUI** làm trạm điều hành vòng tiến hóa cho SoulCore (và về sau nhiều dự án): xem trạng thái & git, đọc bằng chứng từ DB chỉ đọc, theo dõi ngân sách ngày, lập kế hoạch cải tiến với `claude` / `codex` / `agy` (bật tắt từng nhà cung cấp trong Cài đặt), chạy trong worktree cô lập, đo kiểm và duyệt Merge/Discard.
 
 Thiết kế chi tiết: [docs/design.md](docs/design.md).
 
@@ -21,6 +21,8 @@ Lab bao trọn vòng đời project của chủ sở hữu: **khởi tạo → c
 - **Tạo project mới:** danh sách việc theo loại project (thư mục, git, tệp nền, khối cổng Dev Hub, Docker hoặc manifest, đăng ký lab, AI dựng nền theo skill `project-ai-bootstrap`, commit, GitHub riêng tư); bấm **Khởi tạo** thì từng dòng tick dần, lỗi ở đâu dừng ở đó và **Chạy tiếp** được.
 - **Vận hành & Phát hành** (theo project): bật / tắt / khởi động lại / log, sức khỏe, khóa `.env` còn thiếu (chỉ so tên khóa), phát hành có điểm quay lại, quét log lỗi thành ticket.
 - Cổng và tên miền đọc từ `dev-hub/projects.yml`; lab không giữ danh sách cổng riêng.
+- Ticket của chính project My Lab: sau khi Merge, lab tự chạy `scripts/build-app.sh` và mở lại app (chờ việc đang chạy xong), để app đang dùng không cũ hơn `main`.
+- Project ngoài SoulCore chỉ có cửa “Lệnh kiểm”: mỗi project phải có ít nhất một lệnh kiểm (Cài đặt project), nếu không Merge không có gì chặn.
 
 ## Sửa My Lab ngay trong lab (từ 03/12/2026)
 
@@ -54,7 +56,7 @@ Bộ hồi quy (mặc định SoulCore: `base-suite-v1`, `doc-export-v1`, `inten
 ## Cài đặt & Chạy
 
 ```bash
-# Chạy bộ unit test của lõi SoulLabKit (57 bài; không gọi model, không đụng ~/.soul-lab, dùng repo git tạm và tệp mẫu trong Tests/SoulLabKitTests/Fixtures)
+# Chạy bộ unit test của lõi SoulLabKit (198 bài; không gọi model, không đụng ~/.soul-lab, dùng repo git tạm và tệp mẫu trong Tests/SoulLabKitTests/Fixtures)
 swift test
 
 # Build ứng dụng macOS (.app)

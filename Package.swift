@@ -1,7 +1,7 @@
 // swift-tools-version:5.10
 // Soul Evolution Lab — Native macOS control plane for SoulCore evolution (SwiftPM only, zero external dependencies).
 //   swift test                → SoulLabKit unit tests
-//   sh scripts/build-app.sh   → dist/Soul Evolution Lab.app
+//   sh scripts/build-app.sh   → dist/My Lab.app
 import PackageDescription
 
 let package = Package(

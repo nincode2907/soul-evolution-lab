@@ -460,7 +460,7 @@ public final class LabDatabase: @unchecked Sendable {
         "php-lint": #"docker run --rm -v "$PWD:/src:ro" -w /src soulcore-p0-app sh -c 'find app config routes database tests -name "*.php" -print0 | xargs -0 -n1 -P4 php -l >/dev/null'"#,
     ]
 
-    public func seedDefaultSoulCoreIfNeeded(soulCorePath: String = "/Users/buivannin/Desktop/workspace/personal/soul-core") throws {
+    public func seedDefaultSoulCoreIfNeeded(soulCorePath: String = NSHomeDirectory() + "/Desktop/workspace/personal/soul-core") throws {
         let existing = try listProjects()
         if !existing.isEmpty {
             for var project in existing where project.verifyCommands == Self.legacySoulCoreVerifyCommands {

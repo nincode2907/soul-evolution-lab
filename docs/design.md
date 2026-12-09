@@ -2,6 +2,8 @@
 
 Cập nhật: 20/11/2026 (mục 8 thêm 21/11 sáng, mục 9 thêm 21/11 chiều). Bản này đã viết lại hoàn toàn theo các quyết định đã chốt của chủ sở hữu (L1–L9 và Q15–Q27 trong `soul-core/docs/evolution/decisions.md`): **ứng dụng Mac gốc viết bằng Swift**, **không có job đêm của lab**, dữ liệu nằm ở `~/.soul-lab/`, đọc MySQL của Soul qua tài khoản chỉ đọc `soullab_ro`, và hỗ trợ nhiều dự án ngay từ lược đồ đầu tiên.
 
+> **Đã đổi sau bản này:** từ 03/12/2026 lab được khởi động lại service và `git push` ở màn Vận hành & Phát hành ([ecosystem.md](ecosystem.md)), có thêm “Sửa My Lab” ([tweak.md](tweak.md)), và gọi được ba CLI `claude` / `codex` / `agy`. Các câu “không `git push`, không khởi động lại container” bên dưới chỉ còn đúng cho vòng cải tiến (ticket → worktree → Merge).
+
 ## 1. Tóm tắt và ranh giới
 
 1. **Lab là gì:** ứng dụng macOS gốc (`My Lab.app`) đóng vai trò **mặt phẳng điều khiển** cho vòng tiến hóa của SoulCore (và về sau là các dự án khác): đọc trạng thái & git, xem bằng chứng thật từ DB chỉ đọc, theo dõi ngân sách ngày (400M token / 4.000 lượt gọi), tạo mục cải tiến, lập kế hoạch bằng `claude` hoặc `agy` (1 model hoặc giao thức 3 vòng), chạy thực thi trong worktree cô lập, đo trước/sau, xem diff và chỉ gộp khi chủ sở hữu bấm **Merge**.
@@ -196,3 +198,14 @@ Dự án không có plugin tiến hóa chỉ cần cửa `verify` (các cửa kh
 - Đã kiểm với dữ liệu thật: hình dạng `result.json` của base/capability/memory (có `summary.proposal`), quét ca dao động, đếm khóa trần regex (khớp baseline), `php-lint` (thoát 0 với mã tốt, 124 với lỗi cú pháp), lệnh test trên worktree (một bài thật chạy được), cách gọi `agy` đúng lệnh của sếp (một lượt thật, trả chữ thuần), đầu ra PHPUnit 12.5 thật.
 - Chưa kiểm được: câu SQL “lượt chat gần nhất” (chưa có `~/.soul-lab/secrets/mysql-ro.cnf` trên máy này), bộ goals (chưa từng chạy), chạy bộ test đầy đủ qua lab, giao diện (không chụp được màn hình khi chạy không đầu), vai `implement` qua lab trên SoulCore thật.
 - Quyết định đang chờ sếp: ba khóa tùy chọn; ngân sách 700 lần/mục và 1.200 lần/ngày của lab (lấy theo “mốc 700” của đợt capability); có nâng lab lên chạy lệnh bằng chứng của cấp (`soul:reliability-report`) trong container của sếp hay giữ cách dán kết quả.
+
+## 10. Phòng ý tưởng: từ dấu cộng đến lúc bắt tay vào làm (08/12/2026)
+
+Nút «Tạo project mới» ở Nhà mở một sheet lớn bốn bước (`IdeaRoomSheet`, logic ở `SoulLabKit/IdeaRoom.swift`, chạy ở `IdeaRoomStore`).
+
+1. **Ý tưởng**: tên, loại project, vài dòng ý tưởng; chọn người dẫn (bắt buộc) và trợ lý góp ý (tùy chọn, mặc định khác hãng người dẫn; «Góp ý sau mỗi lượt» hoặc «Chỉ khi tôi gọi»). Chưa ghi gì lên đĩa. «Khởi tạo luôn, bỏ qua bàn bạc» mở form khởi tạo cũ.
+2. **Bàn**: chat bên trái, bản thiết kế bên phải (Ý tưởng, Chức năng theo đợt, Kế hoạch theo mốc, Câu hỏi mở). Người dẫn trả JSON gồm lời nhắn, lựa chọn bấm nhanh và *toàn bộ* bản thiết kế; lab gộp vào bản cũ, giữ những gì sếp đã làm (dòng đã chốt mà chữ không đổi, tick, ticket, câu trả lời). Mỗi dòng có nhãn «Đã chốt / Đang bàn / AI đề xuất»; sếp bấm nhãn để chốt hoặc mở lại. Góp ý của trợ lý có ba nút: nhận (người dẫn sửa theo), hỏi người dẫn, bỏ qua.
+3. **Chốt**: xem trước bốn tệp sẽ ghi (`docs/idea.md`, `features.md`, `plan.md`, `ban-bac.md`) và các ticket; trợ lý rà lần cuối; rồi các bước khởi tạo như cũ, thêm bước «Tạo ticket» (mỗi mốc một ticket) và AI dựng nền đọc bản thiết kế.
+4. **Xây dựng**: kế hoạch thành checklist. AI tự tick các việc của mốc khi ticket của mốc được gộp; việc cần người dùng thử chỉ sếp tick; sếp bỏ tick kèm ghi chú (lab không tick lại việc đó). Tick lưu trong lab, không sửa `docs/plan.md` trong repo (để cây làm việc sạch khi gộp ticket).
+
+Mọi lượt model là lời gọi chỉ đọc từ một thư mục trống (`~/.soul-lab/ideas/work`), không gửi mã của project nào. Log trực tiếp của lượt đang chạy hiện ở đáy mỗi bước (`logs/job-idea-…`). Nháp lưu ở `~/.soul-lab/ideas/<id>.json` sau mỗi thay đổi; nháp chưa thành project hiện ở Nhà trong «Đang bàn ý tưởng», project có kế hoạch có nút «Kế hoạch x/y» trên thẻ.
