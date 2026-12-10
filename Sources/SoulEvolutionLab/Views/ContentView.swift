@@ -26,6 +26,17 @@ struct ContentView: View {
     @State private var refreshing = false
     @State private var refreshDone = false
     @State private var lastRefreshAt: Date?
+    /// Project the live log belongs to (t36), bound to the log file it was read from: «Lab cải tiến» of another project does not show it.
+    @State private var logProjectId: String?
+    @State private var logOwnerPath: String?
+    /// Region whose button is under the pointer in the edit-mode row (t35): its panel gets a dashed outline.
+    @State private var hoveredRegion: String?
+
+    /// The left column is folded away (t15).
+    private var sidebarCollapsed: Bool { TweakFlags.on("t15") && sidebarHidden }
+
+    /// The row «Khung trái / Khung phải / Màn đang xem» shows only in edit mode, outside a capture, with no popup on top (t35).
+    private var regionButtonsVisible: Bool { editMode.on && !editMode.capturing && tweaks.topPopup == nil }
 
     private var isSoulProject: Bool { store.selectedProject?.hasEvolutionPlugin == true }
 
@@ -40,16 +51,32 @@ struct ContentView: View {
         return store.projects.filter { $0.name.lowercased().contains(q) || $0.id.lowercased().contains(q) }
     }
 
+    /// Where the right panel and the screen in view are laid out (the body below), for regions picked from the button row (t35).
+    private static let mainPanelLine = #line
     var body: some View {
         ZStack {
             LiquidCanvasBackground()
 
             // Owner 02/12/2026: less padding, more room for the work.
-            HStack(spacing: 8) {
-                if !(TweakFlags.on("t15") && sidebarHidden) {
+            HStack(spacing: TweakFlags.on("t35") && sidebarCollapsed ? 0 : 8) {
+                if TweakFlags.on("t35") {
+                    // Always in the layout: the width folds 226↔0 while the column slides out and fades,
+                    // so the right panel widens in the same beat. The mask clips, leaving room for the shadow.
                     sidebarPanel
                         .frame(width: 226)
-                        .transition(.move(edge: .leading).combined(with: .opacity))
+                        .overlay { regionOutline("sidebar.panel", cornerRadius: 18) }
+                        .offset(x: sidebarCollapsed ? -226 : 0)
+                        .opacity(sidebarCollapsed ? 0 : 1)
+                        .frame(width: sidebarCollapsed ? 0 : 226, alignment: .leading)
+                        .mask(Rectangle().padding(-40))
+                        .allowsHitTesting(!sidebarCollapsed)
+                        .accessibilityHidden(sidebarCollapsed)
+                } else {
+                    if !(TweakFlags.on("t15") && sidebarHidden) {
+                        sidebarPanel
+                            .frame(width: 226)
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                    }
                 }
 
                 VStack(spacing: 0) {
@@ -61,6 +88,8 @@ struct ContentView: View {
                     // so a screen keeps its own state when the owner switches project (it reloads through its own onChange).
                     ZStack(alignment: .top) {
                         detailView
+                            .environment(\.liveLogProjectId, TweakFlags.on("t36") ? liveLogShown.project : nil)
+                            .environment(\.liveLogWaiting, TweakFlags.on("t36") && liveLogShown.waiting)
                             .id(String(describing: store.destination))
                             .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 12)), removal: .opacity))
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -68,9 +97,18 @@ struct ContentView: View {
                     .animation(.easeOut(duration: 0.24), value: String(describing: store.destination))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .clipped()
+                    .whenFlag("t35") {
+                        $0.editableFrame("main.screen", "Màn đang xem", line: Self.mainPanelLine)
+                            .overlay { regionOutline("main.screen", cornerRadius: 12) }
+                    }
                 }
                 .liquidGlassPanel(cornerRadius: 18, opacity: 0.50)
+                .whenFlag("t35") {
+                    $0.editableFrame("main.panel", "Cả khung phải", line: Self.mainPanelLine)
+                        .overlay { regionOutline("main.panel", cornerRadius: 18) }
+                }
             }
+            .whenFlag("t35") { $0.animation(.spring(response: 0.35, dampingFraction: 0.88), value: sidebarHidden) }
             // The panels start just under the window's three buttons (measured, plus a small gap),
             // not 8pt from the edge where the buttons sat on the sidebar.
             .padding(.top, (trafficLightBottom ?? 22) + 6)
@@ -85,7 +123,18 @@ struct ContentView: View {
                 Spacer()
                 HStack(alignment: .bottom, spacing: 12) {
                     Spacer()
-                    EditModeBar()
+                    if TweakFlags.on("t35") {
+                        VStack(alignment: .trailing, spacing: 8) {
+                            if regionButtonsVisible {
+                                regionButtonRow
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+                            EditModeBar()
+                        }
+                        .animation(.easeOut(duration: 0.18), value: editMode.on)
+                    } else {
+                        EditModeBar()
+                    }
                     // Out of the «before» picture while a region is photographed.
                     if !editMode.capturing { BasketCapsule() }
                 }
@@ -107,6 +156,8 @@ struct ContentView: View {
         .onChange(of: store.destination) { dest in
             if TweakFlags.on("t20"), dest != .settings { screenBeforeSettings = dest }
         }
+        // t36: recorded even with the flag off, so turning it back on mid-run already knows the log's project.
+        .onChange(of: store.activeLogPath) { path in recordLogOwner(path) }
         .onChange(of: store.isRunningSomething) { busy in
             // A new build waiting for a quiet moment: open it as soon as the running work ends.
             if !busy, tweaks.hasPendingRestart, tweaks.canRestart { tweaks.restartNow() }
@@ -116,6 +167,7 @@ struct ContentView: View {
         .onChange(of: store.isBusy) { busy in runClock.update(busy: busy, running: store.isRunningSomething) }
         .onAppear {
             runClock.update(busy: store.isBusy, running: store.isRunningSomething)
+            recordLogOwner(store.activeLogPath)
             // The window exists only after the first layout pass.
             DispatchQueue.main.async { measureTrafficLights() }
         }
@@ -134,6 +186,28 @@ struct ContentView: View {
                 .environmentObject(store)
                 .preferredColorScheme(store.preferredScheme)
         }
+    }
+
+    /// Binds the project to the log file it belongs to (t36).
+    private func recordLogOwner(_ path: String?) {
+        logOwnerPath = path
+        logProjectId = path.map(liveLogOwner)
+    }
+
+    /// Project of a log file (t36): the one named in «job-<project>-…»/«…-<project>-item…», else the running ticket's, else the selected one.
+    private func liveLogOwner(_ path: String) -> String {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        let named = store.projects.map(\.id)
+            .filter { name.hasPrefix("job-\($0)-") || name.contains("-\($0)-item") }
+            .max(by: { $0.count < $1.count })
+        return named ?? store.runningTicket?.projectId ?? store.selectedProjectId
+    }
+
+    /// Where the live log shows (t36): on its own project; while a ticket runs on a log not yet its own, on the ticket's project, waiting for the new log.
+    private var liveLogShown: (project: String?, waiting: Bool) {
+        let logProject = store.activeLogPath.flatMap { $0 == logOwnerPath ? logProjectId : liveLogOwner($0) }
+        if let ticketProject = store.runningTicket?.projectId, ticketProject != logProject { return (ticketProject, true) }
+        return (logProject, false)
     }
 
     /// Light/Dark in English for the appearance button; "Hệ thống" stays (t20).
@@ -369,6 +443,8 @@ struct ContentView: View {
         }
     }
 
+    /// Where the left column is laid out, for the region picked with «Khung trái» (t35).
+    private static let sidebarPanelLine = #line
     private var sidebarPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
             // App Brand Header
@@ -463,6 +539,90 @@ struct ContentView: View {
         }
         .padding(12)
         .liquidGlassPanel(cornerRadius: 18, opacity: 0.56)
+        .whenFlag("t35") { $0.editableFrame("sidebar.panel", "Cả khung trái", line: Self.sidebarPanelLine) }
+    }
+
+    /// Photographs one of the big panels and opens the request composer, like a region clicked in edit mode (t35).
+    /// «Màn đang xem» keeps its region id for the picture but points at the file of the screen in view.
+    private func pickRegion(_ id: String, _ title: String, line: Int) {
+        hoveredRegion = nil
+        var anchor = EditAnchor(id: id, title: title, file: EditAnchor.sourceRelative(#filePath), line: line)
+        if id == "main.screen" {
+            let src = screenSource
+            anchor.file = "SoulEvolutionLab/Views/\(src.file)"
+            anchor.line = Self.declarationLine(of: src.type, in: src.file)
+        }
+        tweaks.pick(anchor)
+    }
+
+    /// File and type of the screen `detailView` shows now (t35).
+    private var screenSource: (file: String, type: String) {
+        switch store.destination {
+        case .home: return ("HomeView.swift", "HomeView")
+        case .operate: return ("OperateView.swift", "OperateView")
+        case .overview: return isSoulProject ? ("OverviewView.swift", "OverviewView") : ("ProjectViews.swift", "ProjectOverviewView")
+        case .soulJourney: return isSoulProject ? ("SoulJourneyView.swift", "SoulJourneyView") : ("ProjectViews.swift", "ProjectJourneyView")
+        case .improvement: return ("ImprovementHubView.swift", "ImprovementHubView")
+        case .settings: return ("SettingsView.swift", "SettingsView")
+        }
+    }
+
+    /// Line of `struct <type>` in a file next to this one, read from the source so it never goes stale; 1 when not found.
+    private static func declarationLine(of type: String, in file: String, here: String = #filePath) -> Int {
+        let url = URL(fileURLWithPath: here).deletingLastPathComponent().appendingPathComponent(file)
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return 1 }
+        let lines = text.components(separatedBy: "\n")
+        return (lines.firstIndex { $0.hasPrefix("struct \(type):") || $0.hasPrefix("struct \(type) ") } ?? 0) + 1
+    }
+
+    /// Edit-mode row to pick a whole panel: the left column (when shown), the right panel, the screen in view (t35).
+    private var regionButtonRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "rectangle.dashed")
+            Text("Chọn khung:")
+                .font(.system(size: 12, weight: .semibold))
+            if !sidebarCollapsed {
+                regionButton("sidebar.panel", label: "Khung trái", title: "Cả khung trái", icon: "sidebar.left",
+                             line: Self.sidebarPanelLine, help: "Chọn cả cột trái (menu và danh sách dự án) làm một vùng.")
+            }
+            regionButton("main.panel", label: "Khung phải", title: "Cả khung phải", icon: "rectangle.righthalf.inset.filled",
+                         line: Self.mainPanelLine, help: "Chọn cả khung bên phải (thanh trên cùng và màn đang xem) làm một vùng.")
+            regionButton("main.screen", label: "Màn đang xem", title: "Màn đang xem", icon: "rectangle.inset.filled",
+                         line: Self.mainPanelLine, help: "Chọn riêng màn đang xem (không gồm thanh trên cùng) làm một vùng.")
+        }
+        .foregroundColor(.white)
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(LiquidPalette.accentBlue.opacity(0.92)))
+        .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+        .onDisappear { hoveredRegion = nil }
+    }
+
+    private func regionButton(_ id: String, label: String, title: String, icon: String, line: Int, help: String) -> some View {
+        Button {
+            pickRegion(id, title, line: line)
+        } label: {
+            Label(label, systemImage: icon)
+        }
+        .buttonStyle(LiquidGlassButtonStyle(prominent: hoveredRegion == id))
+        .help(help)
+        .onHover { inside in
+            if inside { hoveredRegion = id } else if hoveredRegion == id { hoveredRegion = nil }
+        }
+    }
+
+    /// Dashed outline over a panel while its button in the edit-mode row is under the pointer; never in a capture (t35).
+    @ViewBuilder
+    private func regionOutline(_ id: String, cornerRadius: CGFloat) -> some View {
+        if TweakFlags.on("t35"), regionButtonsVisible, hoveredRegion == id {
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(LiquidPalette.accentBlue.opacity(0.06))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(LiquidPalette.accentBlue, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                )
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        }
     }
 
     private func navRow(_ dest: SidebarDestination, title: String, icon: String, badge: Int = 0) -> some View {
@@ -1122,5 +1282,34 @@ private struct ProjectPlanNotebook: View {
         .frame(width: 150, height: 46)
         .padding(.trailing, 36)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+}
+
+/// Project the live log belongs to (t36); nil = unknown, the log shows on every project.
+private struct LiveLogProjectKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+/// The running ticket's log has not started yet (t36): the log on hand is an older run's.
+private struct LiveLogWaitingKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var liveLogProjectId: String? {
+        get { self[LiveLogProjectKey.self] }
+        set { self[LiveLogProjectKey.self] = newValue }
+    }
+    var liveLogWaiting: Bool {
+        get { self[LiveLogWaitingKey.self] }
+        set { self[LiveLogWaitingKey.self] = newValue }
+    }
+}
+
+private extension View {
+    /// Applies `transform` only while the tweak flag is on; the view stays as it was when the flag is off.
+    @ViewBuilder
+    func whenFlag<V: View>(_ flag: String, _ transform: (Self) -> V) -> some View {
+        if TweakFlags.on(flag) { transform(self) } else { self }
     }
 }

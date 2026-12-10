@@ -6,6 +6,10 @@ import SwiftUI
 struct ImprovementHubView: View {
     @Environment(\.colorScheme) private var scheme
     @EnvironmentObject var store: LabStore
+    /// Project of the live log, set by `ContentView` (t36).
+    @Environment(\.liveLogProjectId) private var liveLogProjectId
+    /// The running ticket's log has not started yet: the log on hand is an older run's (t36).
+    @Environment(\.liveLogWaiting) private var liveLogWaiting
 
     enum PipelineStage: Int, CaseIterable, Identifiable {
         case evidence = 0
@@ -174,7 +178,9 @@ struct ImprovementHubView: View {
             }
 
             // Live Streaming Log Drawer (auto-visible when activeLogPath exists & toggled)
-            if store.activeLogPath != nil || store.isBusy {
+            // t36: the log of another project's run stays on that project.
+            if (store.activeLogPath != nil || store.isBusy),
+               !(TweakFlags.on("t36") && liveLogProjectId != nil && liveLogProjectId != store.selectedProjectId) {
                 liveLogDrawer.editable("improve.liveLog", "Log đang chạy")
             }
 
@@ -326,14 +332,39 @@ struct ImprovementHubView: View {
 
     // MARK: - Live Streaming Log Drawer
 
+    /// Step of the call running now (t33): sets the dot colour, label and backdrop of the live log. nil when nothing runs.
+    private func liveLogPhase() -> ProjectPhase? {
+        if store.isBusy {
+            let roles = store.activeRunModels.keys
+            if roles.contains("implement") {
+                if let active = store.activeItemId, store.busyMessage.hasPrefix("#\(active) vòng ") { return .measuring }
+                return .coding
+            }
+            if roles.contains("review") { return .reviewing }
+            if roles.contains(where: { ["propose", "critique", "synthesise"].contains($0) }) { return .planning }
+        }
+        if store.round.running || !store.pipelineStep.isEmpty { return .measuring }
+        return nil
+    }
+
     private var liveLogDrawer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let phase = TweakFlags.on("t33") ? liveLogPhase() : nil
+        let oldDotColor = store.isBusy ? LiquidPalette.accentEmerald : LiquidPalette.accentBlue
+        let logText = TweakFlags.on("t36") && liveLogWaiting ? "Đang chờ log của lượt mới…" : store.liveLogText
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
                 HStack(spacing: 6) {
-                    PulsingDot(color: store.isBusy ? LiquidPalette.accentEmerald : LiquidPalette.accentBlue, size: 7, active: store.isBusy)
+                    PulsingDot(color: TweakFlags.pick("t33", phase?.color ?? oldDotColor, oldDotColor), size: 7, active: store.isBusy)
                     Text(store.isBusy ? "LIVE LOG (ĐANG CHẠY)" : "LOG LƯỢT CHẠY GẦN NHẤT")
                         .font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
-                    if let p = store.activeLogPath {
+                    if TweakFlags.on("t33"), let phase {
+                        Text(phase.label)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(phase.color)
+                            .id(phase)
+                            .transition(.opacity)
+                    }
+                    if let p = store.activeLogPath, !(TweakFlags.on("t36") && liveLogWaiting) {
                         Text(URL(fileURLWithPath: p).lastPathComponent)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(LiquidPalette.textSecondary(scheme))
@@ -368,14 +399,16 @@ struct ImprovementHubView: View {
             if TweakFlags.on("t15") {
                 if showLiveLog || (store.isBusy && !liveLogFolded) {
                     VStack(spacing: 2) {
-                        AutoScrollLog(text: store.liveLogText, height: CGFloat(liveLogHeight), running: store.isBusy, aiTab: TweakFlags.on("t28"))
+                        AutoScrollLog(text: logText, height: CGFloat(liveLogHeight), running: store.isBusy, aiTab: TweakFlags.on("t28"))
+                            .background { liveLogBackdrop(phase) }
                         ResizeHandle(axis: .vertical, value: $liveLogHeight, range: 60...400)
                             .help("Kéo để đổi chiều cao log")
                     }
                 }
             } else {
             if showLiveLog || store.isBusy {
-                AutoScrollLog(text: store.liveLogText, height: 150, running: store.isBusy, aiTab: TweakFlags.on("t28"))
+                AutoScrollLog(text: logText, height: 150, running: store.isBusy, aiTab: TweakFlags.on("t28"))
+                    .background { liveLogBackdrop(phase) }
             }
             }
 
@@ -385,6 +418,19 @@ struct ImprovementHubView: View {
         }
         .padding(10)
         .liquidGlassCard(cornerRadius: 13)
+        .animation(.easeInOut(duration: 0.35), value: phase)
+    }
+
+    /// Phase backdrop behind the log text (t33): under the lines, clear of the filter bar, clipped to the text area.
+    @ViewBuilder
+    private func liveLogBackdrop(_ phase: ProjectPhase?) -> some View {
+        if TweakFlags.on("t33"), let phase {
+            // AutoScrollLog: padding 10 all round, filter bar 24 high + spacing 6 above the text.
+            LiveLogPhaseBackdrop(phase: phase, cornerRadius: 6)
+                .padding(EdgeInsets(top: 40, leading: 10, bottom: 10, trailing: 10))
+                .id(phase)
+                .transition(.opacity)
+        }
     }
 
     /// The step the lab is on, under the log: the log of one round can end with «xong» while the next round, a packet or the
@@ -1361,6 +1407,10 @@ struct ImprovementHubView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlassCard(cornerRadius: 14)
 
+            if let shotsDir = ShotsGallery.dir(forPatch: card.patchPath) {
+                ShotsGallery(dir: shotsDir, projectId: item.projectId, itemId: item.id)
+            }
+
             let trail = RoundTrailCache.shared.trail(item: item, project: store.selectedProject, db: store.db)
             let picked = diffRound[item.id].flatMap { trail.round($0) }
             if trail.rounds.count > 1 {
@@ -2004,6 +2054,11 @@ struct ImprovementHubView: View {
                     .scrollContentBackground(.hidden)
                     .padding(8)
                     .liquidGlassCard(cornerRadius: 10)
+                let uiPending = UINotes.pending(db: store.db, itemId: item.id).count
+                if uiPending > 0 {
+                    Text("Kèm \(uiPending) ý giao diện sếp ghi trong trình duyệt project (có ảnh và file:dòng của phần tử).")
+                        .font(.system(size: 12)).foregroundColor(LiquidPalette.accentEmerald)
+                }
                 HStack {
                     Spacer()
                     Button("Huỷ") { showReworkSheet = false }.buttonStyle(LiquidGlassButtonStyle())
@@ -2022,7 +2077,7 @@ struct ImprovementHubView: View {
                         showReworkSheet = false
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
-                    .disabled(reworkFeedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(reworkFeedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && uiPending == 0)
                 }
             }
             .padding(24)
@@ -2219,4 +2274,195 @@ struct CappedHeight: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
+}
+
+/// The phase backdrop of the live log box (t33): falling code, a magnifier reading the lines, or a notebook ticking off rows,
+/// spread over the whole box. Still when Reduce Motion is on; never takes clicks.
+struct LiveLogPhaseBackdrop: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let phase: ProjectPhase
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        GeometryReader { geo in
+            Group {
+                if reduceMotion {
+                    animation(at: nil)
+                } else {
+                    TimelineView(.animation) { context in
+                        animation(at: context.date.timeIntervalSinceReferenceDate)
+                    }
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    /// `t` nil: a still frame.
+    @ViewBuilder
+    private func animation(at t: Double?) -> some View {
+        switch phase {
+        case .coding: LiveLogCodeRain(color: phase.color, t: t ?? 1.5)
+        case .reviewing, .measuring: LiveLogReviewLens(color: phase.color, t: t)
+        case .planning: LiveLogPlanNotebook(color: phase.color, t: t)
+        }
+    }
+}
+
+/// Columns of code characters falling down the whole box, as many columns as the width holds.
+private struct LiveLogCodeRain: View {
+    let color: Color
+    let t: Double
+
+    private static let glyphs = ["1", "0", "{", "}", ";", "<", "/", ">", "=>", "(", ")"]
+
+    var body: some View {
+        Canvas { ctx, size in
+            guard size.width > 0, size.height > 0 else { return }
+            let glyphs = Self.glyphs.map {
+                ctx.resolve(Text($0).font(.system(size: 11, design: .monospaced)).foregroundColor(color.opacity(0.32)))
+            }
+            let count = max(1, Int(size.width / 26))
+            let step = size.width / CGFloat(count)
+            for i in 0..<count {
+                let length = 6 + i % 3
+                let columnHeight = CGFloat(length) * 12
+                let travel = size.height + columnHeight
+                let period = (2.2 + Double((i * 37) % 13) / 10) * Double(travel) / 190
+                let u = liveLogCycle(t, period: period, delay: Double((i * 53) % 17) / 10)
+                let top = -columnHeight + travel * CGFloat(u)
+                let x = step * (CGFloat(i) + 0.5)
+                for j in 0..<length {
+                    ctx.draw(glyphs[(i * 7 + j * 3) % glyphs.count], at: CGPoint(x: x, y: top + CGFloat(j) * 12 + 6))
+                }
+            }
+        }
+    }
+}
+
+/// Fake text lines filling the box; a magnifier sweeps across each line and steps down to the next, then starts over.
+private struct LiveLogReviewLens: View {
+    let color: Color
+    let t: Double?
+
+    private static let widths: [CGFloat] = [0.9, 0.65, 0.8, 0.5, 0.75]
+
+    var body: some View {
+        Canvas { ctx, size in
+            let pad: CGFloat = 14
+            let lineStep: CGFloat = 14
+            guard size.width > pad * 2 + 30, size.height > 0 else { return }
+            let rows = max(1, Int((size.height - pad * 2 - 4) / lineStep) + 1)
+            for r in 0..<rows {
+                let w = (size.width - pad * 2) * Self.widths[r % Self.widths.count]
+                let line = Path(roundedRect: CGRect(x: pad, y: pad + CGFloat(r) * lineStep, width: w, height: 4), cornerRadius: 2)
+                ctx.fill(line, with: .color(color.opacity(0.3)))
+            }
+
+            let sweep = max(2.4, Double(size.width) / 220)
+            let p = liveLogCycle(t ?? sweep * 0.5, period: sweep * Double(rows)) * Double(rows)
+            let r = min(rows - 1, Int(p))
+            let k = p - Double(r)
+            let across = liveLogKeyframe(k, [(0, 0), (0.85, 1), (1, 1)], eased: true)
+            let down = r < rows - 1 ? liveLogKeyframe(k, [(0, 0), (0.85, 0), (1, 1)], eased: true) : 0
+            var shown = 1.0
+            if r == rows - 1 { shown = min(shown, liveLogKeyframe(k, [(0, 1), (0.85, 1), (1, 0)])) }
+            if r == 0 { shown = min(shown, liveLogKeyframe(k, [(0, 0), (0.1, 1), (1, 1)])) }
+
+            let minX = pad + 11
+            let maxX = max(minX, size.width - pad - 19)
+            let cx = minX + (maxX - minX) * CGFloat(r % 2 == 0 ? across : 1 - across)
+            let cy = pad + 2 + (CGFloat(r) + CGFloat(down)) * lineStep
+            var lens = ctx
+            lens.opacity = shown
+            lens.fill(Path(ellipseIn: CGRect(x: cx - 11, y: cy - 11, width: 22, height: 22)), with: .color(color.opacity(0.18)))
+            lens.stroke(Path(ellipseIn: CGRect(x: cx - 10, y: cy - 10, width: 20, height: 20)), with: .color(color.opacity(0.55)), lineWidth: 2)
+            var handle = Path()
+            handle.move(to: CGPoint(x: cx + 8, y: cy + 8))
+            handle.addLine(to: CGPoint(x: cx + 14.5, y: cy + 14.5))
+            lens.stroke(handle, with: .color(color.opacity(0.55)), lineWidth: 2)
+        }
+    }
+}
+
+/// A notebook page over the box; each row's bar grows, then its tick pops in, rows 1.2s apart, as many rows as the height holds.
+private struct LiveLogPlanNotebook: View {
+    let color: Color
+    let t: Double?
+
+    private static let barWidths: [CGFloat] = [0.85, 0.6, 0.75, 0.5, 0.7]
+
+    var body: some View {
+        Canvas { ctx, size in
+            let page = CGRect(x: 8, y: 8, width: size.width - 16, height: size.height - 16)
+            guard page.width > 60, page.height > 24 else { return }
+            let pagePath = Path(roundedRect: page, cornerRadius: 6)
+            ctx.fill(pagePath, with: .color(color.opacity(0.06)))
+            ctx.stroke(pagePath, with: .color(color.opacity(0.4)), lineWidth: 1.5)
+            var ringX = page.minX + 16
+            while ringX < page.maxX - 8 {
+                ctx.fill(Path(ellipseIn: CGRect(x: ringX - 2, y: page.minY - 2, width: 4, height: 4)), with: .color(color.opacity(0.5)))
+                ringX += 18
+            }
+
+            let step: CGFloat = 14
+            let rows = max(1, Int((page.height - 21) / step) + 1)
+            let period = 1.2 * Double(rows) + 2.6
+            let time = t ?? 1.2 * Double(rows - 1) + 2.0
+            let fade = 1 - 0.6 / period
+            let boxX = page.minX + 16
+            let barX = boxX + 13
+            for row in 0..<rows {
+                let y = page.minY + 10 + step * CGFloat(row)
+                let u = liveLogCycle(time, period: period, delay: 1.2 * Double(row))
+                let barScale = liveLogKeyframe(u, [(0, 0), (1.0 / period, 1), (1, 1)])
+                let barOpacity = liveLogKeyframe(u, [(0, 1), (fade, 1), (1, 0)])
+                let tickOpacity = liveLogKeyframe(u, [(0, 0), (1.1 / period, 0), (1.5 / period, 1), (fade, 1), (1, 0)])
+                let tickScale = liveLogKeyframe(u, [(0, 0.3), (1.1 / period, 0.3), (1.5 / period, 1.25), (1.7 / period, 1), (1, 1)])
+
+                ctx.stroke(
+                    Path(roundedRect: CGRect(x: boxX, y: y, width: 7, height: 7), cornerRadius: 1.5),
+                    with: .color(color.opacity(0.6)), lineWidth: 1.4
+                )
+                let barWidth = (page.maxX - 12 - barX) * Self.barWidths[row % Self.barWidths.count] * CGFloat(barScale)
+                ctx.fill(Path(roundedRect: CGRect(x: barX, y: y + 1.5, width: max(0, barWidth), height: 4), cornerRadius: 2),
+                         with: .color(color.opacity(0.5 * barOpacity)))
+
+                var tick = ctx
+                tick.opacity = tickOpacity
+                tick.translateBy(x: boxX + 3.75, y: y + 3.5)
+                tick.scaleBy(x: CGFloat(tickScale), y: CGFloat(tickScale))
+                tick.translateBy(x: -(boxX + 3.75), y: -(y + 3.5))
+                var path = Path()
+                path.move(to: CGPoint(x: boxX + 1, y: y + 3.5))
+                path.addLine(to: CGPoint(x: boxX + 3, y: y + 5.5))
+                path.addLine(to: CGPoint(x: boxX + 6.5, y: y + 1.5))
+                tick.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+            }
+        }
+    }
+}
+
+/// Position in a repeating cycle, 0...1, for time `t` with the cycle starting `delay` seconds late.
+private func liveLogCycle(_ t: Double, period: Double, delay: Double = 0) -> Double {
+    guard period > 0 else { return 0 }
+    let x = (t - delay).truncatingRemainder(dividingBy: period)
+    return (x < 0 ? x + period : x) / period
+}
+
+/// Value at `u` between keyframes `(position, value)`; `eased` smooths each segment (ease-in-out).
+private func liveLogKeyframe(_ u: Double, _ points: [(Double, Double)], eased: Bool = false) -> Double {
+    guard let first = points.first, let last = points.last else { return 0 }
+    if u <= first.0 { return first.1 }
+    for i in 1..<points.count where u <= points[i].0 {
+        let (p0, v0) = points[i - 1]
+        let (p1, v1) = points[i]
+        var k = p1 > p0 ? (u - p0) / (p1 - p0) : 1
+        if eased { k = k * k * (3 - 2 * k) }
+        return v0 + (v1 - v0) * k
+    }
+    return last.1
 }

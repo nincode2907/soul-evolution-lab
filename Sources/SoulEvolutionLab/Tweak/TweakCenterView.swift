@@ -8,6 +8,9 @@ struct TweakCenterView: View {
     @ObservedObject private var center = TweakCenter.shared
     @State private var tab = 0
     @State private var newRule = ""
+    @State private var envIdea = ""
+    /// Rules unfolded to show what the AI wrote; folded they show only their title.
+    @State private var envOpen: Set<String> = []
     @State private var doneOpen = false
 
     var body: some View { sheetBody.tweakablePopup(TweakCenter.centerPopupId, "Cả «Sửa My Lab»") }
@@ -21,8 +24,10 @@ struct TweakCenterView: View {
                 Picker("", selection: $tab) {
                     Text("Yêu cầu").tag(0)
                     Text("Luật của sếp (\(center.rules.filter(\.enabled).count))").tag(1)
+                    Text("Luật môi trường · AI (\(center.envRules.filter { $0.status == .active && $0.enabled }.count)\(envPending > 0 ? " · \(envPending) chờ" : ""))").tag(2)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 260)
+                .pickerStyle(.segmented).labelsHidden().frame(width: 520)
+                .onChange(of: tab) { t in if t == 2 { center.reloadEnvRules() } }
                 Spacer()
                 Button {
                     if !EditModeState.shared.on { EditModeState.shared.toggle() }
@@ -48,8 +53,10 @@ struct TweakCenterView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-            } else {
+            } else if tab == 1 {
                 rulesView.editable("tweak.rules", "Luật của sếp")
+            } else {
+                envRulesView.editable("tweak.envRules", "Luật môi trường")
             }
         }
         .frame(width: TweakFlags.pick("t27", 1280, 1080), height: TweakFlags.pick("t27", 840, 720))
@@ -171,11 +178,12 @@ struct TweakCenterView: View {
     }
 
     private func requestRow(_ r: TweakRequest, compact: Bool = false) -> some View {
-        Button { center.selectedId = r.id } label: {
+        let phase = TweakFlags.on("t38") ? center.phase(of: r) : nil
+        return Button { center.selectedId = r.id } label: {
             VStack(alignment: .leading, spacing: compact ? 2 : 4) {
                 HStack(spacing: 6) {
                     Text("#\(r.id)").font(.system(size: 11, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
-                    TweakStatePill(state: r.state)
+                    TweakStatePill(state: r.state, phase: phase)
                     if let parent = r.refines {
                         Text("↳ #\(parent)").font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                             .foregroundColor(LiquidPalette.accentBlue)
@@ -199,10 +207,98 @@ struct TweakCenterView: View {
             .padding(compact ? 7 : 10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlassCard(cornerRadius: 10, highlighted: center.selectedId == r.id)
+            .overlay {
+                if let phase {
+                    ProjectPhaseBackdrop(phase: phase, cornerRadius: 10)
+                        .id(phase)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.35), value: phase)
             .opacity(compact && center.selectedId != r.id ? 0.85 : 1)
         }
         .buttonStyle(.plain)
         .pointerCursor()
+    }
+
+    private var envPending: Int { center.envRules.filter { $0.status == .pending }.count }
+
+    /// Facts about the shared machine for the tickets of every project. AI-written: the owner approves, switches off or deletes.
+    private var envRulesView: some View {
+        let pending = center.envRules.filter { $0.status == .pending }
+        let active = center.envRules.filter { $0.status == .active }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Sự thật về máy và dịch vụ dùng chung (codex-server, cổng, Docker, Tailscale…) cho AI lập kế hoạch, code và review mọi project. AI viết và đối chiếu với tệp thật; người code, người review cũng đề xuất được. Sếp duyệt thì luật mới vào brief.")
+                .font(.system(size: 12.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+            HStack {
+                TextField("Nhờ AI thêm luật, ví dụ: cách app trong Docker đọc file ở máy", text: $envIdea)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { center.writeEnvRules(envIdea); envIdea = "" }
+                Button(center.envWriting ? "AI đang viết…" : "Nhờ AI thêm") { center.writeEnvRules(envIdea); envIdea = "" }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .disabled(center.envWriting || envIdea.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if !center.envMessage.isEmpty {
+                Text(center.envMessage).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)).textSelection(.enabled)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !pending.isEmpty {
+                        Text("Chờ sếp duyệt (\(pending.count))").font(.system(size: 12, weight: .semibold)).foregroundColor(LiquidPalette.accentAmber)
+                        ForEach(pending) { rule in envRow(rule) }
+                    }
+                    Text("Đang dùng (\(active.filter(\.enabled).count)/\(active.count))").font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(LiquidPalette.textPrimary(scheme)).padding(.top, pending.isEmpty ? 0 : 8)
+                    ForEach(active) { rule in envRow(rule) }
+                }
+            }
+        }
+        .padding(16)
+    }
+
+    private func envRow(_ rule: EnvRule) -> some View {
+        let open = envOpen.contains(rule.id)
+        let scope = rule.projects.isEmpty ? "mọi project" : rule.projects.joined(separator: ", ")
+        let roles = rule.roles.isEmpty ? "mọi vai" : rule.roles.compactMap { EnvRuleRole(rawValue: $0)?.label }.joined(separator: ", ")
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if rule.status == .active {
+                    Toggle("", isOn: Binding(get: { rule.enabled }, set: { center.setEnvRule(rule, enabled: $0) })).labelsHidden()
+                }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { if open { envOpen.remove(rule.id) } else { envOpen.insert(rule.id) } }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                            .foregroundColor(LiquidPalette.textMuted(scheme))
+                        Text(rule.heading).font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(rule.enabled || rule.status == .pending ? LiquidPalette.textPrimary(scheme) : LiquidPalette.textMuted(scheme))
+                        Text(scope).font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).pointerCursor()
+                if rule.status == .pending {
+                    Button("Duyệt") { center.approveEnvRule(rule) }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    Button("Bỏ") { center.deleteEnvRule(rule) }.buttonStyle(LiquidGlassButtonStyle())
+                } else {
+                    Button { center.deleteEnvRule(rule) } label: { Image(systemName: "trash") }
+                        .buttonStyle(.plain).foregroundColor(LiquidPalette.accentCoral).pointerCursor()
+                }
+            }
+            if open {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(rule.text).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
+                    Text("\(scope) · \(roles) · \(rule.author)\(rule.source.isEmpty ? "" : " · nguồn: \(rule.source)")")
+                        .font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme)).textSelection(.enabled)
+                }
+                .padding(.leading, rule.status == .active ? 52 : 16)
+            }
+        }
+        .padding(10)
+        .liquidGlassCard(cornerRadius: 10)
     }
 
     private var rulesView: some View {
@@ -240,10 +336,31 @@ struct TweakCenterView: View {
     }
 }
 
+extension TweakState {
+    /// Bước của project tương ứng với trạng thái yêu cầu (nil: không đang ở bước nào).
+    var phase: ProjectPhase? {
+        switch self {
+        case .planning: return .planning
+        case .working: return .coding
+        case .checking, .applying: return .measuring
+        default: return nil
+        }
+    }
+}
+
+extension TweakCenter {
+    /// Bước đang chạy của yêu cầu: lượt review riêng (đang chờ sếp duyệt) tính là «Đang review».
+    func phase(of req: TweakRequest) -> ProjectPhase? {
+        reviewing.contains(req.id) ? .reviewing : req.state.phase
+    }
+}
+
 struct TweakStatePill: View {
     let state: TweakState
+    var phase: ProjectPhase? = nil
     var body: some View {
         let color: Color = {
+            if TweakFlags.on("t38"), let phase = phase ?? state.phase { return phase.color }
             switch state {
             case .ready, .awaitingPlan: return LiquidPalette.accentAmber
             case .applied, .ticketed: return LiquidPalette.accentEmerald
@@ -253,7 +370,7 @@ struct TweakStatePill: View {
             }
         }()
         return HStack(spacing: 4) {
-            PulsingDot(color: color, size: 6, active: state.isActive)
+            PulsingDot(color: color, size: 6, active: state.isActive || (TweakFlags.on("t38") && phase != nil))
             Text(state.label).font(.system(size: 10.5, weight: .semibold))
         }
         .foregroundColor(color)
@@ -272,13 +389,15 @@ struct TweakDetailView: View {
     @State private var asRule = true
     @State private var mode: Int? = nil   // 1 = chỉnh lại, 2 = bỏ, 3 = xác nhận áp dụng, 4 = tinh chỉnh (đã áp dụng)
 
+    private var phase: ProjectPhase? { TweakFlags.on("t38") ? center.phase(of: req) : nil }
+
     /// The change whose flag this one sits behind: itself, or the one it refines.
     private var flagOwner: TweakRequest { TweakRefine.root(of: req, in: center.requests) ?? req }
     @State private var replanning = false
-    @State private var applyBump: ProjectVersion.Bump = .patch
+    @State private var applyBump: ProjectVersion.Bump = TweakFlags.pick("t39", .none, .patch)
     @State private var applyMode: ProjectVersion.WriteMode = .tag
     /// «Build và mở lại app ngay» or «Chỉ gộp, build sau» (several changes, or code being written outside, then one build).
-    @State private var buildNow = true
+    @State private var buildNow = TweakFlags.pick("t39", false, true)
     @State private var applyVersion: ProjectVersion?
     @State private var applyVersionLoaded = false
     @State private var planNote = ""
@@ -291,12 +410,20 @@ struct TweakDetailView: View {
     @State private var reviewProvider: WorkerProvider = .claude
     @State private var reviewModel = ""
     @State private var reviewEffort: WorkerEffort = .medium
+    @State private var stepLog: [LoggedStep] = []
+    @State private var stepLive: [String: String] = [:]
+    @State private var stepSeq = 0
+
+    private struct LoggedStep: Identifiable {
+        let id: String
+        var step: TweakStep
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header.editable("tweak.header", "Đầu yêu cầu")
-                if !req.steps.isEmpty { steps.editable("tweak.steps", "Các bước chạy") }
+                if !req.steps.isEmpty || (TweakFlags.on("t37") && !stepLog.isEmpty) { steps.editable("tweak.steps", "Các bước chạy") }
                 // Once applied, what is left to do (settle with a commit, switch the flag, go back) comes first, not after the pictures.
                 // The same for a checklist waiting to be approved: it is the one thing to do.
                 if req.state == .applied || req.state == .awaitingPlan { actions.editable("tweak.actions", "Nút quyết định") }
@@ -304,6 +431,15 @@ struct TweakDetailView: View {
                 if req.state.isActive {
                     AutoScrollLog(text: center.logText(req.id), placeholder: "(Đang chờ AI bắt đầu…)", height: 170,
                                   running: req.state.isActive, since: req.startedAt)
+                        .background {
+                            if let phase {
+                                LiveLogPhaseBackdrop(phase: phase, cornerRadius: 6)
+                                    .padding(EdgeInsets(top: 40, leading: 10, bottom: 10, trailing: 10))
+                                    .id(phase)
+                                    .transition(.opacity)
+                            }
+                        }
+                        .animation(.easeInOut(duration: 0.35), value: phase)
                 }
                 if !req.error.isEmpty {
                     Text(req.error).font(.system(size: 12, design: .monospaced)).foregroundColor(LiquidPalette.accentCoral)
@@ -345,13 +481,48 @@ struct TweakDetailView: View {
             reviewModel = r.model
             reviewEffort = r.effort
         }
+        .onAppear { syncStepLog() }
+        .onChange(of: req.steps) { _ in syncStepLog() }
+        .onChange(of: req.id) { _ in
+            stepLog = []; stepLive = [:]
+            syncStepLog()
+        }
+    }
+
+    /// Keeps every step of every round in order: a step that runs again (a rework, a new review) is added as a new row, not written over the old one.
+    private func syncStepLog() {
+        var log = stepLog, live = stepLive
+        if req.steps.isEmpty {
+            live = [:]
+            for i in log.indices where log[i].step.status == .running { log[i].step.status = .skipped }
+        }
+        for s in req.steps {
+            if let key = live[s.id], let i = log.firstIndex(where: { $0.id == key }) {
+                let was = log[i].step.status
+                let restarted = (was == .done || was == .failed || was == .skipped) && (s.status == .running || s.status == .pending)
+                if !restarted { log[i].step = s; continue }
+            }
+            stepSeq += 1
+            let key = "\(s.id)#\(stepSeq)"
+            log.append(LoggedStep(id: key, step: s))
+            live[s.id] = key
+        }
+        stepLog = log
+        stepLive = live
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text("#\(req.id)").font(.system(size: 13, weight: .bold, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme))
-                TweakStatePill(state: req.state)
+                TweakStatePill(state: req.state, phase: phase)
+                if let phase {
+                    Text(phase.label)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(phase.color)
+                        .id(phase)
+                        .transition(.opacity)
+                }
                 LiquidPill(text: req.lane.label, dotColor: LiquidPalette.accentBlue, tint: LiquidPalette.accentBlue)
                 if flagOwner.flagged {
                     LiquidPill(text: "cờ \(req.flagId) · \(TweakFlags.on(req.flagId) ? "bật" : "tắt")" + (req.refines != nil ? " · chung với #\(flagOwner.id)" : ""),
@@ -361,6 +532,7 @@ struct TweakDetailView: View {
                 if let d = req.durationSeconds { Text(TweakTiming.text(d)).font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme)) }
                 if !req.model.isEmpty { Text([req.provider, req.model, req.effort].filter { !$0.isEmpty }.joined(separator: " · ")).font(.system(size: 11, design: .monospaced)).foregroundColor(LiquidPalette.textMuted(scheme)) }
             }
+            .animation(.easeInOut(duration: 0.35), value: phase)
             Text(req.title).font(.system(size: 15, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme))
             Text(req.laneReason).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
             refineLinks
@@ -403,18 +575,30 @@ struct TweakDetailView: View {
         }
     }
 
+    /// Every round's steps in the order they ran; the «apply» umbrella row is hidden once its phase rows exist.
+    private var loggedSteps: [LoggedStep] {
+        let hasPhases = stepLog.contains { $0.step.id.hasPrefix("apply.") }
+        return stepLog.filter { !(hasPhases && $0.step.id == "apply") }
+    }
+
+    private func stepRow(_ s: TweakStep) -> some View {
+        HStack(spacing: 8) {
+            stepIcon(s).frame(width: 16)
+            Text(s.title).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
+            stepClock(s)
+            if !s.detail.isEmpty {
+                Text(s.detail).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(2)
+            }
+            Spacer()
+        }
+    }
+
     private var steps: some View {
         VStack(alignment: .leading, spacing: 5) {
-            ForEach(visibleSteps) { s in
-                HStack(spacing: 8) {
-                    stepIcon(s.status).frame(width: 16)
-                    Text(s.title).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme))
-                    stepClock(s)
-                    if !s.detail.isEmpty {
-                        Text(s.detail).font(.system(size: 11.5)).foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(2)
-                    }
-                    Spacer()
-                }
+            if TweakFlags.on("t37") {
+                ForEach(loggedSteps) { row in stepRow(row.step) }
+            } else {
+                ForEach(visibleSteps) { s in stepRow(s) }
             }
         }
         .padding(12)
@@ -422,9 +606,14 @@ struct TweakDetailView: View {
     }
 
     @ViewBuilder
-    private func stepIcon(_ s: StepStatus) -> some View {
-        switch s {
-        case .running: ProgressView().scaleEffect(0.5)
+    private func stepIcon(_ step: TweakStep) -> some View {
+        switch step.status {
+        case .running:
+            if TweakFlags.on("t38") {
+                PulsingDot(color: (step.id == "review" ? ProjectPhase.reviewing : req.state.phase)?.color ?? LiquidPalette.accentBlue, size: 6, active: true)
+            } else {
+                ProgressView().scaleEffect(0.5)
+            }
         case .done: Image(systemName: "checkmark.circle.fill").foregroundColor(LiquidPalette.accentEmerald)
         case .failed: Image(systemName: "xmark.octagon.fill").foregroundColor(LiquidPalette.accentCoral)
         case .skipped: Image(systemName: "minus.circle").foregroundColor(LiquidPalette.textMuted(scheme))

@@ -78,6 +78,10 @@ final class TweakCenter: ObservableObject {
 
     @Published private(set) var requests: [TweakRequest] = []
     @Published private(set) var rules: [OwnerRule] = []
+    /// Facts about the shared machine for the tickets of every project (AI-written, owner-approved).
+    @Published private(set) var envRules: [EnvRule] = []
+    @Published private(set) var envWriting = false
+    @Published var envMessage = ""
     @Published var basket: [TweakItem] = []
     @Published var draft: TweakDraft?
     @Published var showCenter = false
@@ -174,6 +178,7 @@ final class TweakCenter: ObservableObject {
             requests[i].protectedFiles = requests[i].protectedFiles.filter(TweakContext.isProtected)
         }
         rules = ts.loadRules()
+        reloadEnvRules()
         trail = ts.loadTrail()
         if let repo = TweakContext.labRepoPath() { workspace = TweakWorkspace(repo: repo, paths: store.paths) }
         // Requests cut off by a quit go back to the owner as failed: their branch is still there to try again.
@@ -210,6 +215,10 @@ final class TweakCenter: ObservableObject {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if event.keyCode == 14, mods == [.option] {
+                if event.window?.identifier?.rawValue.hasPrefix(ProjectBrowserModel.windowId) == true {
+                    Task { @MainActor in ProjectBrowserModel.shared.togglePick() }
+                    return nil
+                }
                 Task { @MainActor in EditModeState.shared.toggle() }
                 return nil
             }
@@ -1644,6 +1653,79 @@ final class TweakCenter: ObservableObject {
     func deleteRule(_ rule: OwnerRule) {
         rules.removeAll { $0.id == rule.id }
         tweakStore.saveRules(rules)
+    }
+
+    // MARK: Environment rules (AI-written)
+
+    private var envStore: EnvRuleStore { EnvRuleStore(paths: store?.paths ?? LabPaths()) }
+
+    /// Reads the file again (coders and reviewers add proposals to it). A lab without the file keeps the seed on disk.
+    func reloadEnvRules() {
+        let s = envStore
+        envRules = s.load()
+        if !FileManager.default.fileExists(atPath: s.url.path) { s.save(envRules) }
+    }
+
+    private func changeEnvRules(_ change: (inout [EnvRule]) -> Void) {
+        var all = envStore.load()
+        change(&all)
+        envStore.save(all)
+        envRules = all
+    }
+
+    func approveEnvRule(_ rule: EnvRule) {
+        changeEnvRules { all in
+            if let i = all.firstIndex(where: { $0.id == rule.id }) { all[i].status = .active; all[i].enabled = true }
+        }
+    }
+
+    func setEnvRule(_ rule: EnvRule, enabled: Bool) {
+        changeEnvRules { all in
+            if let i = all.firstIndex(where: { $0.id == rule.id }) { all[i].enabled = enabled }
+        }
+    }
+
+    func deleteEnvRule(_ rule: EnvRule) {
+        changeEnvRules { $0.removeAll { $0.id == rule.id } }
+    }
+
+    /// «Nhờ AI thêm luật»: the reviewer model checks the owner's idea against the real files (read-only) and writes the rule;
+    /// it waits for the owner like any proposal. Only repos whose data policy lets this model read them are listed.
+    func writeEnvRules(_ idea: String) {
+        let idea = idea.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let store, let project = labProject(), !idea.isEmpty, !envWriting else { return }
+        let chosen = store.ticketReviewer
+        let provider = chosen.provider, model = chosen.model, effort = chosen.effort.rawValue
+        if store.askApproval(project: project, models: [(provider, model)], retry: { [weak self] in self?.writeEnvRules(idea) }) { return }
+        let paths = store.paths, db = store.db
+        let readable = store.projects.filter { p in (try? WorkerAdapter.checkDataPolicy(project: p, provider: provider, model: model, db: db)) != nil }
+        let workspace = (TweakContext.labRepoPath().map { ($0 as NSString).deletingLastPathComponent }) ?? NSHomeDirectory()
+        let brief = EnvRules.writerPrompt(idea: idea, existing: envStore.load(), projects: readable, workspace: workspace)
+        envWriting = true
+        envMessage = "\(model) đang đối chiếu với tệp thật…"
+        Task.detached { [weak self] in
+            let outcome: Result<[EnvRules.Draft], Error> = Result {
+                let res = try WorkerAdapter.run(paths: paths, db: db, project: project, itemId: 0, role: .diagnose, provider: provider,
+                                                model: model, effort: effort, brief: brief, cwd: workspace)
+                guard res.ok, let drafts = EnvRules.parseDrafts(res.text) else {
+                    throw TweakRunner.Failure.step("AI không trả về danh sách luật đọc được.\n\(String(res.text.suffix(400)))")
+                }
+                return drafts
+            }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.envWriting = false
+                switch outcome {
+                case .success(let drafts) where drafts.isEmpty:
+                    self.envMessage = "AI không đối chiếu được luật nào từ ý này."
+                case .success(let drafts):
+                    self.changeEnvRules { $0 = EnvRules.merge(drafts, into: $0, author: model) }
+                    self.envMessage = "AI viết \(drafts.count) luật, đang chờ sếp duyệt."
+                case .failure(let error):
+                    self.envMessage = error.localizedDescription
+                }
+            }
+        }
     }
 
     // MARK: Preview
