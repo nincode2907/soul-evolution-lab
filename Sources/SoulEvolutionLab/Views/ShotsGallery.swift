@@ -3,13 +3,14 @@ import SwiftUI
 import SoulLabKit
 
 /// Screens the lab captured itself after the verify commands (`LabShot`): phone frames first, each with what the page showed
-/// (console errors, failed requests, horizontal overflow). A click opens the full image.
+/// (console errors, failed requests, horizontal overflow). A click opens the picture in the slider popup (#43), at that shot.
 struct ShotsGallery: View {
     let dir: URL
     var projectId: String? = nil
     var itemId: Int64? = nil
     @Environment(\.colorScheme) private var scheme
     @Environment(\.openWindow) private var openWindow
+    @State private var viewing: ImageCarousel?
 
     /// `artifacts/item-34-r2.patch` → `artifacts/item-34-r2-shots`.
     static func dir(forPatch patchPath: String) -> URL? {
@@ -19,7 +20,7 @@ struct ShotsGallery: View {
 
     var body: some View {
         if let manifest = LabShot.Manifest.load(dir), !manifest.shots.isEmpty {
-            let shots = manifest.shots.sorted { ($0.viewport == "mobile" ? 0 : 1, $0.id) < ($1.viewport == "mobile" ? 0 : 1, $1.id) }
+            let shots = manifest.orderedShots
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text("ẢNH LAB CHỤP").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
@@ -37,7 +38,7 @@ struct ShotsGallery: View {
                 }
                 ScrollView(.horizontal, showsIndicators: true) {
                     HStack(alignment: .top, spacing: 12) {
-                        ForEach(shots, id: \.key) { tile($0) }
+                        ForEach(shots, id: \.key) { tile($0, in: shots) }
                     }
                     .padding(.bottom, 6)
                 }
@@ -45,10 +46,11 @@ struct ShotsGallery: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlassCard(cornerRadius: 14)
+            .sheet(item: $viewing) { ImageSliderSheet(carousel: $0).preferredColorScheme(scheme) }
         }
     }
 
-    private func tile(_ shot: LabShot.Shot) -> some View {
+    private func tile(_ shot: LabShot.Shot, in shots: [LabShot.Shot]) -> some View {
         let phone = shot.viewport == "mobile"
         let size = phone ? CGSize(width: 150, height: 300) : CGSize(width: 300, height: 190)
         return VStack(alignment: .leading, spacing: 4) {
@@ -63,9 +65,10 @@ struct ShotsGallery: View {
             }
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(shot.ok && shot.problems.isEmpty ? Color.secondary.opacity(0.25) : LiquidPalette.accentAmber, lineWidth: 1))
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            .onTapGesture { if let file = shot.file { NSWorkspace.shared.open(URL(fileURLWithPath: file)) } }
-            .help(shot.route)
-            Text("\(shot.name) · \(phone ? "điện thoại" : shot.viewport == "desktop" ? "máy tính" : shot.viewport)")
+            .onTapGesture { viewing = ImageCarousel(items: shots.map(\.carouselItem), startingAtId: shot.key) }
+            .pointerCursor()
+            .help("\(shot.route) · bấm để xem lớn")
+            Text("\(shot.name) · \(shot.viewportLabel)")
                 .font(.system(size: 11.5, weight: .medium)).lineLimit(1)
             ForEach(Array(shot.problems.prefix(3).enumerated()), id: \.offset) { _, p in
                 Text(p).font(.system(size: 10.5)).foregroundColor(LiquidPalette.accentAmber).lineLimit(2)

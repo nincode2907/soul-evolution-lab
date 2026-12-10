@@ -413,6 +413,8 @@ struct TweakDetailView: View {
     @State private var stepLog: [LoggedStep] = []
     @State private var stepLive: [String: String] = [:]
     @State private var stepSeq = 0
+    /// The Before / After / difference pictures open in the slider popup (#43) instead of Preview.
+    @State private var viewing: ImageCarousel?
 
     private struct LoggedStep: Identifiable {
         let id: String
@@ -468,6 +470,7 @@ struct TweakDetailView: View {
             }
             .padding(18)
         }
+        .sheet(item: $viewing) { ImageSliderSheet(carousel: $0).preferredColorScheme(scheme) }
         // The diff is read from git once the change exists, and again when it moves (merged, reverted, reworked).
         .task(id: "\(req.state.rawValue)-\(req.branch)-\(req.mergeCommit)-\(req.feedback.count)") {
             guard req.lane == .quick, !req.state.isActive, !req.branch.isEmpty || !req.mergeCommit.isEmpty else { diffFiles = nil; return }
@@ -636,9 +639,9 @@ struct TweakDetailView: View {
             if !item.text.isEmpty { Text(item.text).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)) }
             if item.beforeImage != nil || item.afterImage != nil {
                 HStack(alignment: .top, spacing: 10) {
-                    picture("Trước", item.beforeImage)
-                    picture("Sau", item.afterImage)
-                    if item.diffImage != nil { picture("Chỗ khác (tô đỏ)", item.diffImage) }
+                    picture("Trước", item.beforeImage, of: item)
+                    picture("Sau", item.afterImage, of: item)
+                    if item.diffImage != nil { picture("Chỗ khác (tô đỏ)", item.diffImage, of: item) }
                 }
             }
         }
@@ -646,16 +649,23 @@ struct TweakDetailView: View {
         .liquidGlassCard(cornerRadius: 10)
     }
 
-    private func picture(_ label: String, _ path: String?) -> some View {
+    /// Before, After and the difference of one region, in the order they sit on the card.
+    private func carouselItems(_ item: TweakItem) -> [ImageCarousel.Item] {
+        let region = item.anchor?.title ?? ""
+        return [("Trước", item.beforeImage), ("Sau", item.afterImage), ("Chỗ khác (tô đỏ)", item.diffImage)]
+            .compactMap { label, path in path.map { ImageCarousel.Item(id: label, path: $0, title: label, subtitle: region) } }
+    }
+
+    private func picture(_ label: String, _ path: String?, of item: TweakItem) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label.uppercased()).font(.system(size: 9.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
             if let path, let image = NSImage(contentsOfFile: path) {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
                     .frame(maxWidth: .infinity, maxHeight: 220)
                     .clipShape(RoundedRectangle(cornerRadius: 6))
-                    .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                    .onTapGesture { viewing = ImageCarousel(items: carouselItems(item), startingAtId: label) }
                     .pointerCursor()
-                    .help("Bấm để mở ảnh cỡ thật")
+                    .help("Bấm để xem lớn (← → chuyển Trước / Sau)")
             } else {
                 RoundedRectangle(cornerRadius: 6).fill(Color.gray.opacity(0.12)).frame(height: 80)
                     .overlay(Text(req.state.isActive ? "đang chờ" : "không có ảnh").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme)))
