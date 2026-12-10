@@ -129,6 +129,11 @@ public enum BriefBuilder {
             sections.append(evalItemException)
         }
 
+        // Facts about the shared machine, AI-written and owner-approved: below the invariants, above the project's own rules.
+        if let env = EnvRules.briefSection(EnvRuleStore(paths: paths).load(), projectId: project.id, role: role) {
+            sections.append(env)
+        }
+
         // Strict project isolation: only read rule files belonging to THIS project.
         var projectRules = ""
         for rel in project.rulesFiles {
@@ -157,6 +162,14 @@ public enum BriefBuilder {
 
         if !extraInstruction.isEmpty {
             sections.append("## Yêu cầu cụ thể cho vai này\n\(extraInstruction)")
+        }
+
+        // A role that writes code in a tree that can run a preview gets eyes: the same screenshot tool the lab runs after it.
+        if !role.isReadOnly, let ports = LabShot.ports(projectId: project.id) {
+            let tree = item.worktreePath ?? paths.worktreePath(projectId: project.id, itemId: item.id).path
+            if LabShot.isAvailable(repo: tree), (try? LabShot.install(paths)) != nil {
+                sections.append(LabShot.briefSection(command: LabShot.command(paths: paths, ports: ports)))
+            }
         }
 
         // The owner's own words for this step: an instruction (unlike the evidence above), above the plan and the description when

@@ -235,10 +235,12 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         recordOwnerNote(project: project, item: item, state: .working, ownerNote, context: "khi ra lệnh code vòng 1")
         let evidence = try db.listEvidence(itemId: item.id)
+        let uiNotes = UINotes.pending(db: db, itemId: item.id)
         let implPacket = try BriefBuilder.buildAndWritePacket(
             paths: paths, project: project, item: item, role: .implement, evidence: evidence,
             previousPlanText: plan.cardText,
-            extraInstruction: "Thực hiện đúng kế hoạch đã được duyệt trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay; đừng dừng lại để hỏi). Không chạm nhánh chính, không sửa đường dẫn cấm.",
+            extraInstruction: "Thực hiện đúng kế hoạch đã được duyệt trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay; đừng dừng lại để hỏi). Không chạm nhánh chính, không sửa đường dẫn cấm."
+                + (uiNotes.isEmpty ? "" : "\n\n" + UINotes.brief(uiNotes)),
             ownerNote: ownerNote
         )
 
@@ -253,6 +255,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: Self.failNote(runRes, "Worker thực thi lỗi"))
             throw WorkerError.executionFailed(Self.failNote(runRes, "Worker thất bại") + " (xem log: \(runRes.logPath))")
         }
+        UINotes.markUsed(db: db, uiNotes, round: 1)
 
         return try finishCode(project: project, item: item, worktreePath: wtURL.path, baseCommit: baseCommit,
                               note: "Đang kiểm diff và chạy lệnh kiểm", doneNote: "Code vòng 1 xong",
@@ -287,6 +290,8 @@ public final class ImprovementEngine: @unchecked Sendable {
             var r = WorkerReport(subRound: sub, by: by, text: workerReport)
             r.commit = GitInspector.headCommit(repoPath: worktreePath) ?? ""
             WorkerReports.save(db: db, projectId: project.id, itemId: item.id, r)
+            EnvRuleStore(paths: paths).addProposals(EnvRules.parseProposals(workerReport),
+                                                    source: "\(project.id) #\(item.id) vòng \(sub + 1) · người code", author: by)
         }
         let diff = try GitInspector.diffSummary(worktreePath: worktreePath, baseRef: baseCommit)
         // One file per round (`item-26-r2.patch`): each result card keeps the patch it was made from.
@@ -311,11 +316,25 @@ public final class ImprovementEngine: @unchecked Sendable {
             onStep?("Đang chạy lệnh kiểm \(i + 1)/\(verifyCommands.count): \(name)")
             let out = try? ProcessRunner.run(executable: "/bin/sh", arguments: ["-c", cmd], cwd: worktreePath, timeoutSeconds: 600)
             let ok = (out?.exitCode ?? 1) == 0
-            if !ok { allVerifyPassed = false }
-            verifyLines.append("\(name): \(ok ? "ĐẠT" : "TRƯỢT (exit \(out?.exitCode ?? -1))")")
+            if ok {
+                verifyLines.append("\(name): ĐẠT")
+            } else {
+                allVerifyPassed = false
+                // The whole output goes to a file next to the round's patch; the card (read by the reviewer, the next coder and
+                // the owner) carries the part that says what broke.
+                let printed = [out?.stdout ?? "", out?.stderr ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
+                let safeName = name.replacingOccurrences(of: #"[^A-Za-z0-9_-]"#, with: "-", options: .regularExpression)
+                let logURL = paths.artifactsDir.appendingPathComponent("item-\(item.id)-r\(sub + 1)-verify-\(safeName).log")
+                let saved = (try? ("$ \(cmd)\n\n" + printed).write(to: logURL, atomically: true, encoding: .utf8)) != nil
+                verifyLines.append(Self.failedVerifyLines(name: name, output: out, logPath: saved ? logURL.path : nil))
+            }
             checkWords.append("\(name) \(ok ? "ĐẠT" : "TRƯỢT")")
         }
         if !allVerifyPassed { reasons.append("Có lệnh kiểm trượt.") }
+        if verifyCommands.isEmpty { verifyLines.append(GateEvaluator.noVerifyCommandsLine) }
+        if let shots = captureShots(project: project, item: item, worktreePath: worktreePath, round: sub + 1, onStep: onStep) {
+            verifyLines.append(shots)
+        }
 
         let verdict = reasons.isEmpty ? "offer" : "not_offered"
         onStep?("Đang lập thẻ kết quả")
@@ -430,6 +449,29 @@ public final class ImprovementEngine: @unchecked Sendable {
     - Ý nào chỉ sửa được bằng cách như vậy, hoặc cần gói mới, hoặc cần sếp quyết, thì KHÔNG sửa: ghi ở mục BÁO CÁO TỪNG Ý «không sửa — <lý do>; <cách đơn giản hơn nếu có>» để sếp chọn Bỏ qua. Từ chối có lý do là câu trả lời đúng, không phải thiếu sót.
     """
 
+    /// A failed verify command on the result card: the status line, where the whole log is, and what it printed about the failure.
+    static func failedVerifyLines(name: String, output: CommandOutput?, logPath: String?) -> String {
+        guard let output else { return "\(name): TRƯỢT (lab không chạy được lệnh)" }
+        let why = output.timedOut ? "hết 600 giây, lab dừng lệnh" : "exit \(output.exitCode)"
+        let printed = [output.stdout, output.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+        return """
+        \(name): TRƯỢT (\(why))\(logPath.map { " · log đủ: \($0)" } ?? "")
+        ```
+        \(TestOutput.failureExcerpt(printed))
+        ```
+        """
+    }
+
+    /// For the next code round: the verify commands the last round failed, with what they printed. Empty when all passed.
+    /// Lingora #34: the rework brief never said Rust failed, and the coder (no Rust on its machine) could not find out.
+    static func failedChecksBrief(_ verifySummary: String) -> String {
+        guard verifySummary.contains(": TRƯỢT") else { return "" }
+        return """
+        Lệnh kiểm của lab TRƯỢT ở vòng trước. Sửa cho lệnh kiểm qua trước tiên, kể cả khi máy bạn không chạy được công cụ đó: đọc phần lệnh in ra dưới đây.
+        \(verifySummary)
+        """
+    }
+
     /// Step 5c: Owner requests rework with review feedback (Review -> Code lại as a sub-round inside the same cycle).
     public func reworkAndMeasure(
         project: Project,
@@ -453,6 +495,10 @@ public final class ImprovementEngine: @unchecked Sendable {
 
         let evidence = try db.listEvidence(itemId: item.id)
         let prevDiff = (try? GitInspector.diffSummary(worktreePath: wtPath, baseRef: baseCommit).stat) ?? ""
+        // Points the owner picked on the preview since the last round go with the review's points.
+        let uiNotes = UINotes.pending(db: db, itemId: item.id)
+        let feedback = uiNotes.isEmpty ? feedback : feedback + "\n\n" + UINotes.brief(uiNotes)
+        let failedChecks = (try? db.latestResultCard(itemId: item.id)).map { Self.failedChecksBrief($0.verifySummary) } ?? ""
         let reworkPacket = try BriefBuilder.buildAndWritePacket(
             paths: paths,
             project: project,
@@ -460,7 +506,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             role: .implement,
             evidence: evidence,
             previousPlanText: plan.cardText,
-            extraInstruction: "Đây là vòng code thứ \(nextSub + 1) của ticket (CODE LẠI sau review, sếp đã duyệt).\nDiff hiện tại:\n\(prevDiff)\n\nGóp ý cần sửa:\n\(feedback)\n\n\(Self.reworkRules)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay)."
+            extraInstruction: "Đây là vòng code thứ \(nextSub + 1) của ticket (CODE LẠI sau review, sếp đã duyệt).\nDiff hiện tại:\n\(prevDiff)\n\n\(failedChecks.isEmpty ? "" : failedChecks + "\n\n")Góp ý cần sửa:\n\(feedback)\n\n\(Self.reworkRules)\n\nHãy sửa tiếp trong worktree hiện tại và commit vào nhánh `\(branchName)` (không chạy được git thì cứ để file đã sửa, lab sẽ commit thay)."
         )
 
         let runRes = try pausingOnLimit(item) {
@@ -474,6 +520,7 @@ public final class ImprovementEngine: @unchecked Sendable {
             try db.transitionItem(id: item.id, to: .failed, actor: "engine", note: Self.failNote(runRes, "Worker code lại lỗi"))
             throw WorkerError.executionFailed(Self.failNote(runRes, "Worker code lại thất bại") + " (xem log: \(runRes.logPath))")
         }
+        UINotes.markUsed(db: db, uiNotes, round: nextSub + 1)
 
         return try finishCode(project: project, item: item, worktreePath: wtPath, baseCommit: baseCommit,
                               note: "Đang kiểm lại sau khi code lại", doneNote: "Code vòng \(nextSub + 1) xong",
@@ -592,6 +639,8 @@ public final class ImprovementEngine: @unchecked Sendable {
            KỊCH BẢN: <chỉ với ý nặng hoặc vừa: các bước người dùng làm và điều sai họ thấy>
            Chi tiết: <`đường/dẫn/file:dòng`, lập luận, cách sửa đề nghị>
         Sau các phát hiện, nêu tối đa 3 dòng về phần bạn không kiểm được; không liệt kê các lệnh đã dùng để đọc mã.
+
+        Lệnh kiểm TRƯỢT (mục «Kết quả lệnh kiểm» ở trên có phần lệnh in ra): nêu thành một ý nặng TRONG phạm vi, trích dòng lỗi và chỉ chỗ sửa; KỊCH BẢN là lệnh kiểm đó trượt. Còn lệnh kiểm trượt thì không accept. Riêng khi phần in ra cho thấy lỗi nằm ở máy của lab (docker không chạy, mất mạng lúc tải gói, hết chỗ đĩa), ghi ở mục \(RoundHistory.ownerHeading) và phán quyết theo các ý còn lại.
 
         Phán quyết: revise chỉ khi còn ít nhất một phát hiện TRONG phạm vi ở mức nặng hoặc vừa, có KỊCH BẢN. Chỉ còn ý nhẹ, ý ngoài phạm vi, hay việc ở mục \(RoundHistory.ownerHeading) thì accept (các ý đó vẫn ghi ở trên). reject khi bản vá đi sai hướng so với kế hoạch.
         Dòng cuối cùng của câu trả lời phải đúng một trong ba dạng:

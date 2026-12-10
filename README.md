@@ -31,6 +31,14 @@ Lab bao trọn vòng đời project của chủ sở hữu: **khởi tạo → c
 **⌥⇧E** mở màn duyệt: áp dụng (merge, build, mở lại đúng màn), chỉnh lại, bỏ, quay lại, tắt/bật bằng cờ. Có thêm nút “Sửa lỗi này”
 trên thông báo lỗi và “Ô riêng của project” cấu hình được không cần build lại. Chi tiết và bất biến: [docs/tweak.md](docs/tweak.md).
 
+## Xem giao diện project web (từ 09/12/2026)
+
+Project có `scripts/preview.sh` (và `scripts/screens.json`) thì: coder có lệnh chụp màn để tự nhìn giao diện, lab tự chụp các màn ở
+khung điện thoại và máy tính sau lệnh kiểm (dải ảnh trong tab Diff), và **Trình duyệt project** (⇧⌘B) chạy bản xem thử của `main` hay
+worktree của ticket: **⌥E** bấm vào phần tử, gõ điều muốn đổi, ghi thành ý cho ticket (đi kèm vòng code kế tiếp, có ảnh và file:dòng)
+hoặc tạo ticket mới. Project không có lệnh kiểm nào thì cửa lệnh kiểm thành «chưa có bằng chứng», không tự xanh. Chi tiết:
+[docs/preview.md](docs/preview.md).
+
 ## Một vòng cải tiến trong lab (theo cách SoulCore chạy từ 21/11/2026)
 
 Mỗi bước là một nút bấm của chủ sở hữu (decisions.md Q34); lab không tự chạy bước kế. **Không việc nào tốn token hay lần gọi model được bắt đầu khi sếp chưa xác nhận đúng kế hoạch đó trong app.**
