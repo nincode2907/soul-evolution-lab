@@ -2042,6 +2042,7 @@ struct ImprovementHubView: View {
 
     private func runCodeRound1Button(item: ImprovementItem, plan: PlanRecord) -> some View {
         Button {
+            selectedItemId = item.id   // the ticket this button runs stays in front, even one found by search
             store.executeItemAsync(item: item, plan: plan, provider: codeProvider, model: codeModel, effort: codeEffort)
         } label: {
             Label(store.ownerNote(item.id).isEmpty ? "Ra lệnh code vòng 1" : "Ra lệnh code vòng 1 kèm lời sếp", systemImage: "play.fill")
