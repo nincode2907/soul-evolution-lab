@@ -98,9 +98,12 @@ struct ImprovementHubView: View {
         case .plan, .code, .review:
             byStage = base.filter { Self.stage(holding: $0.state) == stage }
         }
+        return byStage.filter(matchesSearch)
+    }
+
+    private func matchesSearch(_ item: ImprovementItem) -> Bool {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return byStage }
-        return byStage.filter { $0.title.lowercased().contains(q) || "#\($0.id)".contains(q) }
+        return q.isEmpty || item.title.lowercased().contains(q) || "#\(item.id)".contains(q)
     }
 
     /// «Xem» on a message: show every ticket and select that one.
@@ -139,10 +142,13 @@ struct ImprovementHubView: View {
 
     /// «Duyệt kế hoạch v1», «Duyệt làm vòng 2»… move the ticket to another step: the screen follows it to that step
     /// instead of showing the first ticket left in the old one (#44). After approving a plan, the ticket stays in front
-    /// with «Ra lệnh code vòng 1» in its decision box.
+    /// with «Ra lệnh code vòng 1» in its decision box. Searching only filters the list: the saved selection stays, and
+    /// a ticket the search hides that changes state in the background does not pull the screen away.
     private func followSelectedTicket() {
         guard let id = selectedItemId, stage != .all, stage != .evidence,
-              let state = selectedItemState, !stageFilteredItems.contains(where: { $0.id == id }) else { return }
+              let item = store.selectedProjectItems.first(where: { $0.id == id }), matchesSearch(item),
+              !stageFilteredItems.contains(where: { $0.id == id }) else { return }
+        let state = item.state
         stage = Self.stage(holding: state)
     }
 
@@ -217,19 +223,13 @@ struct ImprovementHubView: View {
         .padding(.bottom, 10)
         .onChange(of: store.focusItemId) { _ in focusRequestedItem() }
         .onChange(of: selectedItemState) { _ in followSelectedTicket() }
-        // Like the step pills: the ticket the search leaves in front is the one followed, so a ticket hidden by the
-        // search that changes state in the background does not pull the screen away (#44). An empty query (cleared by
-        // the owner or by «Xem») keeps the selection as it is.
-        .onChange(of: searchText) { q in
-            if !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { selectedItemId = selectedItem?.id }
-        }
         .onChange(of: store.selectedProjectId) { _ in
             if stage == .evidence && !isSoulProject { stage = .all }
         }
         .alert("Bỏ qua ý này?", isPresented: Binding(get: { skippingFinding != nil }, set: { if !$0 { skippingFinding = nil } })) {
             TextField("Lý do (ngắn)", text: $skipReason)
             Button("Bỏ qua") {
-                if let f = skippingFinding, let item = store.selectedProjectItems.first(where: { $0.id == selectedItemId }) ?? selectedItem {
+                if let f = skippingFinding, let item = selectedItem {
                     store.setFindingChoice(item: item, finding: f, fix: false, reason: skipReason.trimmingCharacters(in: .whitespaces))
                 }
                 skippingFinding = nil
