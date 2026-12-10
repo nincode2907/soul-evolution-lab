@@ -787,8 +787,8 @@ struct ContentView: View {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundColor(LiquidPalette.accentCoral)
                 Text(err).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                 Spacer()
-                if store.bannerItemId != nil {
-                    Button("Xem") { store.openBannerItem() }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                if store.bannerErrorItemId != nil {
+                    Button("Xem") { store.openBannerItem(error: true) }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
                 }
                 if !PreviewGuard.isPreview {
                     Button {
@@ -838,8 +838,8 @@ struct ContentView: View {
                 Image(systemName: "checkmark.circle.fill").foregroundColor(LiquidPalette.accentEmerald)
                 Text(ok).font(.system(size: 12.5)).foregroundColor(LiquidPalette.textPrimary(scheme)).textSelection(.enabled)
                 Spacer()
-                if store.bannerItemId != nil {
-                    Button("Xem") { store.openBannerItem() }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                if store.bannerSuccessItemId != nil {
+                    Button("Xem") { store.openBannerItem(error: false) }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
                 }
                 Button("Đóng") { store.bannerSuccess = nil }.buttonStyle(LiquidGlassButtonStyle())
             }

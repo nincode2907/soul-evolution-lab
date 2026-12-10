@@ -341,6 +341,9 @@ struct ImprovementHubView: View {
         let title = isSoulProject || s == .all ? s.title : "\(s.rawValue). " + s.title.drop(while: { $0 != " " }).dropFirst()
         return Button {
             stage = s
+            // The ticket now in front is the one followed: a ticket left in the old step that changes state in the
+            // background must not pull the screen away from this one (#44).
+            selectedItemId = selectedItem?.id
         } label: {
             LiquidPill(
                 text: "\(title) (\(count))",

@@ -353,7 +353,7 @@ final class TweakCenter: ObservableObject {
         if log.isEmpty, let path = store.activeLogPath, let text = try? String(contentsOfFile: path, encoding: .utf8) {
             log = WorkerAdapter.readableLog(text)
         }
-        let item = store.bannerItemId.flatMap { id in store.allItems.first { $0.id == id } }
+        let item = store.bannerErrorItemId.flatMap { id in store.allItems.first { $0.id == id } }
         let bug = BugContext(error: message, logTail: String(log.suffix(6000)), trail: trail,
                              commit: workspace.map { TweakRunner.headCommit(repo: $0.repo) } ?? "",
                              projectId: store.selectedProjectId,

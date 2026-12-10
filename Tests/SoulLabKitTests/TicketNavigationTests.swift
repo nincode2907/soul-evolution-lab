@@ -30,8 +30,10 @@ struct TicketNavigationTests {
 
     @Test("The tab a message was sent with wins over the guess from its words (H3, H4)")
     func explicitTabWins() {
-        let msg = "Đã duyệt kế hoạch v1 cho Đợt 3 #44. Lời sếp dặn sẽ đi cùng lệnh code."
-        #expect(TicketNavigation.bannerTab(explicit: .overview, message: msg) == .overview)
+        // The words alone lead to «Code & Review»; the tab sent with the message must win over that guess.
+        let msg = "Code xong vòng 1 của #44 (có thay đổi, review tự chạy)."
+        #expect(TicketNavigation.bannerTab(explicit: nil, message: msg) == .codeReview)
+        #expect(TicketNavigation.bannerTab(explicit: .measure, message: msg) == .measure)
         #expect(TicketNavigation.bannerTab(explicit: nil, message: nil) == nil)
     }
 

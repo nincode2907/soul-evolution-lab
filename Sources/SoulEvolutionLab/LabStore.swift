@@ -31,8 +31,10 @@ final class LabStore: ObservableObject {
         }
     }
 
-    /// Ticket a message belongs to: the banner then has «Xem». Cleared whenever the message changes.
-    @Published var bannerItemId: Int64?
+    /// Ticket each message belongs to: that banner then has «Xem». The error and the success message can show together,
+    /// so each keeps its own ticket (#44: «Xem» on one must not open the other's ticket). Cleared whenever its message changes.
+    @Published var bannerErrorItemId: Int64?
+    @Published var bannerSuccessItemId: Int64?
     /// Set by «Xem»: the improvement screen selects this ticket.
     @Published var focusItemId: Int64?
 
@@ -114,14 +116,14 @@ final class LabStore: ObservableObject {
     // A message that names a ticket («… #6 …») gets «Xem» (owner 02/12/2026: every message about a ticket can open it).
     @Published var bannerError: String? {
         didSet {
-            if bannerError != oldValue { bannerItemId = ticketId(in: bannerError); bannerTab = nil }
+            if bannerError != oldValue { bannerErrorItemId = ticketId(in: bannerError) }
             if let e = bannerError, e != oldValue { TweakCenter.shared.note("Lỗi hiện ra: \(e)") }
         }
     }
-    @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerItemId = ticketId(in: bannerSuccess); bannerTab = nil } } }
-    /// The tab «Xem» on the banner opens, when the message says it (`notify(_:item:tab:)`); else it is guessed from the words.
-    /// Cleared with the ticket whenever the message changes.
-    @Published var bannerTab: TicketTab?
+    @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerSuccessItemId = ticketId(in: bannerSuccess); bannerSuccessTab = nil } } }
+    /// The tab «Xem» on the success message opens, when the message says it (`notify(_:item:tab:)`); else it is guessed from
+    /// the words (always, for an error). Cleared with the ticket whenever the message changes.
+    @Published var bannerSuccessTab: TicketTab?
     /// The tab «Xem» opens in the ticket.
     @Published var focusTab: TicketTab?
 
@@ -297,16 +299,23 @@ final class LabStore: ObservableObject {
         RoundTrailCache.shared.onChange = { [weak self] in self?.objectWillChange.send() }
         round.report = { [weak self] error, success in
             guard let self else { return }
+            // The ticket of the run goes with the message it reports, not with the other one still on screen (#44).
+            let id = self.round.lastItemId
             if let error {
                 if self.pauseRequested {
                     self.pauseRequested = false
                     self.bannerSuccess = "Đã tạm dừng lượt đo. Bấm đo lại để chạy tiếp (các phần đã đo xong được giữ)."
+                    self.bannerSuccessItemId = id ?? self.bannerSuccessItemId
                 } else {
                     self.bannerError = error
+                    self.bannerErrorItemId = id ?? self.bannerErrorItemId
                 }
             }
-            if let success { self.bannerSuccess = success }
-            if error != nil || success != nil { self.bannerItemId = self.round.lastItemId ?? self.bannerItemId; self.round.lastItemId = nil }
+            if let success {
+                self.bannerSuccess = success
+                self.bannerSuccessItemId = id ?? self.bannerSuccessItemId
+            }
+            if error != nil || success != nil { self.round.lastItemId = nil }
         }
         // Views read `store.round.…` (progress, countdown, running ticket): forward the round's changes so they redraw.
         round.objectWillChange
@@ -750,7 +759,12 @@ final class LabStore: ObservableObject {
             do {
                 let card = try engineRef.reworkAndMeasure(
                     project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue,
-                    onLogPathReady: { logPath in Task { @MainActor in self.startLiveLogPolling(path: logPath) } },
+                    onLogPathReady: { logPath in Task { @MainActor in
+                        // The ticket is back at «working» before the worker starts: show it at step 3 while the round
+                        // codes, not the last round's review until the run ends (#44).
+                        self.allItems = (try? self.db.listItems()) ?? self.allItems
+                        self.startLiveLogPolling(path: logPath)
+                    } },
                     onStep: { text in Task { @MainActor in self.busyMessage = "#\(item.id) vòng \(item.subRound + 2) · \(text)" } }
                 )
                 await MainActor.run {
@@ -1692,19 +1706,24 @@ final class LabStore: ObservableObject {
     /// A success message about a ticket; `tab` is where «Xem» leads (nil = guessed from the words, then the ticket's step).
     func notify(_ message: String, item: Int64?, tab: TicketTab? = nil) {
         bannerSuccess = message
-        bannerItemId = item
-        bannerTab = tab
+        bannerSuccessItemId = item
+        bannerSuccessTab = tab
     }
 
-    /// «Xem»: opens the ticket (in its own project) at the tab the message is about, and hides the message.
-    func openBannerItem() {
-        guard let id = bannerItemId else { return }
-        let tab = TicketNavigation.bannerTab(explicit: bannerTab, message: bannerSuccess ?? bannerError)
-        bannerSuccess = nil
-        bannerError = nil
-        bannerItemId = nil
-        bannerTab = nil
-        openItem(id, tab: tab)
+    /// «Xem» on the error (`error: true`) or the success message: opens that message's own ticket (in its own project) at
+    /// the tab the message is about, and hides that message only.
+    func openBannerItem(error: Bool) {
+        if error {
+            guard let id = bannerErrorItemId else { return }
+            let tab = TicketNavigation.bannerTab(explicit: nil, message: bannerError)
+            bannerError = nil
+            openItem(id, tab: tab)
+        } else {
+            guard let id = bannerSuccessItemId else { return }
+            let tab = TicketNavigation.bannerTab(explicit: bannerSuccessTab, message: bannerSuccess)
+            bannerSuccess = nil
+            openItem(id, tab: tab)
+        }
     }
 
     /// The owner confirmed in the UI. A worktree the lab made for this ticket is removed with it; one it adopted is left alone.
@@ -1759,7 +1778,7 @@ final class LabStore: ObservableObject {
                     self.notify("Đã có báo cáo tổng kết lượt đo của #\(item.id).", item: item.id, tab: .measure)
                 case .success(let res):
                     self.bannerError = "AI tổng kết trả lời lỗi: \(String(res.text.prefix(200)))"
-                    self.bannerItemId = item.id
+                    self.bannerErrorItemId = item.id
                 case .failure(let e):
                     self.reportRunError(e)
                 }
