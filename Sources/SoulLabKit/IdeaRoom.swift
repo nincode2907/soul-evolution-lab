@@ -212,7 +212,8 @@ public enum IdeaRoom {
 
     // MARK: Prompts
 
-    public static func leadPrompt(draft: IdeaDraft, instruction: String) -> String {
+    /// `env`: the machine's environment rules (`EnvRules.ideaSection`), empty when none.
+    public static func leadPrompt(draft: IdeaDraft, instruction: String, env: String = "") -> String {
         """
         Bạn là NGƯỜI DẪN trong «Phòng ý tưởng» của My Lab: cùng chủ sở hữu (gọi là «sếp») làm rõ một ý tưởng project TRƯỚC khi bắt tay vào làm. Lúc này chưa viết code, chưa tạo hay sửa file: chỉ hỏi, đề xuất và giữ bản thiết kế.
 
@@ -229,7 +230,7 @@ public enum IdeaRoom {
         - Tên: \(draft.displayName)
         - Loại: \(draft.kind.label)
         - Ý tưởng ban đầu của sếp: \(draft.idea)
-
+        \(env.isEmpty ? "" : "\n" + env + "\n")
         ## Bản thiết kế hiện tại
         \(blueprintJSON(draft.blueprint))
 
@@ -245,7 +246,7 @@ public enum IdeaRoom {
         """
     }
 
-    public static func advisorPrompt(draft: IdeaDraft) -> String {
+    public static func advisorPrompt(draft: IdeaDraft, env: String = "") -> String {
         """
         Bạn là TRỢ LÝ GÓP Ý trong «Phòng ý tưởng» của My Lab. Sếp (chủ sở hữu) và người dẫn (\(draft.lead.label)) đang làm rõ ý tưởng một project trước khi làm. Bạn không dẫn cuộc bàn: bạn đọc và chỉ ra tối đa 2 điều đáng nói nhất mà họ đang bỏ sót: chỗ thiếu, chỗ làm quá tay cho đợt đầu, rủi ro, mâu thuẫn giữa các mục, điều kiện xong không kiểm chứng được.
         Không lặp lại điều người dẫn đã nói, không khen, không góp ý chung chung. Không có gì thật sự đáng nói thì trả danh sách rỗng. Viết tiếng Việt, mỗi góp ý tối đa 3 câu.
@@ -253,7 +254,7 @@ public enum IdeaRoom {
         ## Project
         - Tên: \(draft.displayName) · Loại: \(draft.kind.label)
         - Ý tưởng ban đầu: \(draft.idea)
-
+        \(env.isEmpty ? "" : "\n" + env + "\nThiết kế trái với luật môi trường trên là một điều đáng nói.\n")
         ## Bản thiết kế hiện tại
         \(blueprintJSON(draft.blueprint))
 

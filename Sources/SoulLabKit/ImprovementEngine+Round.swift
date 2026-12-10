@@ -378,6 +378,8 @@ extension ImprovementEngine {
         }
         let review = try db.saveReview(projectId: project.id, itemId: item.id, subRound: item.subRound, provider: reviewerProvider.rawValue, model: reviewerModel, commit: commit, verdict: ReviewAdapter.verdict(text), text: text)
         let findings = ReviewAdapter.parseFindings(text, reviewId: review.id)
+        EnvRuleStore(paths: paths).addProposals(EnvRules.parseProposals(text),
+                                                source: "\(project.id) #\(item.id) vòng \(item.subRound + 1) · người review", author: reviewerModel)
         try ledger.saveFindings(projectId: project.id, itemId: item.id, findings)
         let checks = RoundHistory.parseChecks(text, known: Set(earlier.map(\.id)))
         RoundHistory.saveJudgments(db: db, projectId: project.id, itemId: item.id, reviewId: review.id, subRound: item.subRound, checks)

@@ -164,6 +164,22 @@ struct RoundHistoryTests {
         #expect(!RoundHistory.recheckInstruction([finding(10, 1, "A.swift")]).contains("git diff"))
     }
 
+    /// Lingora #34: accepted on the last round's code alone; reading the whole ticket again found a severe point.
+    @Test func beforeAcceptingTheReviewerReadsTheWholeTicketOnceAndOnlySevereOldPointsBlock() {
+        let recheck = RoundHistory.recheckInstruction([finding(10, 1, "A.swift")], since: "78477ce")
+        #expect(recheck.contains("nếu định accept, đọc lướt lại cả tệp diff của ticket một lần"))
+        #expect(recheck.contains("Lỗi NẶNG ở mã vòng cũ"))
+        #expect(recheck.contains("Ý vừa hoặc nhẹ ở mã vòng cũ thì ghi nhẹ"))
+    }
+
+    /// Lingora #34: «rust: TRƯỢT (exit 1)» for six rounds; the reviewer asked for the log five times and accepted anyway.
+    @Test func aFailedVerifyCommandIsASeverePointUnlessTheLabsMachineBrokeIt() {
+        let card = ResultCard(id: 1, projectId: "p", itemId: 1, diffStat: "1 file", patchPath: "/x", verifySummary: "rust: TRƯỢT (exit 1)", verdict: "not_offered", reasons: "Có lệnh kiểm trượt.", createdAt: "")
+        let brief = ImprovementEngine.reviewInstruction(card: card, patch: "", comparisons: [], soul: false)
+        #expect(brief.contains("Còn lệnh kiểm trượt thì không accept"))
+        #expect(brief.contains("lỗi nằm ở máy của lab"))
+    }
+
     /// Owner 09/12/2026: #30 and #20 went 4–7 rounds on one point, each fix opening an edge case next to the last one.
     @Test func aPointRaisedRoundAfterRoundIsCountedWarnedAndBoundedInTheReviewersBrief() {
         func linked(_ rid: Int64, _ i: Int, _ prev: String) -> ReviewFinding {

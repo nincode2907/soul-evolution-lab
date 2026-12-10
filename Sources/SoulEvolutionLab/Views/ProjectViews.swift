@@ -184,6 +184,7 @@ struct ProjectOverviewView: View {
                          tint: LiquidPalette.accentBlue)
             }
             verifyCard(project)
+            EnvFilePanel(project: project).editable("project.env", "Biến môi trường")
         }
     }
 

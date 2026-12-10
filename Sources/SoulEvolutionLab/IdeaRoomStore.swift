@@ -149,7 +149,7 @@ final class IdeaRoomStore: ObservableObject {
 
     private func leadTurn(instruction: String, advisorAfter: Bool = true) {
         guard let d = draft else { return }
-        let prompt = IdeaRoom.leadPrompt(draft: d, instruction: instruction)
+        let prompt = IdeaRoom.leadPrompt(draft: d, instruction: instruction, env: EnvRules.ideaSection(EnvRuleStore(paths: paths).load()))
         run(.lead, ai: d.lead, prompt: prompt, draftId: d.id) { [weak self] result in
             guard let self else { return }
             let turn = IdeaRoom.parseLead(result.text)
@@ -172,7 +172,7 @@ final class IdeaRoomStore: ObservableObject {
 
     private func advisorTurn() {
         guard let d = draft, d.advisorOn else { return }
-        run(.advisor, ai: d.advisor, prompt: IdeaRoom.advisorPrompt(draft: d), draftId: d.id) { [weak self] result in
+        run(.advisor, ai: d.advisor, prompt: IdeaRoom.advisorPrompt(draft: d, env: EnvRules.ideaSection(EnvRuleStore(paths: paths).load())), draftId: d.id) { [weak self] result in
             guard let self else { return }
             let notes = IdeaRoom.parseAdvisor(result.text)
             self.update { d in

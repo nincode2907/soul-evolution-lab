@@ -87,7 +87,7 @@ public enum RoundHistory {
     /// so the lines under it are not read as part of it.
     public static func isCheckHeading(_ line: String) -> Bool {
         let plain = line.replacingOccurrences(of: "*", with: "").replacingOccurrences(of: "#", with: "").trimmingCharacters(in: .whitespaces).uppercased()
-        return plain.hasPrefix(checkHeading) || plain.hasPrefix(claimHeading) || plain.hasPrefix(ownerHeading)
+        return plain.hasPrefix(checkHeading) || plain.hasPrefix(claimHeading) || plain.hasPrefix(ownerHeading) || plain.hasPrefix(EnvRules.proposalHeading)
     }
 
     // MARK: Chains of «NỐI TIẾP»
@@ -165,6 +165,8 @@ public enum RoundHistory {
     /// For the reviewer of round N+1: the points of round N's review the coder was asked to fix, to be judged one by one.
     /// `since`: the commit the previous round ended at; this round's own code is `since..HEAD`, and only that code may raise new points.
     /// `all`: every finding of the ticket, to say how many reviews in a row each point has already been raised.
+    /// Before an accept the reviewer reads the whole ticket once: Lingora #34 was accepted on its last round's code alone, and
+    /// the next full read found 7 points, one severe. Only severe ones from older rounds may block, so the loop still ends.
     public static func recheckInstruction(_ previous: [ReviewFinding], since: String? = nil, all: [ReviewFinding] = []) -> String {
         guard !previous.isEmpty else { return "" }
         let list = previous.map { f -> String in
@@ -183,6 +185,7 @@ public enum RoundHistory {
 
         Ý cũ chưa sửa xong thì nêu lại thành một phát hiện, thêm dòng `NỐI TIẾP: <mã ý cũ>` trong phát hiện đó. Phát hiện mới hẳn thì không có dòng này.
         \(roundCode)Từ vòng này, phát hiện MỚI chỉ được nêu khi do mã của vòng này gây ra. Đừng đòi mở rộng tiếp những gì vòng trước đã làm đủ (ví dụ: đã khôi phục cuộn thì không đòi thêm tab, bước, ô đang chọn…): những ý như vậy là NGOÀI phạm vi.
+        Trừ một lần đọc lại trước khi accept: nếu định accept, đọc lướt lại cả tệp diff của ticket một lần. Lỗi NẶNG ở mã vòng cũ mà chưa review nào nêu (hỏng luồng chính, sai hay mất dữ liệu, build hoặc test vỡ) vẫn được nêu ở mức nặng và tính vào giới hạn 3 ý dưới đây. Ý vừa hoặc nhẹ ở mã vòng cũ thì ghi nhẹ, NÊN: có thể bỏ qua, để sếp chọn có tách ticket hay không.
 
         Giới hạn để vòng lặp có điểm dừng (bạn tự áp, lab không hạ mức hộ):
         - Vòng này nêu tối đa 3 ý nặng hoặc vừa MỚI. Nhiều hơn thì giữ 3 ý chặn merge rõ nhất, các ý còn lại ghi nhẹ.

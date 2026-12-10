@@ -189,7 +189,8 @@ public enum ProjectBirth {
                 case .ai:
                     guard let project = try db.listProjects().first(where: { $0.id == spec.slug }) else { throw BirthError.failed("Project chưa được đăng ký vào lab.") }
                     let result = try WorkerAdapter.run(paths: paths, db: db, project: project, itemId: 0, role: .implement, provider: spec.provider,
-                                                       model: spec.model, effort: spec.effort, brief: aiBrief(spec: spec, hub: hubEntry()), cwd: repo,
+                                                       model: spec.model, effort: spec.effort, brief: aiBrief(spec: spec, hub: hubEntry(),
+                                                                      env: EnvRules.birthSection(EnvRuleStore(paths: paths).load(), projectId: spec.slug)), cwd: repo,
                                                        onLogPathReady: onLog)
                     guard result.ok else { throw BirthError.failed("AI dừng với exit \(result.exitCode) (log: \(result.logPath))") }
                     steps[i].message = String(result.text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(200))
@@ -255,7 +256,8 @@ public enum ProjectBirth {
     }
 
     /// The brief for the setup run: the owner's skill word for word, then the facts the lab already fixed.
-    public static func aiBrief(spec: BirthSpec, hub: DevHubProject?) -> String {
+    /// `env`: the machine's environment rules for this project (`EnvRules.birthSection`), empty when none.
+    public static func aiBrief(spec: BirthSpec, hub: DevHubProject?, env: String = "") -> String {
         let skill = (try? String(contentsOfFile: spec.skillPath, encoding: .utf8)) ?? ""
         var facts = ["- Tên: \(spec.name) (id `\(spec.slug)`)", "- Thư mục: \(spec.repoPath)", "- Loại: \(spec.kind.label)"]
         if let hub, let b = hub.portBlock {
@@ -273,7 +275,7 @@ public enum ProjectBirth {
         \(facts.joined(separator: "\n"))
         - Đã có: git (nhánh main), README.md, .gitignore, docs/idea.md, AGENTS.md khung\(spec.kind == .dockerWeb ? ", compose.yaml, .env.example" : "")\(spec.kind == .chromeExtension ? ", manifest.json" : "").
         \(spec.docs.isEmpty ? "" : "- Bản thiết kế sếp đã chốt ở Phòng ý tưởng: \(spec.docs.keys.sorted().joined(separator: ", ")). ĐỌC TRƯỚC khi dựng nền; chọn công nghệ và quy ước theo đó. Không sửa các tệp này; chưa làm chức năng nào (mỗi mốc đã là một ticket riêng).")
-
+        \(env.isEmpty ? "" : "\n" + env + "\n")
         ## Kết thúc
         Trả lời ngắn bằng tiếng Việt: đã tạo/sửa file nào, việc nào còn cần chủ sở hữu quyết.
 
