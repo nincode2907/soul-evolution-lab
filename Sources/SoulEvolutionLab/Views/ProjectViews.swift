@@ -6,10 +6,15 @@ import SwiftUI
 // ImprovementHubView without its data-review stage.
 
 extension LabStore {
-    /// Opens a ticket in «Lab cải tiến».
-    func openItem(_ id: Int64) {
+    /// Opens a ticket in «Lab cải tiến»: the one way every «Xem» / «Mở ticket» button leads to a ticket (#44).
+    /// A ticket of another project selects that project first (its items are read synchronously by `refreshAll`, so
+    /// the ticket is in `selectedProjectItems` before the improvement screen looks for it); `tab` nil = the ticket's step.
+    func openItem(_ id: Int64, tab: TicketTab? = nil) {
+        let route = TicketNavigation.route(to: id, tab: tab, items: allItems, selectedProjectId: selectedProjectId)
+        if let other = route.switchProject { selectProject(other) }
         destination = .improvement
-        focusItemId = id
+        focusTab = route.tab
+        focusItemId = route.itemId
     }
 
     /// Newest result card (verify summary) of the selected project's tickets.

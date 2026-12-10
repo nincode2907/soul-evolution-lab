@@ -1240,7 +1240,7 @@ struct IdeaBuildStage: View {
                     .padding(.horizontal, 9).padding(.vertical, 3).background(Capsule().fill(st.1.opacity(0.15)))
                     .animation(.easeOut, value: st.0)
                 if let id = m.ticketId {
-                    Button("#\(id)") { openTicket() }.buttonStyle(LiquidGlassButtonStyle()).help("Mở ticket trong Lab cải tiến")
+                    Button("#\(id)") { openTicket(id) }.buttonStyle(LiquidGlassButtonStyle()).help("Mở ticket trong Lab cải tiến")
                 } else {
                     Button("Tạo ticket") { room.createTicket(milestone: m.title) }.buttonStyle(LiquidGlassButtonStyle(prominent: true))
                 }
@@ -1290,7 +1290,7 @@ struct IdeaBuildStage: View {
                         Text(t.state.label).font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
                     }
                     Spacer()
-                    Button("Mở") { openTicket() }.buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
+                    Button("Mở") { openTicket(t.id) }.buttonStyle(LiquidGlassButtonStyle(prominent: true, tint: LiquidPalette.accentAmber))
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(LiquidPalette.accentAmber.opacity(0.09)))
@@ -1340,10 +1340,11 @@ struct IdeaBuildStage: View {
             .font(.system(size: 12))
     }
 
-    private func openTicket() {
-        guard let pid = room.draft?.projectId else { return }
-        store.selectProject(pid)
-        store.destination = .improvement
+    /// Opens that ticket (not just the project's first one) in its project's «Lab cải tiến» (#44).
+    private func openTicket(_ id: Int64) {
+        // The room's project first: it also reloads the tickets, so one the room just made is found.
+        if let pid = room.draft?.projectId { store.selectProject(pid) }
+        store.openItem(id)
         close()
     }
 }
