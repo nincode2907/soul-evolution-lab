@@ -30,6 +30,28 @@ public enum TestOutput {
         Array(LogLines.errorLines(in: output).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.prefix(12))
     }
 
+    /// What a failed verify command printed, short enough for a brief: the lines naming an error that the tail does not
+    /// already show, then the last `tailLines` lines. Lingora #34 (09/12/2026): «rust: TRƯỢT (exit 1)» alone went through six
+    /// rounds; nobody saw it was only `cargo fmt --check`, which also meant clippy and the tests never ran.
+    public static func failureExcerpt(_ output: String, tailLines: Int = 25, maxChars: Int = 2500) -> String {
+        let clean = output.replacingOccurrences(of: #"\x{1B}\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
+        let lines = clean.components(separatedBy: .newlines).map { $0.replacingOccurrences(of: "\t", with: "    ") }
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard !lines.isEmpty else { return "(lệnh không in gì)" }
+        let tail = Array(lines.suffix(tailLines))
+        // Error lines before the tail, each with the compiler's `--> file:line` right after it (not the whole indented block).
+        var errors: [String] = []
+        for (i, line) in lines.dropLast(tail.count).enumerated() where LogLines.isError(line) {
+            errors.append(line)
+            if i + 1 < lines.count - tail.count, lines[i + 1].trimmingCharacters(in: .whitespaces).hasPrefix("--> ") { errors.append(lines[i + 1]) }
+            if errors.count >= 8 { break }
+        }
+        let cut = lines.count > tailLines
+        var text = (errors + (cut ? ["…"] : []) + tail).joined(separator: "\n")
+        if text.count > maxChars { text = "…" + String(text.suffix(maxChars)) }
+        return text
+    }
+
     /// Pass or fail. With an exit code that decides; for pasted output (no exit code) the summary line has to say so.
     public static func passed(_ output: String, exitCode: Int32?) -> Bool {
         if let exitCode { return exitCode == 0 }

@@ -78,6 +78,8 @@ public enum LogLines {
     static func isError(_ l: String) -> Bool {
         l.hasPrefix("✗") || l.contains("✘") || l.hasPrefix("Lỗi")
             || matches(l, "(?i)(^|[\\s\\]\\)])(fatal error|error|fatal)\\s*:")
+            || matches(l, "^error\\[E\\d+\\]:")                      // rustc
+
             || matches(l, "\\bFAILED\\b")
             || matches(l, "exited with (code |status )?[1-9]")
             || matches(l, "with [1-9][0-9]* failures?")

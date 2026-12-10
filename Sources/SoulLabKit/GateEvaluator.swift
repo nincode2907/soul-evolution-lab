@@ -161,8 +161,16 @@ public enum GateEvaluator {
 
     // MARK: Checks
 
+    /// Written in the result card when the project has no verify command (Lingora, 09/12/2026: three milestones merged with Rust
+    /// that never compiled, because «the lab will run it» and the lab had nothing to run).
+    public static let noVerifyCommandsLine = "lệnh kiểm: project chưa có lệnh nào"
+
     static func verify(_ c: GateContext) -> GateCheck {
         guard let card = c.card else { return GateCheck(id: "verify", title: "Lệnh kiểm và đường dẫn cấm", status: .pending, detail: "Chưa có thẻ kết quả.") }
+        if card.verdict == "offer", card.verifySummary.contains(noVerifyCommandsLine) {
+            return GateCheck(id: "verify", title: "Lệnh kiểm và đường dẫn cấm", status: .pending,
+                             detail: "Project chưa có lệnh kiểm: không có gì chứng minh bản vá build được và qua test. Thêm lệnh kiểm ở Cài đặt project rồi «Kiểm lại kết quả», hoặc chấp nhận kèm lý do.")
+        }
         if card.verdict == "offer" { return GateCheck(id: "verify", title: "Lệnh kiểm và đường dẫn cấm", status: .pass, detail: card.verifySummary.replacingOccurrences(of: "\n", with: "; ")) }
         return GateCheck(id: "verify", title: "Lệnh kiểm và đường dẫn cấm", status: .fail, detail: card.reasons.isEmpty ? "verdict \(card.verdict)" : card.reasons)
     }

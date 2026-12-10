@@ -15,6 +15,34 @@ struct TestOutputTests {
         #expect(TestOutput.summary("") == "(không in gì)")
     }
 
+    /// Lingora #34: six rounds saw only «rust: TRƯỢT (exit 1)»; it was `cargo fmt --check`, so clippy and the tests never ran.
+    @Test func aFailedCommandShowsItsErrorsAndItsTail() {
+        let noise = (1...40).map { "   Compiling crate\($0) v0.1.0" }.joined(separator: "\n")
+        let out = "\u{1B}[1m\u{1B}[31merror[E0308]\u{1B}[0m: mismatched types\n --> src/a.rs:3:5\n" + noise + "\nerror: could not compile `server`"
+        let ex = TestOutput.failureExcerpt(out, tailLines: 5)
+        #expect(ex.hasPrefix("error[E0308]: mismatched types\n --> src/a.rs:3:5\n…\n"))   // colour codes gone, the early error kept
+        #expect(ex.contains("…\n"))
+        #expect(ex.hasSuffix("error: could not compile `server`"))
+        #expect(!ex.contains("crate1 "))
+        #expect(TestOutput.failureExcerpt("Diff in /src/a.rs at line 3:\n-  x\n+ x\n") == "Diff in /src/a.rs at line 3:\n-  x\n+ x")
+        #expect(TestOutput.failureExcerpt("\n\n") == "(lệnh không in gì)")
+        #expect(TestOutput.failureExcerpt(String(repeating: "x", count: 5000), maxChars: 100).count == 101)
+    }
+
+    @Test func theCardAndTheNextCoderSeeWhatAFailedCheckPrinted() {
+        let out = CommandOutput(exitCode: 1, stdout: "Diff in /src/main.rs at line 9:", stderr: "", durationMs: 10)
+        let lines = ImprovementEngine.failedVerifyLines(name: "rust", output: out, logPath: "/a/item-34-r1-verify-rust.log")
+        #expect(lines.hasPrefix("rust: TRƯỢT (exit 1) · log đủ: /a/item-34-r1-verify-rust.log\n```\nDiff in /src/main.rs at line 9:\n```"))
+        var late = out; late.timedOut = true
+        #expect(ImprovementEngine.failedVerifyLines(name: "rust", output: late, logPath: nil).hasPrefix("rust: TRƯỢT (hết 600 giây"))
+        #expect(ImprovementEngine.failedVerifyLines(name: "web", output: nil, logPath: nil) == "web: TRƯỢT (lab không chạy được lệnh)")
+
+        let brief = ImprovementEngine.failedChecksBrief("web: ĐẠT\n" + lines)
+        #expect(brief.hasPrefix("Lệnh kiểm của lab TRƯỢT ở vòng trước."))
+        #expect(brief.contains("Diff in /src/main.rs"))
+        #expect(ImprovementEngine.failedChecksBrief("rust: ĐẠT\nweb: ĐẠT").isEmpty)
+    }
+
     @Test func passOrFailComesFromTheExitCode() {
         #expect(TestOutput.passed("whatever", exitCode: 0))
         #expect(!TestOutput.passed("Test run with 3 tests passed", exitCode: 1))
