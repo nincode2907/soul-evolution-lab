@@ -9,6 +9,8 @@ struct ProjectBrowserView: View {
     @EnvironmentObject var store: LabStore
     @ObservedObject var model = ProjectBrowserModel.shared
     @Environment(\.colorScheme) private var scheme
+    /// The element pictures of the ticket's notes open in the slider popup (#43).
+    @State private var viewing: ImageCarousel?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,6 +23,7 @@ struct ProjectBrowserView: View {
             }
         }
         .frame(minWidth: 980, minHeight: 720)
+        .sheet(item: $viewing) { ImageSliderSheet(carousel: $0).preferredColorScheme(scheme) }
         .onAppear {
             model.store = store
             model.open()
@@ -177,6 +180,16 @@ struct ProjectBrowserView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
+    /// Every note of the ticket that has an element picture, in the list's order.
+    private var noteImages: [ImageCarousel.Item] {
+        model.notes.compactMap { n in
+            n.elementImage.map {
+                ImageCarousel.Item(id: n.id, path: $0, title: n.request,
+                                   subtitle: "\(n.route) · \(n.viewport)\(n.source.isEmpty ? "" : " · \(n.source)")")
+            }
+        }
+    }
+
     @ViewBuilder
     private var notesList: some View {
         if let id = model.targetItemId {
@@ -190,7 +203,9 @@ struct ProjectBrowserView: View {
                         if let img = n.elementImage, let image = NSImage(contentsOfFile: img) {
                             Image(nsImage: image).resizable().scaledToFill().frame(width: 54, height: 40).clipped()
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
-                                .onTapGesture { NSWorkspace.shared.open(URL(fileURLWithPath: img)) }
+                                .onTapGesture { viewing = ImageCarousel(items: noteImages, startingAtId: n.id) }
+                                .pointerCursor()
+                                .help("Bấm để xem lớn")
                         }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(n.request).font(.system(size: 12)).lineLimit(3)
