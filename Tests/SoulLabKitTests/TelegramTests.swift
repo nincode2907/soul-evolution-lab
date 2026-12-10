@@ -141,6 +141,21 @@ struct TelegramTests {
         #expect(TelegramMenu.need(.resultReady) == "duyệt kết quả")
     }
 
+    /// Lingora #34 round 6: «✅ review ưng», no Merge button, no word why. The owner wrote «merge vào main» as a note instead.
+    @Test func anAcceptedRoundThatCannotBeMergedSaysWhy() {
+        func card(_ summary: String, _ verdict: String, _ reasons: String = "") -> ResultCard {
+            ResultCard(id: 1, projectId: "language-learn", itemId: 34, diffStat: "1 file", patchPath: "/x", verifySummary: summary,
+                       verdict: verdict, reasons: reasons, createdAt: "")
+        }
+        let failed = card("lab commit 3 file của vòng 6 → 8cbc4e8\nrust: TRƯỢT (exit 1) · log đủ: /a.log\n```\nDiff in /src/a.rs\n```\nweb: ĐẠT", "not_offered", "Có lệnh kiểm trượt.")
+        let text = TelegramMenu.mergeBlocked(reviewAllows: true, card: failed)
+        #expect(text?.contains("Chưa merge được</b>: lệnh kiểm trượt (rust).") == true)
+        #expect(TelegramMenu.mergeBlocked(reviewAllows: true, card: card("x", "not_offered", "Chạm đường dẫn cấm: a/b"))?.contains("Chạm đường dẫn cấm: a/b") == true)
+        #expect(TelegramMenu.mergeBlocked(reviewAllows: false, card: failed) == nil)      // review not done: its points say what to do
+        #expect(TelegramMenu.mergeBlocked(reviewAllows: true, card: card("rust: ĐẠT", "offer")) == nil)
+        #expect(TelegramMenu.mergeBlocked(reviewAllows: true, card: nil) == nil)
+    }
+
     /// #31 (09/12/2026): the plan was coded with opus, «Làm vòng sau» from the phone ran sonnet. The buttons now say which model.
     @Test func codeButtonsNameTheirModelAndPointsHaveTheirOwnButton() {
         let rows = TelegramMenu.actions(for: 31, state: .resultReady, reviewAccepted: false, resultOffered: false, coder: "claude-opus-5-5", points: 9)

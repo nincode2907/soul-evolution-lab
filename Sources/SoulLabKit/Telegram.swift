@@ -775,6 +775,20 @@ public enum TelegramMenu {
         }
     }
 
+    /// Why «🔀 Merge…» is missing although the review lets the owner merge: the result card was not offered. Lingora #34
+    /// round 6 (09/12/2026): «✅ review ưng», no Merge button and no word why (Rust failed `cargo fmt --check`).
+    public static func mergeBlocked(reviewAllows: Bool, card: ResultCard?) -> String? {
+        guard reviewAllows, let card, card.verdict != "offer" else { return nil }
+        let failed = card.verifySummary.components(separatedBy: .newlines).compactMap { line -> String? in
+            guard let r = line.range(of: ": TRƯỢT") else { return nil }
+            return String(line[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
+        }
+        let why = failed.isEmpty
+            ? (card.reasons.isEmpty ? "kết quả chưa đủ điều kiện" : card.reasons)
+            : "lệnh kiểm trượt (\(failed.joined(separator: ", ")))"
+        return "⛔ <b>Chưa merge được</b>: \(TelegramText.html(why)). Bấm «Làm vòng sau» để sửa; người code sẽ nhận phần lệnh in ra."
+    }
+
     /// A button title: `🟡 #30 Mốc 1 · Khung app…`.
     public static func ticketTitle(_ i: ImprovementItem, max: Int = 44) -> String {
         let t = i.title.count > max ? String(i.title.prefix(max)) + "…" : i.title

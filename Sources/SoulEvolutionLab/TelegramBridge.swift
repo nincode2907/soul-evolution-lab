@@ -793,6 +793,9 @@ final class TelegramBridge: ObservableObject {
         html += "\n\n📍 <b>\(TelegramText.html(it.state.label))</b> · \(it.cycleLabel) · \(it.codeRoundLabel)"
         if let plan { html += "\n📋 Kế hoạch v\(plan.version)" + (plan.approvedAt != nil ? " · đã duyệt" : " · chưa duyệt") }
         if let review { html += "\n🔎 " + reviewSummary(store, itemId: id, review: review).replacingOccurrences(of: "\n", with: "\n     ") }
+        if it.state == .resultReady, let blocked = TelegramMenu.mergeBlocked(reviewAllows: mergeReview(store, it).allowed, card: try? store.db.latestResultCard(itemId: id)) {
+            html += "\n" + blocked
+        }
         if cost > 0 { html += "\n💵 \(cost.usdText)" }
         let note = store.ownerNote(id)
         if !note.isEmpty { html += "\n📝 Ý sếp: <i>\(TelegramText.html(TelegramText.head(note, max: 200)))</i>" }
@@ -979,6 +982,9 @@ final class TelegramBridge: ObservableObject {
             html = "\(review?.verdict == "accept" ? "✅" : "🟡") \(title) · \(it.codeRoundLabel) xong"
             if review != nil {
                 html += "\n\n" + reviewDigest(store, itemId: it.id, maxPoints: 4)
+                if let blocked = TelegramMenu.mergeBlocked(reviewAllows: mergeReview(store, it).allowed, card: try? store.db.latestResultCard(itemId: it.id)) {
+                    html += "\n\n" + blocked
+                }
             } else {
                 html += "\nChưa có review \(it.codeRoundLabel.lowercased()): xem trên máy (review bị bỏ qua, chờ sếp cho phép, hoặc chạy quá lâu)."
             }
