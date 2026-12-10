@@ -217,6 +217,12 @@ struct ImprovementHubView: View {
         .padding(.bottom, 10)
         .onChange(of: store.focusItemId) { _ in focusRequestedItem() }
         .onChange(of: selectedItemState) { _ in followSelectedTicket() }
+        // Like the step pills: the ticket the search leaves in front is the one followed, so a ticket hidden by the
+        // search that changes state in the background does not pull the screen away (#44). An empty query (cleared by
+        // the owner or by «Xem») keeps the selection as it is.
+        .onChange(of: searchText) { q in
+            if !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { selectedItemId = selectedItem?.id }
+        }
         .onChange(of: store.selectedProjectId) { _ in
             if stage == .evidence && !isSoulProject { stage = .all }
         }
