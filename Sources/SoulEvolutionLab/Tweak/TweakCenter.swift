@@ -353,7 +353,7 @@ final class TweakCenter: ObservableObject {
         if log.isEmpty, let path = store.activeLogPath, let text = try? String(contentsOfFile: path, encoding: .utf8) {
             log = WorkerAdapter.readableLog(text)
         }
-        let item = store.bannerItemId.flatMap { id in store.allItems.first { $0.id == id } }
+        let item = store.bannerErrorItemId.flatMap { id in store.allItems.first { $0.id == id } }
         let bug = BugContext(error: message, logTail: String(log.suffix(6000)), trail: trail,
                              commit: workspace.map { TweakRunner.headCommit(repo: $0.repo) } ?? "",
                              projectId: store.selectedProjectId,
@@ -957,10 +957,8 @@ final class TweakCenter: ObservableObject {
                                                kind: req.kind == .bug ? .fix : .capability, baseCommit: workspace.map { TweakRunner.headCommit(repo: $0.repo) })
             update(id) { $0.state = .ticketed; $0.ticketId = item.id; $0.finishedAt = Date() }
             store.allItems = (try? store.db.listItems()) ?? store.allItems
-            store.selectProject(project.id)
-            store.destination = .improvement
-            store.focusItemId = item.id
-            store.bannerSuccess = "Đã tạo ticket #\(item.id) cho My Lab từ yêu cầu sửa #\(id)."
+            store.openItem(item.id, tab: .overview)
+            store.notify("Đã tạo ticket #\(item.id) cho My Lab từ yêu cầu sửa #\(id).", item: item.id, tab: .overview)
             showCenter = false
         } catch {
             update(id) { $0.state = .failed; $0.error = error.localizedDescription }

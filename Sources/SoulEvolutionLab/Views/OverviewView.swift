@@ -449,14 +449,15 @@ struct OverviewView: View {
                             store.defaultProposerEffort = aiEffort
                             store.defaultWorkerEffort = aiEffort
                         }
-                        _ = store.createItem(
+                        let made = store.createItem(
                             title: String(clean.prefix(70)),
                             summary: "Chỉ thị từ mục Chờ sếp quyết (\(aiProvider.displayName) · \(modelLabel)):\n\n\(clean)",
                             kind: .capability
                         )
                         aiCommandText = ""
                         pickedWaiting = []
-                        store.destination = .improvement
+                        // The new ticket itself, not the list's first one (#44).
+                        if let made { store.openItem(made.id) } else { store.destination = .improvement }
                     } label: {
                         HStack {
                             Image(systemName: "paperplane.fill")

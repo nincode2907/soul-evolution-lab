@@ -31,8 +31,10 @@ final class LabStore: ObservableObject {
         }
     }
 
-    /// Ticket a message belongs to: the banner then has «Xem». Cleared whenever the message changes.
-    @Published var bannerItemId: Int64?
+    /// Ticket each message belongs to: that banner then has «Xem». The error and the success message can show together,
+    /// so each keeps its own ticket (#44: «Xem» on one must not open the other's ticket). Cleared whenever its message changes.
+    @Published var bannerErrorItemId: Int64?
+    @Published var bannerSuccessItemId: Int64?
     /// Set by «Xem»: the improvement screen selects this ticket.
     @Published var focusItemId: Int64?
 
@@ -114,11 +116,14 @@ final class LabStore: ObservableObject {
     // A message that names a ticket («… #6 …») gets «Xem» (owner 02/12/2026: every message about a ticket can open it).
     @Published var bannerError: String? {
         didSet {
-            if bannerError != oldValue { bannerItemId = ticketId(in: bannerError) }
+            if bannerError != oldValue { bannerErrorItemId = ticketId(in: bannerError) }
             if let e = bannerError, e != oldValue { TweakCenter.shared.note("Lỗi hiện ra: \(e)") }
         }
     }
-    @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerItemId = ticketId(in: bannerSuccess) } } }
+    @Published var bannerSuccess: String? { didSet { if bannerSuccess != oldValue { bannerSuccessItemId = ticketId(in: bannerSuccess); bannerSuccessTab = nil } } }
+    /// The tab «Xem» on the success message opens, when the message says it (`notify(_:item:tab:)`); else it is guessed from
+    /// the words (always, for an error). Cleared with the ticket whenever the message changes.
+    @Published var bannerSuccessTab: TicketTab?
     /// The tab «Xem» opens in the ticket.
     @Published var focusTab: TicketTab?
 
@@ -294,16 +299,23 @@ final class LabStore: ObservableObject {
         RoundTrailCache.shared.onChange = { [weak self] in self?.objectWillChange.send() }
         round.report = { [weak self] error, success in
             guard let self else { return }
+            // The ticket of the run goes with the message it reports, not with the other one still on screen (#44).
+            let id = self.round.lastItemId
             if let error {
                 if self.pauseRequested {
                     self.pauseRequested = false
                     self.bannerSuccess = "Đã tạm dừng lượt đo. Bấm đo lại để chạy tiếp (các phần đã đo xong được giữ)."
+                    self.bannerSuccessItemId = id ?? self.bannerSuccessItemId
                 } else {
                     self.bannerError = error
+                    self.bannerErrorItemId = id ?? self.bannerErrorItemId
                 }
             }
-            if let success { self.bannerSuccess = success }
-            if error != nil || success != nil { self.bannerItemId = self.round.lastItemId ?? self.bannerItemId; self.round.lastItemId = nil }
+            if let success {
+                self.bannerSuccess = success
+                self.bannerSuccessItemId = id ?? self.bannerSuccessItemId
+            }
+            if error != nil || success != nil { self.round.lastItemId = nil }
         }
         // Views read `store.round.…` (progress, countdown, running ticket): forward the round's changes so they redraw.
         round.objectWillChange
@@ -600,7 +612,7 @@ final class LabStore: ObservableObject {
                 try db.addEvidence(projectId: selectedProjectId, itemId: item.id, ref: ev.ref, type: ev.type, snapshotText: ev.text)
             }
             allItems = (try? db.listItems()) ?? []
-            bannerSuccess = "Đã tạo mục #\(item.id): \(item.title)"
+            notify("Đã tạo mục #\(item.id): \(item.title)", item: item.id, tab: .overview)
             return item
         } catch {
             bannerError = error.localizedDescription
@@ -665,7 +677,7 @@ final class LabStore: ObservableObject {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Thẻ kế hoạch v\(plan.version) cho \(item.cycleLabel) #\(item.id) đã sẵn sàng chờ duyệt."
+                    self.notify("Thẻ kế hoạch v\(plan.version) cho \(item.cycleLabel) #\(item.id) đã sẵn sàng chờ duyệt.", item: item.id, tab: .overview)
                     self.refreshAll()
                 }
             } catch {
@@ -684,8 +696,9 @@ final class LabStore: ObservableObject {
         TweakCenter.shared.note("Duyệt kế hoạch #\(item.id)")
         do {
             try engine.approvePlan(item: item, plan: plan, ownerNote: ownerNote(item.id))
-            bannerSuccess = "Đã duyệt kế hoạch v\(plan.version) cho \(item.cycleLabel) #\(item.id)."
-                + (ownerNote(item.id).isEmpty ? "" : " Lời sếp dặn sẽ đi cùng lệnh code.")
+            // «Xem» leads to the ticket's overview: the decision box on top holds «Ra lệnh code vòng 1» (#44).
+            notify("Đã duyệt kế hoạch v\(plan.version) cho \(item.cycleLabel) #\(item.id)."
+                   + (ownerNote(item.id).isEmpty ? "" : " Lời sếp dặn sẽ đi cùng lệnh code."), item: item.id, tab: .overview)
             refreshAll()
         } catch {
             bannerError = error.localizedDescription
@@ -716,7 +729,7 @@ final class LabStore: ObservableObject {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Code xong vòng 1 của #\(item.id) (\(card.verdict == "offer" ? "có thay đổi, review tự chạy" : card.reasons))."
+                    self.notify("Code xong vòng 1 của #\(item.id) (\(card.verdict == "offer" ? "có thay đổi, review tự chạy" : card.reasons)).", item: item.id, tab: .codeReview)
                     self.refreshAll()
                     self.afterCode(itemId: item.id, coder: (provider, model))
                 }
@@ -746,13 +759,18 @@ final class LabStore: ObservableObject {
             do {
                 let card = try engineRef.reworkAndMeasure(
                     project: project, item: item, plan: plan, feedback: feedback, workerProvider: provider, workerModel: model, workerEffort: effort.rawValue,
-                    onLogPathReady: { logPath in Task { @MainActor in self.startLiveLogPolling(path: logPath) } },
+                    onLogPathReady: { logPath in Task { @MainActor in
+                        // The ticket is back at «working» before the worker starts: show it at step 3 while the round
+                        // codes, not the last round's review until the run ends (#44).
+                        self.allItems = (try? self.db.listItems()) ?? self.allItems
+                        self.startLiveLogPolling(path: logPath)
+                    } },
                     onStep: { text in Task { @MainActor in self.busyMessage = "#\(item.id) vòng \(item.subRound + 2) · \(text)" } }
                 )
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Code xong vòng \(item.subRound + 2) của #\(item.id) (\(card.verdict == "offer" ? "có thay đổi, review tự chạy" : card.reasons))."
+                    self.notify("Code xong vòng \(item.subRound + 2) của #\(item.id) (\(card.verdict == "offer" ? "có thay đổi, review tự chạy" : card.reasons)).", item: item.id, tab: .codeReview)
                     self.refreshAll()
                     self.afterCode(itemId: item.id, coder: (provider, model))
                 }
@@ -873,7 +891,7 @@ final class LabStore: ObservableObject {
                 await MainActor.run {
                     self.isBusy = false
                     self.busyMessage = ""
-                    self.bannerSuccess = "Review độc lập #\(item.id) xong (phán quyết: \(review.verdict))."
+                    self.notify("Review độc lập #\(item.id) xong (phán quyết: \(review.verdict)).", item: item.id, tab: .codeReview)
                     self.refreshAll()
                 }
             } catch {
@@ -942,7 +960,7 @@ final class LabStore: ObservableObject {
             bannerError = error.localizedDescription
             return
         }
-        notify("Đã duyệt kế hoạch test cho #\(item.id): \(plan.line). Đang đo bản trước sửa trên main.", item: item.id)
+        notify("Đã duyệt kế hoạch test cho #\(item.id): \(plan.line). Đang đo bản trước sửa trên main.", item: item.id, tab: .measure)
         pipelineStep[item.id] = "Đang đo bản trước sửa (main) bằng model thật…"
         runTicketTests(item: item, phase: "before") { [weak self] _ in
             guard let self else { return }
@@ -1540,7 +1558,7 @@ final class LabStore: ObservableObject {
         if separate || made.count != 1 {
             bannerSuccess = "Đã tạo \(made.count) ticket từ dữ liệu dùng thật."
         } else if let one = made.first {
-            bannerSuccess = "Đã tạo ticket #\(one.id) gồm \(proposals.count) vấn đề: một worktree, một lần lập kế hoạch và đo."
+            notify("Đã tạo ticket #\(one.id) gồm \(proposals.count) vấn đề: một worktree, một lần lập kế hoạch và đo.", item: one.id, tab: .overview)
             focusItemId = one.id
         }
     }
@@ -1587,7 +1605,7 @@ final class LabStore: ObservableObject {
             bannerError = error.localizedDescription
         }
         refreshAll()
-        bannerSuccess = "Đã tách V\(number) sang ticket nháp #\(later.id). Cổng “Kỳ vọng” của #\(item.id) không tính vấn đề này nữa."
+        notify("Đã tách V\(number) sang ticket nháp #\(later.id). Cổng “Kỳ vọng” của #\(item.id) không tính vấn đề này nữa.", item: later.id, tab: .overview)
     }
 
     /// A draft can be merged into another ticket only before it has a worktree or a measurement.
@@ -1618,7 +1636,7 @@ final class LabStore: ObservableObject {
         }
         refreshAll()
         focusItemId = merged.id
-        bannerSuccess = "Đã gộp \(items.count) ticket nháp (\(from)) thành #\(merged.id) gồm \(issues.count) vấn đề."
+        notify("Đã gộp \(items.count) ticket nháp (\(from)) thành #\(merged.id) gồm \(issues.count) vấn đề.", item: merged.id, tab: .overview)
     }
 
     // MARK: - Re-testing gates on Soul's real model
@@ -1685,20 +1703,27 @@ final class LabStore: ObservableObject {
         return id
     }
 
-    func notify(_ message: String, item: Int64?) {
+    /// A success message about a ticket; `tab` is where «Xem» leads (nil = guessed from the words, then the ticket's step).
+    func notify(_ message: String, item: Int64?, tab: TicketTab? = nil) {
         bannerSuccess = message
-        bannerItemId = item
+        bannerSuccessItemId = item
+        bannerSuccessTab = tab
     }
 
-    /// «Xem»: opens the ticket and hides the message.
-    func openBannerItem() {
-        guard let id = bannerItemId else { return }
-        destination = .improvement
-        focusTab = TicketTab.forMessage(bannerSuccess ?? bannerError ?? "")
-        focusItemId = id
-        bannerSuccess = nil
-        bannerError = nil
-        bannerItemId = nil
+    /// «Xem» on the error (`error: true`) or the success message: opens that message's own ticket (in its own project) at
+    /// the tab the message is about, and hides that message only.
+    func openBannerItem(error: Bool) {
+        if error {
+            guard let id = bannerErrorItemId else { return }
+            let tab = TicketNavigation.bannerTab(explicit: nil, message: bannerError)
+            bannerError = nil
+            openItem(id, tab: tab)
+        } else {
+            guard let id = bannerSuccessItemId else { return }
+            let tab = TicketNavigation.bannerTab(explicit: bannerSuccessTab, message: bannerSuccess)
+            bannerSuccess = nil
+            openItem(id, tab: tab)
+        }
     }
 
     /// The owner confirmed in the UI. A worktree the lab made for this ticket is removed with it; one it adopted is left alone.
@@ -1750,10 +1775,10 @@ final class LabStore: ObservableObject {
                         costUSD: prices.cost(model: model, usage: TokenUsage(input: res.tokensIn, output: res.tokensOut)) ?? 0
                     )
                     try? MeasurementReport.save(db: dbRef, projectId: project.id, itemId: item.id, record)
-                    self.notify("Đã có báo cáo tổng kết lượt đo của #\(item.id).", item: item.id)
+                    self.notify("Đã có báo cáo tổng kết lượt đo của #\(item.id).", item: item.id, tab: .measure)
                 case .success(let res):
                     self.bannerError = "AI tổng kết trả lời lỗi: \(String(res.text.prefix(200)))"
-                    self.bannerItemId = item.id
+                    self.bannerErrorItemId = item.id
                 case .failure(let e):
                     self.reportRunError(e)
                 }
@@ -1847,8 +1872,7 @@ final class LabStore: ObservableObject {
             instruction += "\n\nPhân tích gần nhất của \(a.model):\n\(a.text)"
             if let next = a.nextInstruction { instruction += "\n\nLệnh đề xuất: \(next)" }
         }
-        focusItemId = state.itemId
-        destination = .improvement
+        if let id = state.itemId { openItem(id, tab: .codeReview) } else { destination = .improvement }
         if let id = state.itemId, let item = allItems.first(where: { $0.id == id }) {
             continueTicket(item, instruction: instruction, provider: provider, model: model, effort: effort)
             return
@@ -1930,7 +1954,7 @@ final class LabStore: ObservableObject {
         guard let project = selectedProject else { return }
         do {
             let card = try engine.recheckResult(project: project, item: item)
-            bannerSuccess = "Đã kiểm lại #\(item.id): \(card.verdict == "offer" ? "có thay đổi, chờ review" : card.reasons)."
+            notify("Đã kiểm lại #\(item.id): \(card.verdict == "offer" ? "có thay đổi, chờ review" : card.reasons).", item: item.id, tab: .codeReview)
             refreshAll()
             afterCode(itemId: item.id, coder: nil)
         } catch {

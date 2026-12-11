@@ -463,7 +463,7 @@ struct ExpectationPanel: View {
                 }
                 Spacer()
                 if let to = issue.movedTo {
-                    Button("Mở ticket #\(to)") { store.focusItemId = to }
+                    Button("Mở ticket #\(to)") { store.openItem(to) }
                         .buttonStyle(LiquidGlassButtonStyle())
                 } else if activeCount > 1, !item.state.isTerminal {
                     Button { moving = n.number } label: { Label("Tách ra ticket sau", systemImage: "arrow.uturn.right") }

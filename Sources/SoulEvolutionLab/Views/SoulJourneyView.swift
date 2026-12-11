@@ -276,14 +276,15 @@ struct SoulJourneyView: View {
                     Button("Huỷ") { showDecisionDraft = false }.buttonStyle(LiquidGlassButtonStyle())
                     Button("Tạo mục cải tiến") {
                         let nextQ = store.decisions.filter { $0.code.hasPrefix("Q") }.count + 1
-                        _ = store.createItem(
+                        let made = store.createItem(
                             title: "Bổ sung quyết định Q\(nextQ)",
                             summary: "Nối thêm dòng quyết định mới vào docs/evolution/decisions.md:\n\n\(draftDecisionText)",
                             kind: .doc
                         )
                         draftDecisionText = ""
                         showDecisionDraft = false
-                        store.destination = .improvement
+                        // The new ticket itself, not the list's first one (#44).
+                        if let made { store.openItem(made.id) } else { store.destination = .improvement }
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                     .disabled(draftDecisionText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

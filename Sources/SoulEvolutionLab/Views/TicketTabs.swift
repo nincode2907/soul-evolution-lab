@@ -1,49 +1,7 @@
 import SoulLabKit
 import SwiftUI
 
-/// Tabs of a ticket (owner 02/12/2026): the decision box stays on top, the rest is split so nothing needs a long scroll.
-enum TicketTab: String, CaseIterable, Identifiable {
-    case overview, codeReview, diff, measure, history
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .overview: return "Tổng quan"
-        case .codeReview: return "Code & Review"
-        case .diff: return "Diff"
-        case .measure: return "Đo & Cửa"
-        case .history: return "Lịch sử"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .overview: return "doc.text"
-        case .codeReview: return "arrow.triangle.2.circlepath"
-        case .diff: return "plusminus"
-        case .measure: return "gauge.with.dots.needle.33percent"
-        case .history: return "clock"
-        }
-    }
-
-    /// The tab that fits the step the ticket is at.
-    static func natural(for item: ImprovementItem) -> TicketTab {
-        switch item.state {
-        case .working, .measuring, .resultReady, .failed where item.worktreePath != nil: return .codeReview
-        default: return .overview
-        }
-    }
-
-    /// The tab a message is about («Review độc lập #6 xong» → Code & Review).
-    static func forMessage(_ text: String) -> TicketTab? {
-        let t = text.lowercased()
-        if t.contains("review") || t.contains("code") || t.contains("thực thi") || t.contains("kiểm lại") || t.contains("vòng") { return .codeReview }
-        if t.contains("đo") || t.contains("test lại") || t.contains("kỳ vọng") || t.contains("merge") { return .measure }
-        if t.contains("kế hoạch") || t.contains("tách") || t.contains("gộp") || t.contains("tạo") { return .overview }
-        return nil
-    }
-}
+// `TicketTab` (and where «Xem» leads) lives in SoulLabKit/TicketNavigation.swift so it can be unit-tested.
 
 /// One file of a unified diff.
 struct PatchFile: Identifiable {

@@ -95,16 +95,15 @@ struct ImprovementHubView: View {
         switch stage {
         case .evidence, .all:
             byStage = base
-        case .plan:
-            byStage = base.filter { $0.state == .draft || $0.state == .planning || $0.state == .planReady || $0.state == .failed }
-        case .code:
-            byStage = base.filter { $0.state == .planApproved || $0.state == .working || $0.state == .measuring || $0.state == .pausedLimit }
-        case .review:
-            byStage = base.filter { $0.state == .resultReady || $0.state == .merged || $0.state == .discarded }
+        case .plan, .code, .review:
+            byStage = base.filter { Self.stage(holding: $0.state) == stage }
         }
+        return byStage.filter(matchesSearch)
+    }
+
+    private func matchesSearch(_ item: ImprovementItem) -> Bool {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty { return byStage }
-        return byStage.filter { $0.title.lowercased().contains(q) || "#\($0.id)".contains(q) }
+        return q.isEmpty || item.title.lowercased().contains(q) || "#\(item.id)".contains(q)
     }
 
     /// «Xem» on a message: show every ticket and select that one.
@@ -113,7 +112,9 @@ struct ImprovementHubView: View {
         stage = .all
         searchText = ""
         selectedItemId = id
-        if let tab = store.focusTab { ticketTabs[id] = tab; store.focusTab = nil }
+        // The tab the button asked for; none = the tab of the ticket's step (not a tab left open earlier).
+        ticketTabs[id] = store.focusTab
+        store.focusTab = nil
         // For screenshots: SOUL_LAB_DIFF_ROUND=<round, 1-based> opens that round's diff.
         if let r = ProcessInfo.processInfo.environment["SOUL_LAB_DIFF_ROUND"].flatMap(Int.init), r > 0 { diffRound[id] = r - 1 }
         if store.selectedProjectItems.first(where: { $0.id == id })?.state.isTerminal == true { showResolved = true }
@@ -122,6 +123,33 @@ struct ImprovementHubView: View {
 
     private var selectedItem: ImprovementItem? {
         stageFilteredItems.first { $0.id == selectedItemId } ?? stageFilteredItems.first
+    }
+
+    /// The step list that holds a ticket in this state (`.all` for a stopped one).
+    static func stage(holding state: ItemState) -> PipelineStage {
+        switch TicketStep.of(state) {
+        case .plan: return .plan
+        case .code: return .code
+        case .review: return .review
+        case nil: return .all
+        }
+    }
+
+    /// State of the ticket the owner picked; it changes when a button of the decision box moves the ticket on.
+    private var selectedItemState: ItemState? {
+        store.selectedProjectItems.first { $0.id == selectedItemId }?.state
+    }
+
+    /// «Duyệt kế hoạch v1», «Duyệt làm vòng 2»… move the ticket to another step: the screen follows it to that step
+    /// instead of showing the first ticket left in the old one (#44). After approving a plan, the ticket stays in front
+    /// with «Ra lệnh code vòng 1» in its decision box. Searching only filters the list: the saved selection stays, and
+    /// a ticket the search hides that changes state in the background does not pull the screen away.
+    private func followSelectedTicket() {
+        guard let id = selectedItemId, stage != .all, stage != .evidence,
+              let item = store.selectedProjectItems.first(where: { $0.id == id }), matchesSearch(item),
+              !stageFilteredItems.contains(where: { $0.id == id }) else { return }
+        let state = item.state
+        stage = Self.stage(holding: state)
     }
 
     var body: some View {
@@ -194,13 +222,14 @@ struct ImprovementHubView: View {
         .padding(.horizontal, 14)
         .padding(.bottom, 10)
         .onChange(of: store.focusItemId) { _ in focusRequestedItem() }
+        .onChange(of: selectedItemState) { _ in followSelectedTicket() }
         .onChange(of: store.selectedProjectId) { _ in
             if stage == .evidence && !isSoulProject { stage = .all }
         }
         .alert("Bỏ qua ý này?", isPresented: Binding(get: { skippingFinding != nil }, set: { if !$0 { skippingFinding = nil } })) {
             TextField("Lý do (ngắn)", text: $skipReason)
             Button("Bỏ qua") {
-                if let f = skippingFinding, let item = store.selectedProjectItems.first(where: { $0.id == selectedItemId }) ?? selectedItem {
+                if let f = skippingFinding, let item = selectedItem {
                     store.setFindingChoice(item: item, finding: f, fix: false, reason: skipReason.trimmingCharacters(in: .whitespaces))
                 }
                 skippingFinding = nil
@@ -318,6 +347,9 @@ struct ImprovementHubView: View {
         let title = isSoulProject || s == .all ? s.title : "\(s.rawValue). " + s.title.drop(while: { $0 != " " }).dropFirst()
         return Button {
             stage = s
+            // The ticket now in front is the one followed: a ticket left in the old step that changes state in the
+            // background must not pull the screen away from this one (#44).
+            selectedItemId = selectedItem?.id
         } label: {
             LiquidPill(
                 text: "\(title) (\(count))",
@@ -1053,6 +1085,7 @@ struct ImprovementHubView: View {
 
                     if item.state == .planReady, let plan {
                         Button {
+                            selectedItemId = item.id   // stays in front when it moves to step 3
                             store.approvePlan(item: item, plan: plan)
                         } label: {
                             Label(store.ownerNote(item.id).isEmpty ? "Duyệt kế hoạch v\(plan.version)" : "Duyệt v\(plan.version) kèm lời sếp", systemImage: "checkmark.seal.fill")
@@ -1796,6 +1829,7 @@ struct ImprovementHubView: View {
             }
             HStack(spacing: 10) {
                 Button {
+                    selectedItemId = item.id   // stays in front when it moves back to step 3
                     store.approveNextRound(item: item, notes: nextRoundNotes, provider: codeProvider, model: codeModel, effort: codeEffort)
                     nextRoundNotes = ""
                 } label: {
@@ -2008,6 +2042,7 @@ struct ImprovementHubView: View {
 
     private func runCodeRound1Button(item: ImprovementItem, plan: PlanRecord) -> some View {
         Button {
+            selectedItemId = item.id   // the ticket this button runs stays in front, even one found by search
             store.executeItemAsync(item: item, plan: plan, provider: codeProvider, model: codeModel, effort: codeEffort)
         } label: {
             Label(store.ownerNote(item.id).isEmpty ? "Ra lệnh code vòng 1" : "Ra lệnh code vòng 1 kèm lời sếp", systemImage: "play.fill")

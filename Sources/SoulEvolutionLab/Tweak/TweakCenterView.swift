@@ -994,9 +994,7 @@ struct TweakDetailView: View {
             case .ticketed:
                 if let t = req.ticketId {
                     Button("Mở ticket #\(t)") {
-                        store.selectProject(TweakCenter.labProjectId)
-                        store.destination = .improvement
-                        store.focusItemId = t
+                        store.openItem(t)
                         center.showCenter = false
                     }
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
