@@ -62,10 +62,19 @@ extension LabStore {
         qaRunning = true
         beginRun(["diagnose": (provider, model, effort?.rawValue)])
         let pathsCopy = paths, dbRef = db, profile = projectProfile?.profile
+        let basePrompt = ProjectQA.prompt(project: project, question: q, profile: profile)
+        let history = TweakFlags.on("t41") ? qaHistoryBrief() : ""
+        let brief = history.isEmpty ? basePrompt : """
+            \(history)
+
+            Câu hỏi bên dưới có thể nối tiếp trao đổi trên: hiểu nó theo ngữ cảnh đó, chỉ hỏi lại khi thật sự mơ hồ.
+
+            \(basePrompt)
+            """
         Task.detached(priority: .userInitiated) {
             let result = Result {
                 try WorkerAdapter.run(paths: pathsCopy, db: dbRef, project: project, itemId: 0, role: .diagnose, provider: provider, model: model,
-                                      effort: effort?.rawValue, brief: ProjectQA.prompt(project: project, question: q, profile: profile), cwd: project.repoPath) { log in
+                                      effort: effort?.rawValue, brief: brief, cwd: project.repoPath) { log in
                     Task { @MainActor in self.startLiveLogPolling(path: log) }
                 }
             }
@@ -84,6 +93,17 @@ extension LabStore {
                 self.refreshAll()
             }
         }
+    }
+
+    /// Up to 3 latest Q&A of the selected project (answers cut to ~600 chars), so a follow-up question keeps its context.
+    func qaHistoryBrief() -> String {
+        let recent = projectQA.suffix(3)
+        guard !recent.isEmpty else { return "" }
+        let turns = recent.enumerated().map { i, qa -> String in
+            let answer = qa.answer.count > 600 ? String(qa.answer.prefix(600)) + "…" : qa.answer
+            return "\(i + 1). Hỏi: \(qa.question)\n   Đáp: \(answer)"
+        }
+        return "Trao đổi trước:\n" + turns.joined(separator: "\n\n")
     }
 
     /// 5. Runs a candidate verify command in a throwaway worktree, the way a ticket would.
@@ -201,6 +221,7 @@ struct ProjectUnderstandingSection: View {
     @State private var readingDoc: RepoScan.Doc?
     @State private var question = ""
     @State private var openAnswers: Set<String> = []
+    @State private var pendingQuestion: String?
 
     private var profile: ProjectProfile? { store.projectProfile?.profile }
 
@@ -805,6 +826,17 @@ struct ProjectUnderstandingSection: View {
                     .buttonStyle(LiquidGlassButtonStyle(prominent: true))
                     .disabled(store.qaRunning || question.trimmingCharacters(in: .whitespaces).isEmpty || model.isEmpty || store.isRunningSomething)
                 }
+                if TweakFlags.on("t41"), !store.projectQA.isEmpty {
+                    Label("AI nhớ \(min(3, store.projectQA.count)) câu gần nhất", systemImage: "brain")
+                        .font(.system(size: 10.5))
+                        .foregroundColor(LiquidPalette.textMuted(scheme))
+                        .padding(.top, -4)
+                }
+                if TweakFlags.on("t41"), store.qaRunning, let pending = pendingQuestion {
+                    pendingCard(pending)
+                        .id("qa.pending")
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
                 if store.projectQA.isEmpty {
                     FlowLayout(spacing: 6) {
                         ForEach(Self.starters, id: \.self) { s in
@@ -835,19 +867,42 @@ struct ProjectUnderstandingSection: View {
                     }
                     .padding(10)
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(scheme == .dark ? 0.04 : 0.45)))
+                    .transition(TweakFlags.on("t41") ? .move(edge: .top).combined(with: .opacity) : .identity)
                 }
             }
+            .animation(TweakFlags.on("t41") ? .spring(response: 0.45, dampingFraction: 0.85) : nil, value: store.projectQA.count)
+            .animation(TweakFlags.on("t41") ? .spring(response: 0.45, dampingFraction: 0.85) : nil, value: store.qaRunning)
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .liquidGlassCard(cornerRadius: 14)
         }
+        .onChange(of: store.qaRunning) { running in
+            if !running { pendingQuestion = nil }
+        }
+    }
+
+    /// Card shown at the top of the list while the AI is answering `text`.
+    private func pendingCard(_ text: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "questionmark.circle.fill").foregroundColor(LiquidPalette.accentBlue)
+            Text(text).font(.system(size: 12.5, weight: .semibold)).foregroundColor(LiquidPalette.textPrimary(scheme)).lineLimit(2)
+            Spacer()
+            TypingDots(color: LiquidPalette.accentBlue)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.white.opacity(scheme == .dark ? 0.04 : 0.45)))
     }
 
     private func ask() {
         let q = question
         guard !q.trimmingCharacters(in: .whitespaces).isEmpty, !store.qaRunning else { return }
         store.askProject(q, provider: provider, model: model, effort: effort)
-        question = ""
+        if TweakFlags.on("t41") {
+            pendingQuestion = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            question = ""
+        }
     }
 }
 
