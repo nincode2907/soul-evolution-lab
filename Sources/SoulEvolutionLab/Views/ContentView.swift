@@ -945,8 +945,25 @@ struct ContentView: View {
         .offset(y: dragging ? dragOffset : 0)
         .zIndex(dragging ? 1 : 0)
         .pointerCursor()
-        .help(projectFilter.isEmpty ? "Bấm để mở · kéo lên xuống để đổi thứ tự ưu tiên" : "")
-        .onTapGesture { store.selectProject(project.id) }
+        .help(projectFilter.isEmpty
+              ? (TweakFlags.on("t40") && projectPhase(for: project) != nil
+                 ? "Bấm để mở ticket đang chạy · kéo lên xuống để đổi thứ tự ưu tiên"
+                 : "Bấm để mở · kéo lên xuống để đổi thứ tự ưu tiên")
+              : "")
+        .onTapGesture {
+            if TweakFlags.on("t40") {
+                store.selectProject(project.id)
+                if projectPhase(for: project) != nil {
+                    if let ticket = activeTicket(for: project) {
+                        store.openItem(ticket.id)
+                    } else {
+                        store.destination = .improvement
+                    }
+                }
+            } else {
+                store.selectProject(project.id)
+            }
+        }
         .gesture(
             // Global space: the card's own space moves with it when the list reorders under the pointer.
             DragGesture(minimumDistance: 5, coordinateSpace: .global)
@@ -1013,6 +1030,16 @@ struct ContentView: View {
             }
         }
         return [ProjectPhase.coding, .reviewing, .measuring, .planning].first(where: phases.contains)
+    }
+
+    /// The ticket of the project running now: the live one, else working, measuring, then the most recently updated planning one.
+    private func activeTicket(for project: Project) -> ImprovementItem? {
+        if let running = store.runningTicket, running.projectId == project.id { return running }
+        let items = store.allItems.filter { $0.projectId == project.id }
+        for state in [ItemState.working, .measuring, .planning] {
+            if let item = items.filter({ $0.state == state }).max(by: { $0.updatedAt < $1.updatedAt }) { return item }
+        }
+        return nil
     }
 
     @ViewBuilder
