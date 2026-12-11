@@ -180,6 +180,9 @@ struct SoulLabKitTests {
         #expect(!read.arguments.contains("BRIEF"))
         #expect(read.arguments.contains("read-only"))
         #expect(read.arguments.contains("--ignore-user-config"))
+        // The session must reach ~/.codex/sessions: codex-server and Ledge read Codex usage from it.
+        #expect(!read.arguments.contains("--ephemeral"))
+        #expect(!WorkerAdapter.buildArguments(provider: .claude, role: .review, model: "m", effort: nil).contains("--no-session-persistence"))
         #expect(!read.arguments.contains { $0.hasPrefix("--dangerously") })
         let write = WorkerAdapter.buildArguments(provider: .codex, role: .implement, model: "gpt-6-luna", effort: "max")
         #expect(write.contains("workspace-write"))

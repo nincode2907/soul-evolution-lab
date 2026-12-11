@@ -251,8 +251,9 @@ public enum WorkerAdapter {
             if let effort, !effort.isEmpty {
                 args += ["--effort", effort]
             }
+            // Sessions are kept on disk (~/.claude/projects) on purpose: codex-server and Ledge count usage from them.
             if role.isReadOnly {
-                args += ["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--no-session-persistence"]
+                args += ["--tools", "Read,Grep,Glob", "--permission-mode", "dontAsk"]
             } else {
                 args += ["--permission-mode", "acceptEdits"]
             }
@@ -267,10 +268,11 @@ public enum WorkerAdapter {
             return args
         case .codex:
             // --ignore-user-config keeps the user's MCP servers, hooks and plugins out of lab runs (auth still loads).
+            // No --ephemeral: the rollout in ~/.codex/sessions is what codex-server and Ledge read usage and limits from.
             // Implement runs in the isolated worktree with workspace-write; NEVER --dangerously-bypass-approvals-and-sandbox.
             // `codex exec` cannot ask anyone, so «ask» keeps the plain sandbox. Full mode keeps writes inside the worktree
             // but opens the network (cargo, npm fetch their packages); every command it runs goes to the permission log.
-            var args = ["--model", model, "--json", "--color", "never", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check",
+            var args = ["--model", model, "--json", "--color", "never", "--ignore-user-config", "--skip-git-repo-check",
                         "--sandbox", role.isReadOnly ? "read-only" : "workspace-write",
                         // soul-core's AGENTS.md is ~38 KB: above Codex's 32 KB default it is cut and the run starts with an error.
                         "-c", "project_doc_max_bytes=131072"]
