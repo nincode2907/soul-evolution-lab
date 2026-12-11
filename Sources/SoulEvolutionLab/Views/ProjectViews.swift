@@ -185,6 +185,7 @@ struct ProjectOverviewView: View {
             }
             verifyCard(project)
             EnvFilePanel(project: project).editable("project.env", "Biến môi trường")
+            UILensPanel(project: project).editable("project.uiLens", "Chụp màn · ui-lens")
         }
     }
 
