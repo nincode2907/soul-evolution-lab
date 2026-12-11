@@ -53,6 +53,9 @@ struct ProjectBrowserView: View {
             .frame(width: 280)
             Spacer()
             if model.readyURL != nil {
+                Toggle(isOn: $model.fitToWindow) { Image(systemName: "arrow.down.right.and.arrow.up.left") }
+                    .toggleStyle(.button)
+                    .help(model.fitToWindow ? "Đang thu trang cho vừa khung. Bấm để xem 100 % (cuộn ngang dọc)." : "Đang xem 100 %. Bấm để thu trang cho vừa khung.")
                 Button { model.webView?.reload() } label: { Image(systemName: "arrow.clockwise") }.help("Tải lại trang")
                 Button(model.picking ? "Đang chọn… (Esc để thôi)" : "Chọn phần tử  ⌥E") { model.togglePick() }
                     .buttonStyle(.borderedProminent)
@@ -72,13 +75,25 @@ struct ProjectBrowserView: View {
     @ViewBuilder
     private var pageArea: some View {
         if let url = model.readyURL {
-            ScrollView([.horizontal, .vertical]) {
-                PreviewWebView(url: url, frame: model.frame, model: model)
-                    .frame(width: model.frame.size.width, height: model.frame.size.height)
-                    .overlay(RoundedRectangle(cornerRadius: model.frame == .phone ? 18 : 6).stroke(Color.secondary.opacity(0.35), lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: model.frame == .phone ? 18 : 6))
-                    .padding(20)
-                    .frame(maxWidth: .infinity)
+            GeometryReader { geo in
+                let size = model.frame.size
+                let pad: CGFloat = 20
+                // Fit the whole frame in the pane: the page keeps its real CSS width (1440 px stays desktop), only drawn smaller.
+                let zoom = model.fitToWindow
+                    ? max(0.3, min(1, (geo.size.width - pad * 2) / size.width, (geo.size.height - pad * 2 - 18) / size.height))
+                    : 1
+                ScrollView([.horizontal, .vertical]) {
+                    VStack(spacing: 4) {
+                        PreviewWebView(url: url, frame: model.frame, zoom: zoom, model: model)
+                            .frame(width: size.width * zoom, height: size.height * zoom)
+                            .overlay(RoundedRectangle(cornerRadius: model.frame == .phone ? 18 : 6).stroke(Color.secondary.opacity(0.35), lineWidth: 1))
+                            .clipShape(RoundedRectangle(cornerRadius: model.frame == .phone ? 18 : 6))
+                        Text("\(Int(size.width))×\(Int(size.height))" + (zoom < 0.995 ? " · thu \(Int((zoom * 100).rounded())) %" : ""))
+                            .font(.system(size: 10.5)).foregroundColor(LiquidPalette.textMuted(scheme))
+                    }
+                    .padding(pad)
+                    .frame(minWidth: geo.size.width, minHeight: geo.size.height, alignment: .top)
+                }
             }
             .background(Color.secondary.opacity(0.06))
             .overlay(alignment: .top) {
@@ -134,50 +149,111 @@ struct ProjectBrowserView: View {
         }
     }
 
+    private var canSave: Bool {
+        !model.request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (model.destination == .new || model.targetItemId != nil)
+    }
+
+    /// Like «Sửa My Lab»'s composer: what was picked, what to change, where it goes, one button.
     @ViewBuilder
     private var pickCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Ý GIAO DIỆN").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+        VStack(alignment: .leading, spacing: 12) {
             if let p = model.pick {
-                if let img = p.elementImage, let image = NSImage(contentsOfFile: img) {
-                    Image(nsImage: image).resizable().scaledToFit().frame(maxHeight: 140)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                }
-                Text(p.loc.isEmpty ? p.selector : p.loc).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
-                if !p.chain.isEmpty {
-                    Text("trong " + p.chain.prefix(2).joined(separator: " ← ")).font(.system(size: 10.5, design: .monospaced))
-                        .foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(2)
-                }
-                Text("Màn \(p.route) · \(model.frame.label)").font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
-                TextEditor(text: $model.request)
-                    .font(.system(size: 13))
-                    .frame(minHeight: 80)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
-                Picker("Ghi vào", selection: $model.targetItemId) {
-                    ForEach(model.openItems, id: \.id) { item in
-                        Text("#\(item.id) · \(item.title)").lineLimit(1).tag(Optional(item.id))
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "pencil.and.outline").font(.system(size: 16)).foregroundColor(LiquidPalette.accentBlue)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sửa phần tử trên \(p.route)").font(.system(size: 14, weight: .bold))
+                            .foregroundColor(LiquidPalette.textPrimary(scheme)).lineLimit(1)
+                        Text(p.loc.isEmpty ? p.selector : p.loc).font(.system(size: 10.5, design: .monospaced))
+                            .foregroundColor(LiquidPalette.textMuted(scheme)).textSelection(.enabled).lineLimit(2)
+                        if !p.chain.isEmpty {
+                            Text("trong " + p.chain.prefix(2).joined(separator: " ← ")).font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(LiquidPalette.textMuted(scheme)).lineLimit(2)
+                        }
                     }
+                    Spacer(minLength: 0)
                 }
-                .onChange(of: model.targetItemId) { _ in model.reloadNotes() }
+                if let img = p.elementImage, let image = NSImage(contentsOfFile: img) {
+                    Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: 150)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(LiquidPalette.accentBlue.opacity(0.4)))
+                }
+                Text("Khung \(model.frame.label) \(Int(model.frame.size.width))×\(Int(model.frame.size.height))")
+                    .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
+
+                OwnerNoteBox(title: "SẾP MUỐN ĐỔI GÌ", placeholder: "Ví dụ: ba ô mục tiêu cao bằng nhau, chữ không xuống dòng",
+                             text: $model.request, height: 80)
+
+                destinationBox
+
+                if let err = model.noteError {
+                    Text(err).font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentCoral).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 HStack {
-                    Button("Ghi thành ý cho #\(model.targetItemId.map(String.init) ?? "?")") { model.saveToTicket() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(model.targetItemId == nil || model.request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Ticket mới") { model.saveAsNewTicket() }
-                        .disabled(model.request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Huỷ") { model.pick = nil; model.noteError = nil }.buttonStyle(LiquidGlassButtonStyle())
                     Spacer()
-                    Button("Bỏ") { model.pick = nil }.buttonStyle(.borderless)
+                    Button(action: model.save) {
+                        Label(model.destination == .new ? "Tạo ticket" : "Ghi vào #\(model.targetItemId.map(String.init) ?? "?")",
+                              systemImage: "paperplane.fill")
+                    }
+                    .buttonStyle(LiquidGlassButtonStyle(prominent: true))
+                    .opacity(canSave ? 1 : 0.45)
+                    .disabled(!canSave)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help(canSave ? "⌘↩" : "Viết điều muốn đổi vào ô trên trước.")
+                }
+                if model.request.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("Viết điều muốn đổi vào ô trên thì nút mới bấm được.")
+                        .font(.system(size: 11)).foregroundColor(LiquidPalette.textMuted(scheme))
                 }
             } else {
+                Text("Ý GIAO DIỆN").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
                 Text(model.readyURL == nil
                      ? "Chạy bản xem thử, rồi ⌥E và bấm vào chỗ muốn đổi."
                      : "⌥E rồi bấm vào chỗ muốn đổi trên trang. Lab ghi lại file và dòng của phần tử, chụp phần tử và cả màn.")
                     .font(.system(size: 12)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                if let err = model.noteError {
+                    Text(err).font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentCoral).textSelection(.enabled)
+                }
             }
         }
-        .padding(12)
-        .background(Color.secondary.opacity(0.06))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .padding(14)
+        .liquidGlassCard(cornerRadius: 12)
+    }
+
+    /// «GHI VÀO»: an open ticket (its next code round) or a new draft ticket.
+    private var destinationBox: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("GHI VÀO").font(.system(size: 10.5, weight: .semibold)).tracking(0.8).foregroundColor(LiquidPalette.textMuted(scheme))
+            Picker("", selection: $model.destination) {
+                ForEach(ProjectBrowserModel.Destination.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if model.destination == .existing {
+                if model.openItems.isEmpty {
+                    Text("Project chưa có ticket nào đang mở: chọn «Ticket mới».")
+                        .font(.system(size: 11.5)).foregroundColor(LiquidPalette.accentAmber)
+                } else {
+                    Picker("", selection: $model.targetItemId) {
+                        ForEach(model.openItems, id: \.id) { item in
+                            Text("#\(item.id) · \(item.title)").lineLimit(1).tag(Optional(item.id))
+                        }
+                    }
+                    .labelsHidden()
+                    .onChange(of: model.targetItemId) { _ in model.reloadNotes() }
+                    Text("Ý đi kèm vòng code kế tiếp của ticket này, không tạo ticket mới.")
+                        .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Text("Tạo ticket nháp «Giao diện: …» cho \(model.project?.name ?? "project"), ý này đi vào vòng code đầu. Chọn tiếp phần tử khác sẽ ghi vào ticket vừa tạo.")
+                    .font(.system(size: 11.5)).foregroundColor(LiquidPalette.textSecondary(scheme))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     /// Every note of the ticket that has an element picture, in the list's order.
@@ -232,6 +308,8 @@ struct ProjectBrowserView: View {
 struct PreviewWebView: NSViewRepresentable {
     let url: URL
     let frame: ProjectBrowserModel.Frame
+    /// Page zoom: the CSS viewport stays `frame.size`, drawn at this scale.
+    let zoom: CGFloat
     let model: ProjectBrowserModel
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model) }
@@ -241,7 +319,10 @@ struct PreviewWebView: NSViewRepresentable {
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(context.coordinator, name: "labPick")
         config.userContentController.addUserScript(WKUserScript(source: Self.pickerScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        let web = WKWebView(frame: CGRect(origin: .zero, size: frame.size), configuration: config)
+        let web = WKWebView(frame: CGRect(origin: .zero, size: CGSize(width: frame.size.width * zoom, height: frame.size.height * zoom)),
+                            configuration: config)
+        web.pageZoom = zoom
+        model.zoom = zoom
         web.navigationDelegate = context.coordinator
         web.customUserAgent = frame.userAgent
         web.load(URLRequest(url: url))
@@ -252,6 +333,8 @@ struct PreviewWebView: NSViewRepresentable {
 
     func updateNSView(_ web: WKWebView, context: Context) {
         model.webView = web
+        if abs(web.pageZoom - zoom) > 0.001 { web.pageZoom = zoom }
+        model.zoom = zoom
         if context.coordinator.loaded?.url != url || context.coordinator.loaded?.frame != frame {
             web.customUserAgent = frame.userAgent
             if context.coordinator.loaded?.url != url { web.load(URLRequest(url: url)) } else { web.reload() }

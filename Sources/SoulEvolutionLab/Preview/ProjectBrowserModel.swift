@@ -36,6 +36,13 @@ final class ProjectBrowserModel: ObservableObject {
         }
     }
 
+    /// Where a picked point goes: an open ticket's next code round, or a new draft ticket.
+    enum Destination: String, CaseIterable, Identifiable {
+        case existing, new
+        var id: String { rawValue }
+        var label: String { self == .existing ? "Ticket đang mở" : "Ticket mới" }
+    }
+
     /// One tree the preview can run from.
     struct Tree: Hashable, Identifiable {
         let label: String
@@ -76,6 +83,13 @@ final class ProjectBrowserModel: ObservableObject {
     @Published var pick: Pick?
     @Published var request = ""
     @Published var targetItemId: Int64?
+    @Published var destination: Destination = .new
+    /// Saving the point failed (shown on the card, not under the page).
+    @Published var noteError: String?
+    /// The page is drawn smaller to fit the window (1440 px desktop in an 800 pt pane); off = 100 % with scrolling.
+    @Published var fitToWindow = true
+    /// Page zoom in use: CSS px × zoom = points in the web view (the picker reports CSS px).
+    var zoom: CGFloat = 1
     @Published var notes: [UINote] = []
     @Published var usedRounds: [String: Int] = [:]
     @Published var banner: String?
@@ -133,19 +147,27 @@ final class ProjectBrowserModel: ObservableObject {
         if targetItemId == nil || !openItems.contains(where: { $0.id == targetItemId }) {
             targetItemId = tree?.itemId ?? openItems.first?.id
         }
+        defaultDestination()
         reloadNotes()
+    }
+
+    /// A ticket's tree: points go to that ticket. `main`: a new ticket.
+    private func defaultDestination() {
+        destination = tree?.itemId != nil && targetItemId != nil ? .existing : .new
     }
 
     func projectChanged() {
         stop()
         treePath = trees.first?.path ?? ""
         targetItemId = openItems.first?.id
+        defaultDestination()
         reloadNotes()
     }
 
     func treeChanged() {
         stop()
         if let id = tree?.itemId { targetItemId = id }
+        defaultDestination()
         reloadNotes()
     }
 
@@ -228,9 +250,13 @@ final class ProjectBrowserModel: ObservableObject {
                      selector: body["selector"] as? String ?? "", html: body["html"] as? String ?? "", text: body["text"] as? String ?? "")
         pick = p
         request = ""
+        noteError = nil
         let dir = UINotes.imagesDir(store.paths, itemId: targetItemId ?? 0)
         let stamp = Int(Date().timeIntervalSince1970 * 1000)
-        let visible = rect.intersection(CGRect(origin: .zero, size: webView.bounds.size))
+        // The page reports CSS px; the web view is drawn at `zoom`.
+        let z = zoom
+        let shown = CGRect(x: rect.minX * z, y: rect.minY * z, width: rect.width * z, height: rect.height * z)
+        let visible = shown.intersection(CGRect(origin: .zero, size: webView.bounds.size))
         snapshot(webView, rect: nil, to: dir.appendingPathComponent("\(stamp)-page.png")) { [weak self] page in
             p.pageImage = page
             if visible.width >= 2, visible.height >= 2 {
@@ -248,6 +274,9 @@ final class ProjectBrowserModel: ObservableObject {
     private func snapshot(_ webView: WKWebView, rect: CGRect?, to url: URL, done: @escaping (String?) -> Void) {
         let config = WKSnapshotConfiguration()
         if let rect { config.rect = rect }
+        // A page drawn smaller to fit the window is still saved at its real size.
+        let width = (rect ?? webView.bounds).width
+        if zoom > 0, zoom < 1 { config.snapshotWidth = NSNumber(value: Double(width / zoom)) }
         webView.takeSnapshot(with: config) { image, _ in
             guard let image, let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
                   let png = rep.representation(using: .png, properties: [:]) else { return done(nil) }
@@ -276,17 +305,23 @@ final class ProjectBrowserModel: ObservableObject {
                       elementImage: pick.elementImage, pageImage: pick.pageImage)
     }
 
-    /// «Ghi thành ý cho #N»: goes into that ticket's next code round.
+    /// The card's main button: the chosen destination.
+    func save() {
+        if destination == .new { saveAsNewTicket() } else { saveToTicket() }
+    }
+
+    /// «Ghi vào #N»: goes into that ticket's next code round.
     func saveToTicket() {
         guard let store, let id = targetItemId, let n = note(for: id) else { return }
         do {
             try UINotes.add(db: store.db, n)
             banner = "Đã ghi ý cho #\(id): đi kèm vòng code kế tiếp."
+            noteError = nil
             pick = nil
             request = ""
             reloadNotes()
         } catch {
-            self.error = error.localizedDescription
+            noteError = "Không ghi được ý: \(error.localizedDescription)"
         }
     }
 
@@ -298,17 +333,27 @@ final class ProjectBrowserModel: ObservableObject {
         summary += "\n\nGhi từ trình duyệt của lab: màn `\(draft.route)`, khung \(draft.viewport), bản \(draft.tree)"
         if !draft.source.isEmpty { summary += ", phần tử `\(draft.source)`" }
         summary += "."
-        guard let item = try? store.db.createItem(projectId: project.id, title: "Giao diện: \(title)", summary: summary, kind: .fix,
-                                                  baseCommit: GitInspector.headCommit(repoPath: project.repoPath)) else {
-            error = "Không tạo được ticket."
+        let item: ImprovementItem
+        do {
+            item = try store.db.createItem(projectId: project.id, title: "Giao diện: \(title)", summary: summary, kind: .fix,
+                                           baseCommit: GitInspector.headCommit(repoPath: project.repoPath))
+        } catch {
+            noteError = "Không tạo được ticket: \(error.localizedDescription)"
             return
         }
         var n = draft
         n.itemId = item.id
-        _ = try? UINotes.add(db: store.db, n)
+        do {
+            try UINotes.add(db: store.db, n)
+            noteError = nil
+        } catch {
+            noteError = "Đã tạo #\(item.id) nhưng không ghi được ý: \(error.localizedDescription)"
+        }
         store.refreshAll()
         targetItemId = item.id
-        banner = "Đã tạo ticket #\(item.id) (nháp) kèm ý này."
+        // The next points go to this ticket too, like a basket: the owner switches back to «Ticket mới» for another one.
+        destination = .existing
+        banner = "Đã tạo ticket #\(item.id) (nháp) kèm ý này. Duyệt kế hoạch ở tab ticket của My Lab."
         pick = nil
         request = ""
         reloadNotes()
